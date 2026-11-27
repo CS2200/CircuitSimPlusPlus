@@ -253,12 +253,11 @@ latent edge cases, not current test failures (the full suite is green). Ordered 
 
 ### 5.5 The Tauri shell paths are not exercised by CI
 
-- [ ] **Add a native smoke check or a release checklist.** The e2e suite runs against the Vite
-  dev server in browser mode (`frontend/e2e/fileops.spec.ts` header); native dialogs,
-  engine-side file writes, file autosave, and the window close guard are covered by manual
-  smoke only. Students run the desktop app, so platform-specific save/recovery regressions can
-  slip through a green CI run.
-  - Acceptance: at least a documented manual checklist per release for open/save/save-as,
-    autosave-to-file, recovery, and close-with-unsaved-changes in the packaged app.
+- [x] **Add app-crate tests and a release smoke checklist.** Done: `frontend.yml` and
+  `release.yml` now run `cargo test -p csim-app` (the history/recovery tests were previously
+  never run in CI), and `docs/releasing.md` has a desktop smoke checklist for native
+  open/save/save-as, autosave-to-file, external changes, recovery, close, and rename. Full
+  Tauri UI automation remains optional/uncovered; the browser e2e suite still cannot exercise
+  native dialogs or the filesystem commands.
 
 

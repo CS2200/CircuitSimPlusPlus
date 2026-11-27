@@ -107,6 +107,12 @@ jobs:
         working-directory: crates/app
         run: ../../frontend/node_modules/.bin/tauri build
 
+      # Gate the release on the shell's own history/recovery tests. They were
+      # previously covered only by manual smoke; the frontend/dist produced by
+      # the build above lets the app crate compile.
+      - name: Rust app tests (history/recovery)
+        run: cargo test -p csim-app
+
       # Windows: zip the .exe so the download is a single portable file.
       - name: Zip Windows bundle
         if: runner.os == 'Windows'

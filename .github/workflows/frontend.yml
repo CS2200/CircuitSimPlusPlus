@@ -73,6 +73,13 @@ jobs:
         working-directory: crates/app
         run: ../../frontend/node_modules/.bin/tauri build
 
+      # The Tauri shell's Rust tests (history/recovery) were previously not run
+      # in CI at all. Run them after the build: tauri build produces the
+      # frontend/dist that the app crate embeds, and these tests use temp dirs,
+      # not the UI.
+      - name: Rust app tests (history/recovery)
+        run: cargo test -p csim-app
+
       - uses: actions/upload-artifact@v7
         with:
           name: circuitsimpp-${{ matrix.os }}

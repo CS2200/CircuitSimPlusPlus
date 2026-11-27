@@ -52,10 +52,13 @@ are **skipped** instead of queueing forever on a runner-less server.
 | workflow | triggers on | does |
 |---|---|---|
 | `backend.yml` | backend paths | fixture drift, `fmt`, `clippy -D warnings`, tests, static-musl `csim`, Gradescope image build |
-| `frontend.yml` | frontend paths | lint + unit tests, then a **3-OS build matrix** (ubuntu/windows/macos), plus **e2e in a pinned Playwright image** |
-| `release.yml` | `v*` tag (or manual) | 3-OS bundles → **one** public GitHub Release |
+| `frontend.yml` | frontend paths | lint + unit tests, a **3-OS build matrix** (ubuntu/windows/macos), `cargo test -p csim-app`, plus **e2e in a pinned Playwright image** |
+| `release.yml` | `v*` tag (or manual) | 3-OS bundles + `cargo test -p csim-app` → **one** public GitHub Release |
 
 `release.yml` is the only one that ships anything, and it only runs on a tag.
+Neither the CI build nor the release build drives the actual Tauri UI; the
+Playwright suite runs against the Vite dev server in browser mode. Use the
+desktop smoke test below before tagging.
 
 **Environment (pinned for reproducibility):** GitHub-hosted runners, Linux pinned
 to `ubuntu-24.04` (ubuntu-latest is migrating to 26), **Node 24**, Rust from
@@ -198,6 +201,34 @@ node scripts/changelog.mjs --check                        # the version has a se
 The install footer covers the download-per-platform and first-launch warning
 (right-click → Open on macOS, SmartScreen → Run anyway on Windows). Keep it
 short: the long-form install guide lives in the README.
+
+---
+
+## Desktop smoke test (before tagging)
+
+CI compiles and packages the desktop app and runs the browser e2e suite plus
+`cargo test -p csim-app`, but it does **not** drive the Tauri UI, native dialogs,
+or the filesystem commands. Install the bundle you intend to release and check
+the paths students use:
+
+- [ ] Launch the packaged app; the header, canvas, and theme load.
+- [ ] **File ▸ Open…** a `.csx`, then **Save** and **Save As…**; reopen the file.
+- [ ] With file autosave on, edit a component and confirm the `.csx` on disk
+      updates (check the modification time).
+- [ ] Change the file outside the app, then edit again: autosave pauses with the
+      “file changed on disk” warning; **Save As…** still works.
+- [ ] Kill the app with unsaved changes (force-quit); relaunch and restore the
+      recovery copy.
+- [ ] Close with unsaved changes: **Save**, **Don’t save**, and **Cancel** all
+      behave (Cancel keeps the window open; the other two close).
+- [ ] Rename/move a file from the header; its version history follows it.
+- [ ] macOS: the first save into a folder asks for Files-and-Folders access
+      once; a later save to the same folder does not ask again.
+
+The local `scripts/release.mjs` path runs `node scripts/build.mjs check` by
+default, which covers lint/unit/backend/build and the changelog/signing gates,
+but it does **not** run Playwright e2e or `cargo test -p csim-app`; the CI
+workflow does those. `--no-check` skips the local gate entirely.
 
 ---
 
