@@ -637,6 +637,14 @@ export class CircuitDocument {
     wires: CsxWire[],
     offset: { x: number; y: number },
     coalesceKey?: string,
+    /**
+     * Join endpoints on wires outside the clipboard, keyed by clipboard-wire
+     * index and side. Their wire indices are original circuit indices, so paste
+     * must not shift them by the destination's wire count.
+     */
+    externalJoins?: ReadonlyMap<number, { a?: number; b?: number }>,
+    /** Keep pin/junction references to components/wires outside the paste. */
+    keepOutsideReferences = false,
   ): string[] {
     const c = this.circuit(circuitIdx);
     const idMap = new Map<string, string>();
@@ -669,30 +677,77 @@ export class CircuitDocument {
       pos: [x.pos[0] + offset.x, x.pos[1] + offset.y] as [number, number],
     }));
     const newWires: CsxWire[] = [];
+    const needsRoute: number[] = [];
     // Junction targets were remapped by copySelection to CLIPBOARD-LOCAL wire
     // indices; the pasted wires land after the existing ones, so shift them by
     // the base index. Without this a copied branch junctions onto whatever wire
     // happens to sit at the old index in the destination circuit.
     const wireBase = c.wires.length;
-    for (const w of wires) {
-      const first = w.points[0] ?? ([0, 0] as [number, number]);
-      const last = w.points[w.points.length - 1] ?? first;
-      const a = remapPasteEndpoint(w.a, idMap, wireBase, first);
-      const b = remapPasteEndpoint(w.b, idMap, wireBase, last);
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      if (w === undefined) continue;
+      const external = externalJoins?.get(i);
+      const outsideA =
+        keepOutsideReferences &&
+        ((isPinEndpoint(w.a) && !idMap.has(w.a.comp)) || external?.a !== undefined);
+      const outsideB =
+        keepOutsideReferences &&
+        ((isPinEndpoint(w.b) && !idMap.has(w.b.comp)) || external?.b !== undefined);
+      const a = remapPasteEndpoint(w.a, idMap, wireBase, "a", external, keepOutsideReferences);
+      const b = remapPasteEndpoint(w.b, idMap, wireBase, "b", external, keepOutsideReferences);
       if (a === null || b === null) continue; // endpoint outside the paste → drop
+      const reroute = outsideA || outsideB;
+      const lastPoint = w.points.length - 1;
       newWires.push({
         a: translateEndpoint(a, offset),
         b: translateEndpoint(b, offset),
-        points: w.points.map((p) => [p[0] + offset.x, p[1] + offset.y] as [number, number]),
-        ...(w.midpoints !== undefined && {
-          midpoints: w.midpoints.map((m) => [m[0] + offset.x, m[1] + offset.y] as [number, number]),
+        // An outside junction stays on the original parent wire, so its point
+        // must not move; the router uses that point as the joined station.
+        points: w.points.map((p, idx) => {
+          const externalSide =
+            idx === 0 ? external?.a : idx === lastPoint ? external?.b : undefined;
+          return externalSide === undefined
+            ? ([p[0] + offset.x, p[1] + offset.y] as [number, number])
+            : ([p[0], p[1]] as [number, number]);
         }),
+        // A wire that now spans to an existing endpoint is routed below; its
+        // old waypoints belong to the source location and would mislead it.
+        ...(!reroute &&
+          w.midpoints !== undefined && {
+            midpoints: w.midpoints.map(
+              (m) => [m[0] + offset.x, m[1] + offset.y] as [number, number],
+            ),
+          }),
         ...(w.flip === true && { flip: true }),
         // A copied tunnel keeps its label and color. Names are labels, not net
         // merging rules, so the pasted copy does not join the original's net.
         ...(w.color !== undefined && { color: w.color }),
         ...(w.name !== undefined && { name: w.name }),
       });
+      if (reroute) needsRoute.push(newWires.length - 1);
+    }
+    // A wire whose endpoint stayed in the source location needs a fresh route
+    // from the new pin to that endpoint. The editor injects this router; pure
+    // model callers (tests) simply keep the translated provisional geometry.
+    if (needsRoute.length > 0 && this.rerouteWire !== undefined) {
+      const nextCircuit: CsxCircuit = {
+        ...c,
+        components: [...c.components, ...moved],
+        wires: [...c.wires, ...newWires],
+      };
+      const circuits = this.data.circuits.map((x, idx) => (idx === circuitIdx ? nextCircuit : x));
+      for (const idx of needsRoute) {
+        const wire = newWires[idx];
+        if (wire === undefined) continue;
+        const routed = this.rerouteWire(wire, nextCircuit, circuits);
+        if (routed !== null && routed.length >= 2) {
+          newWires[idx] = {
+            ...wire,
+            points: routed.map((p) => [p[0], p[1]] as [number, number]),
+            midpoints: undefined,
+          };
+        }
+      }
     }
     this.exec(
       `paste ${components.length} components`,
@@ -1438,17 +1493,25 @@ function remapPasteEndpoint(
   e: CsxEndpoint,
   idMap: ReadonlyMap<string, string>,
   wireBase: number,
-  point: readonly [number, number],
+  side: "a" | "b",
+  external: { a?: number; b?: number } | undefined,
+  keepOutsideReferences: boolean,
 ): CsxEndpoint | null {
   if (isPinEndpoint(e)) {
     const comp = idMap.get(e.comp);
-    // An explicitly selected wire may leave the copied components. Keep the
-    // wire (a tunnel must survive a copy) but cut it loose at the drawn point.
-    return comp === undefined ? { free: [point[0], point[1]] } : { comp, pin: e.pin };
+    if (comp !== undefined) return { comp, pin: e.pin };
+    // Keep a pin reference to the same existing component (the register's clock
+    // source, say) when copying within one circuit. Across circuits that id does
+    // not exist, so the old "drop the partial wire" rule applies.
+    return keepOutsideReferences ? e : null;
   }
   if (isJoinEndpoint(e)) {
-    // copySelection leaves the join at a clipboard-local index; move it past the
-    // wires already in the destination circuit.
+    const outside = side === "a" ? external?.a : external?.b;
+    if (outside !== undefined) {
+      return keepOutsideReferences ? { join: { wire: outside, segment: e.join.segment } } : null;
+    }
+    // copySelection leaves an included join at a clipboard-local index; move it
+    // past the wires already in the destination circuit.
     return { join: { wire: e.join.wire + wireBase, segment: e.join.segment } };
   }
   return e; // a free end is unaffected by the paste's id remapping

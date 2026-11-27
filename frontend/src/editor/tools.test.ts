@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CircuitDocument } from "../model/document";
 import { SelectionModel } from "../model/selection";
+import { isPinEndpoint } from "../model/csx";
 import type { PointerInfo } from "../components/CanvasHost";
 import { DocScene } from "./docScene";
 import { pinPosition } from "./layout";
@@ -845,21 +846,168 @@ describe("delete / copy / paste / rotate", () => {
     });
 
     // The tunnel leaves `a`, but the user selected both the mux-like part and
-    // the wire; the far end is outside the component selection.
+    // the wire; the far end stays on the existing component, not a free end.
     const clip = copySelection(doc.circuit(0), new Set([a]), undefined, new Set([0]));
     expect(clip.wires).toHaveLength(1);
     expect(clip.wires[0].name).toBe("BUS_A");
 
-    const [pasted] = doc.paste(0, clip.components, clip.wires, { x: 3, y: 4 });
+    const [pasted] = doc.paste(
+      0,
+      clip.components,
+      clip.wires,
+      { x: 3, y: 4 },
+      undefined,
+      clip.externalJoins,
+      true,
+    );
     expect(pasted).toBeDefined();
     const wire = doc.circuit(0).wires.at(-1);
     expect(wire?.name).toBe("BUS_A");
     expect(wire?.a).toEqual({ comp: pasted, pin: "out" });
-    expect(wire?.b).toEqual({ free: [9, 5] }); // [6,1] + offset
+    expect(wire?.b).toEqual({ comp: b, pin: "in" });
     expect(wire?.points).toEqual([
       [8, 5],
       [9, 5],
     ]);
+  });
+
+  it("copies a register's control wires but not its data wires", () => {
+    const doc = CircuitDocument.create();
+    const reg = doc.addComponent(0, { type: "mem.register", pos: [10, 10] });
+    const clk = doc.addComponent(0, { type: "wiring.clock", pos: [0, 0] });
+    const rst = doc.addComponent(0, { type: "wiring.reset", pos: [0, 4] });
+    const en = doc.addComponent(0, { type: "wiring.constant", pos: [0, 8] });
+    const d = doc.addComponent(0, { type: "wiring.constant", pos: [0, 12] });
+    const wire = (comp: string, pin: string, source: string, sourcePin: string): void => {
+      doc.addWire(0, {
+        a: { comp, pin },
+        b: { comp: source, pin: sourcePin },
+        points: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
+    };
+    wire(reg, "clk", clk, "out");
+    wire(reg, "rst", rst, "out");
+    wire(reg, "en", en, "out");
+    wire(reg, "d", d, "out");
+
+    // Only the register is selected; its control wires come automatically.
+    const clip = copySelection(doc.circuit(0), new Set([reg]));
+    expect(clip.wires).toHaveLength(3);
+    expect(clip.wires.map((w) => (isPinEndpoint(w.a) ? w.a.pin : ""))).not.toContain("d");
+
+    const pasted = doc.paste(
+      0,
+      clip.components,
+      clip.wires,
+      { x: 2, y: 2 },
+      undefined,
+      clip.externalJoins,
+      true,
+    );
+    const pins = doc
+      .circuit(0)
+      .wires.flatMap((w) => [w.a, w.b])
+      .filter((e) => isPinEndpoint(e) && e.comp === pasted[0])
+      .map((e) => (isPinEndpoint(e) ? e.pin : ""));
+    expect(pins.sort()).toEqual(["clk", "en", "rst"]);
+    // The far ends are the original sources, not copies of them.
+    const ends = doc
+      .circuit(0)
+      .wires.flatMap((w) => [w.a, w.b])
+      .filter(isPinEndpoint)
+      .map((e) => e.comp);
+    expect(ends).toEqual(expect.arrayContaining([clk, rst, en]));
+    expect(doc.circuit(0).components.some((c) => c.id === d)).toBe(true);
+    expect(doc.circuit(0).components.filter((c) => c.type === "wiring.constant")).toHaveLength(2);
+  });
+
+  it("reroutes a pasted control wire to the existing source", () => {
+    const doc = CircuitDocument.create();
+    const reg = doc.addComponent(0, { type: "mem.register", pos: [10, 10] });
+    const clk = doc.addComponent(0, { type: "wiring.clock", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { comp: reg, pin: "clk" },
+      b: { comp: clk, pin: "out" },
+      points: [
+        [12, 14],
+        [1, 0],
+      ],
+    });
+    let routed = 0;
+    doc.rerouteWire = () => {
+      routed++;
+      return [
+        [12, 14],
+        [1, 0],
+      ];
+    };
+
+    const clip = copySelection(doc.circuit(0), new Set([reg]));
+    doc.paste(0, clip.components, clip.wires, { x: 2, y: 2 }, undefined, clip.externalJoins, true);
+    expect(routed).toBe(1);
+    expect(doc.circuit(0).wires.at(-1)?.points).toEqual([
+      [12, 14],
+      [1, 0],
+    ]);
+  });
+
+  it("copies a RAM's clk/rst/we wires but not its address or data wires", () => {
+    const doc = CircuitDocument.create();
+    const ram = doc.addComponent(0, {
+      type: "mem.ram",
+      pos: [10, 10],
+      attrs: { depth: 4, bitsize: 8 },
+    });
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    for (const pin of ["clk", "rst", "we", "addr", "din", "dout"]) {
+      doc.addWire(0, {
+        a: { comp: ram, pin },
+        b: { comp: src, pin: "out" },
+        points: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
+    }
+
+    const clip = copySelection(doc.circuit(0), new Set([ram]));
+    const pins = clip.wires.map((w) => (isPinEndpoint(w.a) ? w.a.pin : ""));
+    expect(pins.sort()).toEqual(["clk", "rst", "we"]);
+  });
+
+  it("keeps a copied control wire's junction on the original clock rail", () => {
+    const doc = CircuitDocument.create();
+    const reg = doc.addComponent(0, { type: "mem.register", pos: [10, 10] });
+    const clk = doc.addComponent(0, { type: "wiring.clock", pos: [0, 0] });
+    const sink = doc.addComponent(0, { type: "gate.and", pos: [20, 0] });
+    doc.addWire(0, {
+      a: { comp: clk, pin: "out" },
+      b: { comp: sink, pin: "in0" },
+      points: [
+        [1, 0],
+        [20, 0],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: reg, pin: "clk" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [10, 14],
+        [5, 0],
+      ],
+    });
+
+    const clip = copySelection(doc.circuit(0), new Set([reg]));
+    expect(clip.wires).toHaveLength(1);
+    expect(clip.externalJoins.get(0)).toEqual({ b: 0 });
+
+    doc.paste(0, clip.components, clip.wires, { x: 1, y: 1 }, undefined, clip.externalJoins, true);
+    const pasted = doc.circuit(0).wires.at(-1);
+    expect(pasted?.a).toMatchObject({ pin: "clk" });
+    expect(pasted?.b).toEqual({ join: { wire: 0, segment: 0 } });
   });
 
   it("the copy/paste commands keep a selected tunnel with its part", () => {
@@ -880,7 +1028,7 @@ describe("delete / copy / paste / rotate", () => {
     const wire = doc.circuit(0).wires.at(-1);
     expect(wire?.name).toBe("BUS_A");
     expect(wire?.a).toMatchObject({ pin: "out" });
-    expect(wire?.b).toEqual({ free: [21, 12] });
+    expect(wire?.b).toEqual({ comp: not, pin: "in" });
   });
 
   it("rotate cycles selected components", () => {

@@ -270,13 +270,16 @@ export function applyClockDefaults(
 
 /**
  * A copied clocked part's default control, recorded in the clipboard: the pin's
- * index in the copied component list, and the pin name. The original source is
- * NOT copied, so the paste reconnects to the destination's existing clock/reset
- * (a new source is only created when the destination has none).
+ * index in the copied component list, and the pin name. The original source part
+ * is not copied; a common control wire keeps the reference to it, and this
+ * fallback covers a pin whose wire was not carried (or was dropped by a
+ * cross-circuit paste), reconnecting it to the destination's clock/reset (a new
+ * source is only created when the destination has none).
  *
- * A pin whose original source was custom logic is deliberately not recorded: the
- * paste leaves it dangling rather than silently re-routing it to the global
- * clock, which is the "preserve intent" rule in the review.
+ * A pin whose original source was custom logic is deliberately not recorded:
+ * the common control wire keeps that source reference; if it was not carried,
+ * the paste leaves the pin dangling rather than silently re-routing it to the
+ * global clock, which is the "preserve intent" rule in the review.
  */
 export interface ClipboardDefault {
   compIndex: number;

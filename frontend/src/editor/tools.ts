@@ -287,6 +287,9 @@ export class ToolMachine {
     components: CsxComponent[];
     wires: CsxWire[];
     defaults: ClipboardDefault[];
+    externalJoins: Map<number, { a?: number; b?: number }>;
+    /** Circuit the clipboard was taken from; outside refs only make sense there. */
+    sourceCircuit: number;
   } | null = null;
   /** Fired when a component is double-clicked (opens the right-dock Inspector). */
   onEditComponent?: (compId: string, focusField?: string) => void;
@@ -1174,44 +1177,53 @@ export class ToolMachine {
     if (this.selection.isEmpty) return;
     // A narrowed segment is not copyable, so Cut takes the same path as Delete.
     if (this.selection.segment === null) {
-      this.clipboard = copySelection(
-        this.doc.circuit(this.circuitIdx()),
-        this.selection.components,
-        this.doc.circuits,
-        this.selection.wires,
-      );
+      this.clipboard = {
+        ...copySelection(
+          this.doc.circuit(this.circuitIdx()),
+          this.selection.components,
+          this.doc.circuits,
+          this.selection.wires,
+        ),
+        sourceCircuit: this.circuitIdx(),
+      };
     }
     this.deleteSelection();
   }
 
   copy(): void {
     if (this.selection.isEmpty) return;
-    this.clipboard = copySelection(
-      this.doc.circuit(this.circuitIdx()),
-      this.selection.components,
-      this.doc.circuits,
-      this.selection.wires,
-    );
+    this.clipboard = {
+      ...copySelection(
+        this.doc.circuit(this.circuitIdx()),
+        this.selection.components,
+        this.doc.circuits,
+        this.selection.wires,
+      ),
+      sourceCircuit: this.circuitIdx(),
+    };
     this.changed();
   }
 
   paste(): void {
     if (this.clipboard === null || this.clipboard.components.length === 0) return;
     this.wiring = null; // fresh geometry under an in-progress wire invalidates it
-    const { components, wires, defaults } = this.clipboard;
+    const { components, wires, defaults, externalJoins, sourceCircuit } = this.clipboard;
     // One undo step for the paste and the default control wiring it reconnects
     // (the same rule as placement: `applyPasteDefaults` explains the intent).
     const key = `paste:${nextPlaceSeq()}`;
+    const sameCircuit = this.circuitIdx() === sourceCircuit;
     const pasted = this.doc.paste(
       this.circuitIdx(),
       components,
       wires,
       { x: PASTE_OFFSET, y: PASTE_OFFSET },
       key,
+      externalJoins,
+      sameCircuit,
     );
-    // A copied register's clk/rst wire was dropped (its source is outside the
-    // selection), so reconnect it to the destination's existing source. A pin
-    // that was on custom logic is not in `defaults`, so it stays dangling.
+    // A copied register's common clk/rst wire is normally carried and already
+    // wired; this fallback only covers a pin whose wire was not carried (for
+    // example a cross-circuit paste). `applyPasteDefaults` skips wired pins.
     for (let i = 0; i < pasted.length; i++) {
       const pins = defaults.filter((d) => d.compIndex === i).map((d) => d.pin);
       if (pins.length === 0) continue;
@@ -1562,21 +1574,46 @@ function normRect(a: Vec2, b: Vec2): Rect {
 }
 
 /**
+ * Control pins that are shared by every instance of a part: copying the part
+ * should keep these wired to the same existing net. Data/address/output pins
+ * are not here — their wires copy only when explicitly selected.
+ */
+const COMMON_CONTROL_PINS: Record<string, readonly string[]> = {
+  "mem.register": ["en", "clk", "rst"],
+  "mem.ram": ["we", "clk", "rst"],
+};
+const SUB_CONTROL_NAMES = new Set(["clk", "clock", "en", "we", "rst", "reset"]);
+
+function isControlPin(comp: CsxComponent, pin: string, circuits?: readonly CsxCircuit[]): boolean {
+  const known = COMMON_CONTROL_PINS[comp.type];
+  if (known !== undefined) return known.includes(pin.toLowerCase());
+  if (comp.type !== "subcircuit") return false;
+  // A subcircuit's clock/reset/enable ports are control too; other ports are
+  // payload. Only names the component actually exposes count.
+  return (
+    compPins(comp, circuits).some((p) => p.name === pin) && SUB_CONTROL_NAMES.has(pin.toLowerCase())
+  );
+}
+
+/**
  * Copy a component selection: the selected components plus every wire
  * whose BOTH endpoints resolve inside the copy (pin → copied component;
  * junction → copied parent wire, recursively). Junction indices are
- * remapped to the new wire order. A wire never dangles.
+ * remapped to the new wire order.
  *
- * Explicitly selected wires are also copied even when one end leaves the
- * selection — that is how a component's connected tunnels come along. Any
- * outside pin/junction endpoint is turned into a free end at the wire's drawn
- * endpoint, and the wire's name/color are preserved (a pasted tunnel is a new
- * label, not an electrical merge; the file format treats names as labels).
+ * Common control wires (register en/clk/rst, RAM we/clk/rst, subcircuit
+ * CLK/RST/EN/WE ports) are added automatically: they keep pointing at the same
+ * existing component/junction, so a copied register taps the same clock/enable/
+ * reset nets. Other pins' wires come along only when explicitly selected. A
+ * wire's endpoint outside the copied components stays attached to that existing
+ * pin/junction; the paste routes the new wire to it and does not copy the part.
  *
  * `defaults` records clocked pins whose original source was a default
- * clock/reset (the source part itself is NOT copied, so the paste reconnects
- * to the destination's existing source). A custom-logic source is not
- * recorded: the paste leaves that pin dangling instead of re-routing it.
+ * clock/reset. A copied common wire already keeps the source reference; this is
+ * only the fallback for a pin whose wire was not carried (for example a
+ * cross-circuit paste), where the paste reconnects to the destination's source.
+ * A custom-logic source is not recorded: the paste leaves that pin dangling
+ * instead of re-routing it.
  */
 export function copySelection(
   c: { components: CsxComponent[]; wires: CsxWire[] },
@@ -1587,6 +1624,8 @@ export function copySelection(
   components: CsxComponent[];
   wires: CsxWire[];
   defaults: ClipboardDefault[];
+  /** Join targets outside the clipboard, per copied-wire index and side. */
+  externalJoins: Map<number, { a?: number; b?: number }>;
 } {
   const components = c.components.filter((x) => compSet.has(x.id)).map((x) => structuredClone(x));
   const copiedOld = new Set<number>();
@@ -1613,6 +1652,23 @@ export function copySelection(
       }
     });
   }
+  // Control pins are the same wherever the part is instantiated: a register's
+  // clk/en/rst or a RAM's clk/rst/we come along even when their wires were not
+  // selected. Everything else (data, address, outputs) needs an explicit wire
+  // selection, so a copied register taps the same clock/enable/reset nets but
+  // does not accidentally duplicate a data bus.
+  const selected = c.components.filter((x) => compSet.has(x.id));
+  c.wires.forEach((w, i) => {
+    if (copiedOld.has(i)) return;
+    for (const e of [w.a, w.b]) {
+      if (!isPinEndpoint(e) || !compSet.has(e.comp)) continue;
+      const comp = selected.find((x) => x.id === e.comp);
+      if (comp !== undefined && isControlPin(comp, e.pin, circuits)) {
+        copiedOld.add(i);
+        return;
+      }
+    }
+  });
   // A wire the user explicitly selected is part of the copy even when the
   // component at its other end is not. Tunnels are the common case: the route
   // leaves the selected mux and ends somewhere else on the sheet.
@@ -1625,30 +1681,28 @@ export function copySelection(
     if (copiedOld.has(i)) remap.set(i, n++);
   });
   const wires: CsxWire[] = [];
+  const externalJoins = new Map<number, { a?: number; b?: number }>();
   c.wires.forEach((w, i) => {
     if (!copiedOld.has(i)) return;
     const clone = structuredClone(w);
-    const first = clone.points[0] ?? ([0, 0] as [number, number]);
-    const last = clone.points[clone.points.length - 1] ?? first;
-    // Junction endpoints left behind by the selection become free ends at the
-    // same drawn point; a dangling join index in the paste would be invalid.
-    if (isJoinEndpoint(clone.a)) {
-      const target = remap.get(clone.a.join.wire);
-      clone.a =
-        target === undefined
-          ? { free: [first[0], first[1]] }
-          : { join: { wire: target, segment: clone.a.join.segment } };
-    }
-    if (isJoinEndpoint(clone.b)) {
-      const target = remap.get(clone.b.join.wire);
-      clone.b =
-        target === undefined
-          ? { free: [last[0], last[1]] }
-          : { join: { wire: target, segment: clone.b.join.segment } };
+    const index = wires.length;
+    for (const side of ["a", "b"] as const) {
+      const e = clone[side];
+      if (!isJoinEndpoint(e)) continue;
+      const target = remap.get(e.join.wire);
+      if (target !== undefined) {
+        clone[side] = { join: { wire: target, segment: e.join.segment } };
+      } else {
+        // The parent wire is outside the copy. Leave its ORIGINAL index on the
+        // endpoint and record it, so paste does not shift it past the destination.
+        const entry = externalJoins.get(index) ?? {};
+        entry[side] = e.join.wire;
+        externalJoins.set(index, entry);
+      }
     }
     wires.push(clone);
   });
-  return { components, wires, defaults: copyDefaults(c, components, circuits) };
+  return { components, wires, defaults: copyDefaults(c, components, circuits), externalJoins };
 }
 
 /** Clocked pins of the copied components whose original source is a default clock/reset. */

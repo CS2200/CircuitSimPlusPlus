@@ -35,12 +35,11 @@ stand in for a changelog.
   1 MB defined mask at the maximum depth) instead of an array and a Map; paste
   and apply work on it directly, previews are cached, and recovery/history skip
   the redundant JSON stringify/parse round-trip.
-- **Copy/paste keeps selected tunnels.** A tunnel wire selected with its
-  component used to be ignored entirely because copy only considered wires
-  whose two ends were inside the component selection. Selected wires now come
-  along, keeping their label and color; an end on an unselected component
-  becomes a free end on the pasted copy instead of silently joining the
-  original net.
+- **Copy/paste keeps control nets and selected tunnels.** Copying a part now
+  carries its common control wires — register `en`/`clk`/`rst`, RAM
+  `clk`/`rst`/`we` — to the same existing nets without copying the far
+  components. Other ports' wires still come along only when selected, and a
+  selected tunnel keeps its label and real connection.
 
 ## [0.4.2] - 2026-11-13
 

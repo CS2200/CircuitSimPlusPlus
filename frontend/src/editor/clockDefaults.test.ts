@@ -156,7 +156,15 @@ describe("show/hide clock and reset are gone", () => {
 /** Paste a clipboard and reconnect its default control wiring, as the tool does. */
 function pasteAndReconnect(d: CircuitDocument, clip: ReturnType<typeof copySelection>): string[] {
   const key = `paste:${nextPlaceSeq()}`;
-  const pasted = d.paste(0, clip.components, clip.wires, { x: 1, y: 1 }, key);
+  const pasted = d.paste(
+    0,
+    clip.components,
+    clip.wires,
+    { x: 1, y: 1 },
+    key,
+    clip.externalJoins,
+    true,
+  );
   for (const dflt of clip.defaults) {
     applyPasteDefaults(d, 0, pasted[dflt.compIndex], key, [dflt.pin]);
   }
@@ -194,7 +202,7 @@ describe("copying a register keeps its default clock and reset", () => {
     expect(wired(reset.id, "out")).toBe(true);
   });
 
-  it("leaves a custom-logic clock dangling instead of re-routing it", () => {
+  it("keeps a custom-logic clock connected to its original source", () => {
     const d = doc();
     const r = d.addComponent(0, { type: "mem.register", pos: [10, 10] });
     const src = d.addComponent(0, { type: "wiring.pin", pos: [0, 0], name: "MYCLK" });
@@ -216,8 +224,18 @@ describe("copying a register keeps its default clock and reset", () => {
       c2.wires.some((w) =>
         [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === id && e.pin === pin),
       );
-    expect(wired(pasted[0], "clk")).toBe(false);
+    expect(wired(pasted[0], "clk")).toBe(true);
     expect(wired(pasted[0], "rst")).toBe(false);
+    const clk = c2.wires.find((w) =>
+      [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === pasted[0] && e.pin === "clk"),
+    );
+    expect(clk !== undefined).toBe(true);
+    expect([clk!.a, clk!.b]).toEqual(
+      expect.arrayContaining([
+        { comp: pasted[0], pin: "clk" },
+        { comp: src, pin: "pin" },
+      ]),
+    );
   });
 
   it("keeps the paste and its reconnection in one undo step", () => {
