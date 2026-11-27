@@ -6,6 +6,7 @@ import {
   useState,
   type ClipboardEvent,
   type KeyboardEvent,
+  type UIEvent,
 } from "react";
 import { encodeRleHex, hexWidthFor, maskFor, parseRleHex, wordsFromPasted } from "../lib/rleHex";
 
@@ -16,9 +17,24 @@ import { encodeRleHex, hexWidthFor, maskFor, parseRleHex, wordsFromPasted } from
  * paste box — with `count-value` runs accepted. Applying writes the canonical
  * rle-hex image to `attrs.contents` (docs/format-v2.md §7); the dialog edits the
  * circuit's embedded image, not the running engine.
+ *
+ * The grid is VIRTUALIZED by row. A 64K-word instruction memory would otherwise
+ * mount 65,536 `<input>`s when the dialog opens (and unmount them on Apply),
+ * freezing the whole app for seconds. Only the rows in (and just around) the
+ * scroll viewport are rendered; spacer rows preserve the scroll height.
  */
 
 const COLS = 16;
+
+/**
+ * Starting row height in px. The actual height is measured after mount (the
+ * border-collapse layout makes it slightly more than the CSS 22px), because
+ * the virtual window and spacer heights must match the rows they replace.
+ */
+const DEFAULT_ROW_HEIGHT = 22;
+
+/** Extra rows rendered above/below the viewport so scrolling stays seamless. */
+const OVERSCAN_ROWS = 4;
 
 /** Spreadsheet-style arrow navigation (address offsets). */
 const ARROW_DELTA: Readonly<Record<string, number | undefined>> = {
@@ -27,6 +43,15 @@ const ARROW_DELTA: Readonly<Record<string, number | undefined>> = {
   ArrowLeft: -1,
   ArrowRight: 1,
 };
+
+/** Off-screen row block: occupies its height without mounting cells. */
+function SpacerRow({ height }: { height: number }) {
+  return (
+    <tr aria-hidden="true" className="mem-spacer-row" style={{ height }}>
+      <td colSpan={COLS + 1} />
+    </tr>
+  );
+}
 
 export default function MemContentsDialog({
   depth,
@@ -73,20 +98,78 @@ export default function MemContentsDialog({
   // effect — which reads it without having to setState (the compiler forbids
   // setState in an effect).
   const [focusReq, setFocusReq] = useState<{ addr: number; seq: number }>({ addr: 0, seq: 0 });
-  const focusCell = useCallback(
-    (addr: number) => setFocusReq((r) => ({ addr, seq: r.seq + 1 })),
-    [],
-  );
+  /** Scroll position and viewport height drive the virtual row window. */
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(360);
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const focusedRequest = useRef(-1);
   const gridRef = useRef<HTMLDivElement>(null);
+
+  /**
+   * Scroll the requested cell into view (when it is outside the rendered
+   * window) and ask the focus effect to move the caret there. Called by paste
+   * and arrow navigation, which can land far from the current viewport.
+   */
+  const focusCell = useCallback(
+    (addr: number) => {
+      const wrap = gridRef.current;
+      if (wrap !== null) {
+        const rowTop = Math.floor(addr / COLS) * rowHeight;
+        const rowBottom = rowTop + rowHeight;
+        let next = wrap.scrollTop;
+        if (rowTop < next) next = rowTop;
+        else if (rowBottom > next + wrap.clientHeight) next = rowBottom - wrap.clientHeight;
+        if (next !== wrap.scrollTop) {
+          wrap.scrollTop = next;
+          setScrollTop(next);
+        }
+      }
+      setFocusReq((r) => ({ addr, seq: r.seq + 1 }));
+    },
+    [rowHeight],
+  );
+
+  // Track the scroll viewport so the window of rendered rows covers it.
+  useLayoutEffect(() => {
+    const wrap = gridRef.current;
+    if (wrap === null) return;
+    const measure = () => setViewportHeight(wrap.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, []);
+
+  // Only the visible rows exist in the DOM; `firstRow`/`lastRow` are retried
+  // when scrolling brings the requested cell into the window.
+  const firstRow = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
+  const lastRow = Math.min(
+    rows,
+    Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS,
+  );
+
+  // Measure a real data row: the collapsed borders make it a fraction taller
+  // than the CSS height. Spacer rows must carry the SAME height, or the
+  // rendered window drifts away from the scrollbar on a long memory.
+  useLayoutEffect(() => {
+    const row = gridRef.current?.querySelector<HTMLTableRowElement>(
+      "tbody tr:not(.mem-spacer-row)",
+    );
+    const measured = row?.getBoundingClientRect().height ?? 0;
+    if (measured > 0 && Math.abs(measured - rowHeight) > 0.001) setRowHeight(measured);
+  }, [rowHeight, firstRow, lastRow]);
 
   // Move the caret to the requested cell (its focus also scrolls the grid to it).
   useLayoutEffect(() => {
+    if (focusedRequest.current === focusReq.seq) return;
     const input = gridRef.current?.querySelector<HTMLInputElement>(
       `[data-addr="${focusReq.addr}"]`,
     );
-    input?.focus();
-    input?.select();
-  }, [focusReq]);
+    if (input === null || input === undefined) return; // not rendered yet
+    input.focus();
+    input.select();
+    focusedRequest.current = focusReq.seq;
+  }, [focusReq, firstRow, lastRow]);
 
   // Escape closes without applying, like every other dialog (UI_OVERHAUL §94) —
   // captured, so the editor's own Escape (cancel placement) does not also fire.
@@ -198,35 +281,45 @@ export default function MemContentsDialog({
           {clearAutoload && autoload !== "" ? ` · Apply also clears ${autoload}` : ""}
         </p>
 
-        <div className="mem-table-wrap" ref={gridRef} onKeyDown={onKeyDown}>
+        <div
+          className="mem-table-wrap"
+          ref={gridRef}
+          onKeyDown={onKeyDown}
+          onScroll={(e: UIEvent<HTMLDivElement>) => setScrollTop(e.currentTarget.scrollTop)}
+        >
           <table className="mem-grid mem-table">
             <tbody>
-              {Array.from({ length: rows }, (_, row) => (
-                <tr key={row}>
-                  <td className="mem-rowaddr">{(row * COLS).toString(16).padStart(6, "0")}</td>
-                  {Array.from({ length: COLS }, (_, col) => {
-                    const addr = row * COLS + col;
-                    if (addr >= depth) return <td className="mem-cell" key={col} />;
-                    return (
-                      <td className="mem-cell" key={col}>
-                        <input
-                          className="mem-cell-input"
-                          data-addr={addr}
-                          value={cellText(addr)}
-                          // Width comes from CSS (fills the cell); minWidth
-                          // keeps a column at least as wide as its word.
-                          style={{ minWidth: `${Math.max(3, width + 1)}ch` }}
-                          spellCheck={false}
-                          autoComplete="off"
-                          aria-label={`word ${addr}`}
-                          onFocus={() => setSel(addr)}
-                          onChange={(e) => setCell(addr, e.target.value)}
-                        />
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
+              {firstRow > 0 && <SpacerRow height={firstRow * rowHeight} />}
+              {Array.from({ length: Math.max(0, lastRow - firstRow) }, (_, i) => {
+                const row = firstRow + i;
+                return (
+                  <tr key={row}>
+                    <td className="mem-rowaddr">{(row * COLS).toString(16).padStart(6, "0")}</td>
+                    {Array.from({ length: COLS }, (_, col) => {
+                      const addr = row * COLS + col;
+                      if (addr >= depth) return <td className="mem-cell" key={col} />;
+                      return (
+                        <td className="mem-cell" key={col}>
+                          <input
+                            className="mem-cell-input"
+                            data-addr={addr}
+                            value={cellText(addr)}
+                            // Width comes from CSS (fills the cell); minWidth
+                            // keeps a column at least as wide as its word.
+                            style={{ minWidth: `${Math.max(3, width + 1)}ch` }}
+                            spellCheck={false}
+                            autoComplete="off"
+                            aria-label={`word ${addr}`}
+                            onFocus={() => setSel(addr)}
+                            onChange={(e) => setCell(addr, e.target.value)}
+                          />
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+              {lastRow < rows && <SpacerRow height={(rows - lastRow) * rowHeight} />}
             </tbody>
           </table>
         </div>

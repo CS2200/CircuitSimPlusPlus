@@ -12,6 +12,16 @@ stand in for a changelog.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Toasts stop piling up.** Repeated saves (Ctrl+S) stacked `Saved …`
+  notifications until they covered the right edge of the window. The stack now
+  keeps the newest five and drops the oldest as new ones arrive.
+- **The memory editor opens instantly on large memories.** “Edit hex…” mounted
+  an input for every word and unmounted them all on Apply, freezing the app for
+  seconds on a 64K-word instruction memory. The grid is now virtualized: only
+  the visible rows (plus a small overscan) are mounted.
+
 ## [0.4.2] - 2026-11-13
 
 A small polish release: the macOS window now wears the app's own header, the

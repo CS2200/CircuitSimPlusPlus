@@ -199,3 +199,54 @@ test("Inspector memory: the pickers size a memory, and a resize trims its image"
   expect(attrs?.bitsize).toBe(32); // the data width is never involved
   expect(attrs?.contents).toBe("4-0000000a");
 });
+
+test("Inspector memory: a 64K-word grid renders only the visible rows", async ({ page }) => {
+  await page.goto("/?simdemo=1");
+  await selectImem(page);
+
+  // 16 address bits = 65,536 words. An <input> per word froze the app for
+  // seconds when the dialog opened and again on Apply; rows are virtualized.
+  await page.getByRole("radio", { name: "Address Bits 16", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Address Bits 16", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+
+  await page.getByRole("button", { name: "Edit hex…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Memory contents" });
+  await expect(dialog).toBeVisible();
+
+  // Only the viewport (plus a small overscan) is mounted, not 65k inputs.
+  const inputs = await dialog.locator("input.mem-cell-input").count();
+  expect(inputs).toBeLessThan(1000);
+
+  // The virtual-window math assumes exactly 22px rows; a mismatch would drift
+  // the rendered window away from the scrollbar on a long memory.
+  // The virtual window must track the MEASURED row height, not the nominal
+  // 22px: mid-memory, a drift of a few rows would leave a blank strip.
+  const rowHeight = await dialog
+    .locator("input.mem-cell-input")
+    .first()
+    .evaluate((el) => (el.closest("tr") as HTMLElement).getBoundingClientRect().height);
+  expect(rowHeight).toBeGreaterThan(20);
+
+  await dialog.locator(".mem-table-wrap").evaluate((el, h) => {
+    el.scrollTop = 3000 * h;
+  }, rowHeight);
+  await expect(dialog.locator('input[data-addr="48000"]')).toBeVisible();
+
+  // Spacer rows preserve the full scroll height: the last word is reachable.
+  await dialog.locator(".mem-table-wrap").evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(dialog.locator('input[data-addr="65535"]')).toBeVisible();
+
+  // Spacer rows preserve the full scroll height: the last word is reachable.
+  await dialog.locator(".mem-table-wrap").evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(dialog.locator('input[data-addr="65535"]')).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect(dialog).not.toBeVisible();
+});

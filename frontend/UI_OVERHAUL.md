@@ -3071,3 +3071,43 @@ their dot blinked forever and read as unfinished work that never finished.
 **Acceptance:** `SaveIndicator.test.ts` pins the pulse predicate; the autosave
 e2e checks the recovered chip's dot computes `animation-name: none` (it read
 `soft-pulse` before the fix). Frontend lint / unit / build green.
+
+## 110. Toasts stop piling up (2026-11-27)
+
+A student holding Ctrl+S filled the right edge of the window with identical
+"Saved …" notifications: the stack appended one per save and only drained one
+every 2.6 s, so a faster burst never caught up.
+
+- **The stack keeps the newest five.** `lib/toasts.ts` (`pushToast`,
+  unit-tested) appends the new toast and drops the oldest (the top of the
+  column) once five are visible. Auto-dismiss and click-to-dismiss are
+  unchanged.
+- **Nothing else changed:** every existing `toast(...)` call site goes through
+  the same helper.
+
+**Acceptance:** `toasts.test.ts` pins the cap and the oldest-first drop.
+Frontend lint / unit / build green.
+
+## 111. The memory editor virtualizes its rows (2026-11-27)
+
+Clicking **Edit hex…** on a large memory (an I-MEM) froze the app for ~10 s,
+and **Apply** froze it again for ~10 s. The dialog rendered one `<input>` per
+word for the whole address space: a 64K-word memory mounted 65,536 inputs on
+open and unmounted them on Apply. The panel was not blocked by engine work —
+it was blocked by React building and tearing down that DOM.
+
+- **Only the visible rows are mounted.** The grid now renders the rows in (and
+  just around) the scroll viewport, with spacer rows carrying the height of the
+  rest, so the single scrolling page (UI_OVERHAUL §58) and its scrollbar are
+  unchanged. A 64K-word memory keeps a few hundred inputs in the DOM.
+- **Navigation still reaches every cell.** Paste/arrow navigation scrolls the
+  target row into the window before focusing it; the full grid remains
+  addressable and Apply still encodes all edited words.
+- **Row height is measured after mount** (the CSS sets 22 px, but collapsed
+  borders make it a fraction more) so the spacer heights and the virtual window
+  stay aligned with the scrollbar.
+
+**Acceptance:** `e2e/memory.spec.ts` opens a 65,536-word memory and asserts the
+mounted input count stays under 1,000, a mid-memory address and word 65535 are
+reachable, and the row height matches the virtual-window math; the rest of the
+memory suite is unchanged. Frontend lint / unit / build green.

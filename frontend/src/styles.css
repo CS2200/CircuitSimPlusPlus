@@ -4174,13 +4174,26 @@ input[type="number"] {
  * here. The input's width comes from the word's hex width (inline style). */
 .mem-table .mem-cell {
   min-width: 0;
-  padding: 2px 6px;
+  /* Base height: the dialog virtualizes rows and MEASURES the real row height
+     (border-collapse makes it a fraction more than this), then sizes spacer
+     rows to match (MemContentsDialog.tsx). */
+  height: 22px;
+  padding: 0 6px;
   text-align: right;
+}
+
+.mem-spacer-row td {
+  padding: 0;
+  border: 0;
 }
 
 .mem-cell-input {
   width: 100%;
-  padding: 1px 0;
+  /* The row is a fixed 22px (20px inside the cell's borders), so cap the input
+     to fit; otherwise its default line box makes rows 22.09px and the virtual
+     window drifts from the scrollbar. */
+  height: 18px;
+  padding: 0;
   background: transparent;
   color: var(--text);
   border: none;
