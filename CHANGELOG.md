@@ -49,6 +49,9 @@ stand in for a changelog.
   press-drag on any wire now starts a branch, even after the wire is selected;
   double-press-drag slides the segment. The momentary reset and button parts can
   be dragged to a new spot instead of only pulsing in place.
+- **A tunnel can be turned back into a plain wire.** The wire Inspector now has
+  a **Make plain wire** button next to the Name field, so removing a tunnel
+  label no longer depends on knowing to clear the text field.
 
 ## [0.4.2] - 2026-11-13
 

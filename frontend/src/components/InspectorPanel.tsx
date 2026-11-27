@@ -232,6 +232,20 @@ export default function InspectorPanel({
             }}
           />
         </label>
+        {wireName !== "" && (
+          <div className="inspector-buttons inspector-buttons-full">
+            <button
+              className="secondary"
+              title="Remove the tunnel label and make this an ordinary wire"
+              onClick={() => {
+                setDraft(null);
+                commitWireName("");
+              }}
+            >
+              Make plain wire
+            </button>
+          </div>
+        )}
         {/* Wire delay is per PATH (docs/delay-table.md): the drawn length times
          * the table's per-unit fraction — the design number, like a part's. */}
         {wireLength > 0 && (

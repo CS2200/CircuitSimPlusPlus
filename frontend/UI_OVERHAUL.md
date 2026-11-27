@@ -3250,3 +3250,10 @@ Two interaction problems from the same testing pass:
 already-selected wire branches, the existing double-press segment slide still
 works, and the momentary reset can be dragged while still emitting its press /
 release events. Frontend lint / unit / build green.
+
+## 117. A tunnel can be made plain without knowing the field trick (2026-11-27)
+
+Clearing a wire's **Name** already turned a tunnel back into a plain wire, but
+the only way to do it was to know that an empty Name field meant “no tunnel.”
+The wire Inspector now shows a **Make plain wire** button whenever the wire is
+named; it clears the name through the same `setWireName` path (one undo step).
