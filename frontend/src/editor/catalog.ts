@@ -1,4 +1,4 @@
-import { encodeRleHex, hexWidthFor, parseRleHex } from "../lib/rleHex";
+import { encodeRleHex, hexWidthFor, MAX_MEMORY_WORDS, parseRleHex } from "../lib/rleHex";
 import type { CsxCircuit, CsxComponent } from "../model/csx";
 import { DEFAULT_SPLITS, sortSplits, splitBusBits, splitEntries } from "./splits";
 
@@ -67,6 +67,14 @@ function shiftAmountBits(attrs: Readonly<Record<string, unknown>>): number {
 const DEFAULT_MEM_DEPTH = 256;
 
 /**
+ * Largest address width the sizing picker may write: `depth = 2^bits` must
+ * stay at or below the engine's documented cap (`MAX_MEM_DEPTH = 1 << 20` in
+ * `crates/core/src/components.rs`). Offer 21+ and the picker would write a
+ * `depth` the engine rejects and substitute with the 256-word default.
+ */
+const MAX_MEMORY_ADDR_BITS = Math.log2(MAX_MEMORY_WORDS);
+
+/**
  * A memory's `addr` pin width: `ceil(log2(depth))`, min 1 — the engine's exact
  * `addr_width` (format-v2 §4). A 256-word RAM therefore takes an **8-bit**
  * address.
@@ -108,8 +116,10 @@ function memoryWidthPatch(
   bits: number,
   attrs: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const depth = 2 ** bits;
-  const patch: Record<string, unknown> = { addrBits: bits, depth };
+  // Defense in depth: even a programmatic call cannot write an over-cap depth.
+  const width = Math.min(bits, MAX_MEMORY_ADDR_BITS);
+  const depth = 2 ** width;
+  const patch: Record<string, unknown> = { addrBits: width, depth };
   const contents = attrs["contents"];
   if (typeof contents === "string" && contents.trim() !== "") {
     const words = parseRleHex(contents);
@@ -1232,6 +1242,9 @@ const MEMORY_WIDTH_FIELDS: AttrField[] = [
     key: "addrBits",
     label: "Address Bits",
     kind: "picker",
+    // The engine caps memory depth at 2^20 words (`MAX_MEM_DEPTH`), and a pick
+    // sets `depth = 2^bits`; offering more would write a file that cannot load.
+    max: MAX_MEMORY_ADDR_BITS,
     derive: memAddrBits,
     attrsFor: memoryWidthPatch,
     group: "Width",

@@ -3111,3 +3111,25 @@ it was blocked by React building and tearing down that DOM.
 mounted input count stays under 1,000, a mid-memory address and word 65535 are
 reachable, and the row height matches the virtual-window math; the rest of the
 memory suite is unchanged. Frontend lint / unit / build green.
+
+## 112. Memory sizing stops at the engine's depth cap (2026-11-27)
+
+An audit after the virtualized-grid fix found that the Inspector's **Address
+Bits** picker still offered 1..32. A pick writes `depth = 2^bits`, but the
+engine caps memory depth at `MAX_MEM_DEPTH = 1 << 20` (20 bits,
+`crates/core/src/components.rs`) — so picking 21–32 wrote a `depth` the loader
+rejects, then substituted with the default 256. The 24+ cases also made the
+contents dialog's spacer height exceed the browser's table-height limit.
+
+- **The sizing picker stops at 20 bits.** `MAX_MEMORY_ADDR_BITS` is derived from
+  `MAX_MEMORY_WORDS` (`lib/rleHex.ts`), so the UI and the engine document the
+  same limit. 20 bits still means 1,048,576 words.
+- **The resize path clamps too.** `memoryWidthPatch` takes `min(bits, 20)`
+  before writing `depth`, so a direct or future call cannot produce an
+  over-cap memory either.
+- **Decoupled files still load.** The format allows `addrBits` and `depth` to be
+  independent; a hand-authored `addrBits > 20` with a small `depth` remains
+  valid — this only bounds the _sizing_ picker.
+
+**Acceptance:** `catalog.test.ts` pins the picker max, the 20-bit boundary, and
+the defensive clamp. Frontend lint / unit / build green.

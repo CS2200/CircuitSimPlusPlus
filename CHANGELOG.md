@@ -21,6 +21,10 @@ stand in for a changelog.
   an input for every word and unmounted them all on Apply, freezing the app for
   seconds on a 64K-word instruction memory. The grid is now virtualized: only
   the visible rows (plus a small overscan) are mounted.
+- **Memory sizing stops at the engine's limit.** The Address Bits picker no
+  longer offers 21–32 bits, which wrote a `depth` the loader rejects and
+  substituted with 256 words; the picker now caps at 20 bits (1,048,576 words)
+  and the resize path clamps defensively.
 
 ## [0.4.2] - 2026-11-13
 

@@ -16,6 +16,7 @@ import {
   type AttrField,
 } from "./catalog";
 import type { CsxCircuit } from "../model/csx";
+import { MAX_MEMORY_WORDS } from "../lib/rleHex";
 import { gateShape } from "./shapes";
 
 /**
@@ -154,6 +155,12 @@ describe("properties coverage (UI_OVERHAUL §18)", () => {
     const addr = editableAttrs("mem.ram").find(
       (f): f is AttrField & { kind: "picker" } => f.key === "addrBits",
     );
+    // The size picker stops at the engine's depth cap (2^20 words); offering
+    // 21+ wrote a `depth` the file loader rejects and replaced with 256.
+    expect(addr?.max).toBe(20);
+    expect(addr?.attrsFor?.(20, {})).toEqual({ addrBits: 20, depth: MAX_MEMORY_WORDS });
+    // Defense in depth: even a direct over-cap call cannot write depth > 2^20.
+    expect(addr?.attrsFor?.(24, {})).toEqual({ addrBits: 20, depth: MAX_MEMORY_WORDS });
     // The word count IS the address space, so one pick writes both.
     expect(addr?.attrsFor?.(4, {})).toEqual({ addrBits: 4, depth: 16 });
     expect(addr?.attrsFor?.(12, { bitsize: 32 })).toEqual({ addrBits: 12, depth: 4096 });
