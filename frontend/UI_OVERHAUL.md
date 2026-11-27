@@ -3133,3 +3133,29 @@ contents dialog's spacer height exceed the browser's table-height limit.
 
 **Acceptance:** `catalog.test.ts` pins the picker max, the 20-bit boundary, and
 the defensive clamp. Frontend lint / unit / build green.
+
+## 113. A save cannot swallow an edit that raced it (2026-11-27)
+
+Every save serializes the document and then awaits the write. If the person kept
+editing during that await, the completion path still called `markClean()` and
+`discardRecovery()`: the newer document was reported saved, its recovery copy
+was thrown away, and closing the window no longer prompted — the edit that
+arrived mid-write could be lost.
+
+- **Clean only the revision that reached disk.** `CircuitDocument` gained
+  `markCleanIfUnchanged(revision)`, which leaves the document dirty when any
+  edit bumped the revision while the write was in flight. All three save paths
+  (`doSave`, `saveInBrowser`, `flushAutosave`) capture the revision before
+  serializing and use it to settle the save.
+- **Keep recovery when the save is stale.** On a race, the dirty flag and the
+  recovery copy stay in place and the version snapshot is skipped; a later
+  save/autosave writes the newer state. The file's stat is still recorded so
+  the external-change guard compares against the write that actually happened.
+- **The close guard stays up.** `saveNow` resolves true only when the written
+  revision still matches the live document, so an edit that raced the save (or
+  a document swap) cannot let the window close with newer unsaved changes.
+
+**Acceptance:** `document.test.ts` edits between the save snapshot and the
+clean-up and asserts the flag stays dirty until the newer revision is saved;
+the autosave and fileops e2e suites still pass. Frontend lint / unit / build
+green.

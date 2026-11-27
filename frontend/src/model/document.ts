@@ -199,6 +199,18 @@ export class CircuitDocument {
   }
 
   /**
+   * Called after a successful save of `revision` (the revision that was
+   * serialized). If an edit landed while the write was in flight, the bytes on
+   * disk do NOT include it, so the document must stay dirty; returns whether
+   * the save still describes the live document.
+   */
+  markCleanIfUnchanged(revision: number): boolean {
+    if (this._revision !== revision) return false;
+    this._dirty = false;
+    return true;
+  }
+
+  /**
    * Mark the document unsaved without a structural change — used when an
    * imported/restored document must be protected by autosave and the
    * unsaved-changes prompt (e.g. restoring a crash-recovery copy).

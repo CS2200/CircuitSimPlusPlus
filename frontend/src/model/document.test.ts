@@ -862,6 +862,22 @@ describe("dirty tracking", () => {
     expect(doc.dirty).toBe(true);
   });
 
+  it("a save only marks clean when the saved revision is still current", () => {
+    const doc = CircuitDocument.create();
+    doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
+    const saved = doc.revision;
+
+    // Edit while the write is in flight: the disk copy does not include it.
+    doc.addComponent(0, { type: "gate.or", pos: [4, 0] });
+    expect(doc.markCleanIfUnchanged(saved)).toBe(false);
+    expect(doc.dirty).toBe(true);
+
+    // The next save captures the newer revision and does mark clean.
+    const next = doc.revision;
+    expect(doc.markCleanIfUnchanged(next)).toBe(true);
+    expect(doc.dirty).toBe(false);
+  });
+
   it("revision increments on execute/undo/redo", () => {
     const doc = CircuitDocument.create();
     const r0 = doc.revision;

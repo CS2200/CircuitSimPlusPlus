@@ -208,19 +208,20 @@ latent edge cases, not current test failures (the full suite is green). Ordered 
 
 ### 5.2 A save can mark newer edits as saved
 
-- [ ] **Check the document revision before `markClean` / `discardRecovery`.** All three save
-  paths await the write and then clear the dirty flag unconditionally:
-  `doSave` (`frontend/src/App.tsx:1006-1015`), `saveInBrowser` (`:1038-1044`), and
-  `flushAutosave` (`:1226-1234`). If an edit lands while the write is in flight, the newer
-  document is marked clean, its recovery copy is discarded, and the close guard no longer
-  prompts — the edit can be lost.
-  - Wanted: capture `doc.revision` before the await; only mark clean and discard recovery when
-    it is unchanged afterward. Otherwise leave the document dirty (and recovery in place) and
-    let autosave/trailing flush write the newer state. A save should also snapshot exactly the
-    revision that reached disk, not whichever one is live when the promise resolves.
-  - Test: a host with a deliberately slow save, edit while it is pending, then assert the
-    document is still dirty and a follow-up flush writes the newer revision. This likely needs
-    the save plumbing factored somewhere unit-testable.
+- [x] **Check the document revision before `markClean` / `discardRecovery`.** Done:
+  `CircuitDocument.markCleanIfUnchanged(revision)` clears the dirty flag only when no edit
+  landed while the write was in flight. All three save paths (`doSave`, `saveInBrowser`,
+  `flushAutosave`) capture the revision before serializing, leave the document dirty and keep
+  the recovery copy on a race, and skip the version snapshot. `saveNow` resolves false unless
+  the saved revision still matches the live document, so the close guard cannot exit with
+  newer unsaved edits.
+  - Previously: all three paths awaited the write and then cleared the dirty flag
+    unconditionally. If an edit landed while the write was in flight, the newer document was
+    marked clean, its recovery copy was discarded, and the close guard no longer prompted —
+    the edit could be lost.
+  - Test: `document.test.ts` edits during a save and asserts `markCleanIfUnchanged` refuses to
+    clear the flag, then clears it for the newer revision. The autosave/fileops e2e suites
+    still cover the normal save and close paths.
 
 ### 5.3 Max-size memory edits still do synchronous work on the UI thread
 

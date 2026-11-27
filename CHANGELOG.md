@@ -25,6 +25,11 @@ stand in for a changelog.
   longer offers 21–32 bits, which wrote a `depth` the loader rejects and
   substituted with 256 words; the picker now caps at 20 bits (1,048,576 words)
   and the resize path clamps defensively.
+- **A slow save can no longer mark newer edits as saved.** If you kept editing
+  while a write was in flight, the save used to clear the dirty flag and discard
+  the recovery copy for content the file did not contain. It now marks clean
+  only when the written revision is still current; otherwise the document stays
+  dirty, its recovery copy stays, and the close guard keeps the window open.
 
 ## [0.4.2] - 2026-11-13
 

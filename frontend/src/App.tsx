@@ -1003,24 +1003,37 @@ export default function App() {
     async (path: string) => {
       if (path.trim() === "") return; // no target (cancelled dialog) — never a "save"
       try {
+        // The revision that this write will serialize. Edits can land while
+        // the command is in flight; only this revision is safe to mark clean.
+        const revision = doc.revision;
         const res = await sim.save(doc, path);
         if (!res.ok) {
           toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
           return;
         }
-        doc.markClean();
-        setFilePathNow(path);
-        editorRef.current?.refresh(); // re-report the dirty flag
-        setSaveState({ kind: "saved", at: Date.now() });
-        await discardRecovery(); // the file on disk is now the truth
-        diskConflictRef.current = false;
-        void recordWriteStat(path);
-        void takeVersion(0); // an explicit save is always its own version
-        // The engine writes even when the document fails validation — losing a
-        // draft is worse than saving one — and reports the problems as
-        // warnings, so this says "saved" and names them (the previous clean
-        // state is still in Version history).
-        toast(saveToastText(baseName(path), res.errors.length));
+        // The bytes on disk do not include anything newer than `revision`.
+        // Leave the document dirty (and keep its recovery copy) when an edit
+        // raced the write; a later save/autosave will persist the newer state.
+        const stillOpen = docRef.current === doc;
+        const current = stillOpen && doc.markCleanIfUnchanged(revision);
+        if (stillOpen) {
+          setFilePathNow(path);
+          editorRef.current?.refresh(); // re-report the dirty flag
+          setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
+          diskConflictRef.current = false;
+          if (current) {
+            await discardRecovery(); // the file on disk is now the truth
+            void takeVersion(0); // an explicit save is always its own version
+          }
+          // Record the write even if newer edits exist: the file's on-disk stat
+          // is ours, which is what the external-change guard must compare to.
+          void recordWriteStat(path);
+          // The engine writes even when the document fails validation — losing a
+          // draft is worse than saving one — and reports the problems as
+          // warnings, so this says "saved" and names them (the previous clean
+          // state is still in Version history).
+          toast(saveToastText(baseName(path), res.errors.length));
+        }
       } catch (err) {
         toast(`Save failed: ${String(err)}`);
       }
@@ -1035,15 +1048,23 @@ export default function App() {
    */
   const saveInBrowser = useCallback(
     async (suggested: string, forcePicker: boolean): Promise<boolean> => {
+      const revision = doc.revision;
       const saved = await saveTextFile(suggested, doc.toJson(), { forcePicker });
       if (!saved) return false; // cancelled — nothing was written
-      doc.markClean();
-      setFilePathNow(doc.name);
-      editorRef.current?.refresh();
-      setSaveState({ kind: "saved", at: Date.now() });
-      await discardRecovery();
-      void takeVersion(0);
-      toast(`Saved ${suggested}`);
+      // Like a shell save, a write that finished after a newer edit must not
+      // clear the dirty flag or throw away the recovery copy.
+      const stillOpen = docRef.current === doc;
+      const current = stillOpen && doc.markCleanIfUnchanged(revision);
+      if (stillOpen) {
+        setFilePathNow(doc.name);
+        editorRef.current?.refresh();
+        setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
+        if (current) {
+          await discardRecovery();
+          void takeVersion(0);
+        }
+        toast(`Saved ${suggested}`);
+      }
       return true;
     },
     [doc, discardRecovery, takeVersion, toast, setFilePathNow],
@@ -1053,15 +1074,18 @@ export default function App() {
    * The one save entry point. The Tauri shell writes to the known path; the
    * browser writes to the file it already has a handle for. Either way only the
    * FIRST save (or `forcePicker`) asks where. Resolves true when bytes were
-   * written — a cancelled dialog and a failed write both resolve false, which is
-   * what the close guard needs to know before letting the window go.
+   * written AND still describe the live document — a cancelled dialog, a failed
+   * write, or an edit that raced the write all resolve false, which is what the
+   * close guard needs to know before letting the window go.
    */
   const saveNow = useCallback(
     async (forcePicker: boolean): Promise<boolean> => {
+      const target = doc;
       const suggested = `${doc.name}.csx`;
       try {
         if (!isTauri()) {
-          return await saveInBrowser(suggested, forcePicker || !hasSavedFileHandle());
+          const saved = await saveInBrowser(suggested, forcePicker || !hasSavedFileHandle());
+          return saved && docRef.current === target && !docRef.current.dirty;
         }
         const known = filePathRef.current;
         let path = known;
@@ -1071,7 +1095,7 @@ export default function App() {
         }
         if (path === null) return false;
         await doSave(path);
-        return !docRef.current.dirty; // `doSave` marks clean only on success
+        return docRef.current === target && !docRef.current.dirty;
       } catch (err) {
         toast(`Save failed: ${String(err)}`);
         return false;
@@ -1223,18 +1247,31 @@ export default function App() {
             return;
           }
         }
+        const revision = d.revision;
         const res = await sim.save(d, realPath);
         if (!res.ok) {
           setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
           return;
         }
-        d.markClean();
-        editorRef.current?.refresh();
-        diskConflictRef.current = false;
-        await discardRecovery();
+        // Only the revision serialized above is on disk. If an edit raced the
+        // write, keep the newer document dirty and its recovery copy in place;
+        // the trailing autosave flush will write that state.
+        const stillOpen = docRef.current === d;
+        const current = stillOpen && d.markCleanIfUnchanged(revision);
+        if (stillOpen) {
+          editorRef.current?.refresh();
+          if (current) {
+            diskConflictRef.current = false;
+            await discardRecovery();
+            void takeVersion(VERSION_COALESCE_MS);
+            setSaveState({ kind: "saved", at: Date.now() });
+          } else {
+            setSaveState({ kind: "dirty" });
+          }
+        }
+        // Record the write even if newer edits exist: the file's on-disk stat
+        // is ours, which is what the external-change guard must compare to.
         void recordWriteStat(realPath);
-        void takeVersion(VERSION_COALESCE_MS);
-        setSaveState({ kind: "saved", at: Date.now() });
         return;
       }
       // Recovery-only (unnamed doc, browser, or file-autosave off).
