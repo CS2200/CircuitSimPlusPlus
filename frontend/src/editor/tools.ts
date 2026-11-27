@@ -1178,6 +1178,7 @@ export class ToolMachine {
         this.doc.circuit(this.circuitIdx()),
         this.selection.components,
         this.doc.circuits,
+        this.selection.wires,
       );
     }
     this.deleteSelection();
@@ -1189,6 +1190,7 @@ export class ToolMachine {
       this.doc.circuit(this.circuitIdx()),
       this.selection.components,
       this.doc.circuits,
+      this.selection.wires,
     );
     this.changed();
   }
@@ -1565,6 +1567,12 @@ function normRect(a: Vec2, b: Vec2): Rect {
  * junction → copied parent wire, recursively). Junction indices are
  * remapped to the new wire order. A wire never dangles.
  *
+ * Explicitly selected wires are also copied even when one end leaves the
+ * selection — that is how a component's connected tunnels come along. Any
+ * outside pin/junction endpoint is turned into a free end at the wire's drawn
+ * endpoint, and the wire's name/color are preserved (a pasted tunnel is a new
+ * label, not an electrical merge; the file format treats names as labels).
+ *
  * `defaults` records clocked pins whose original source was a default
  * clock/reset (the source part itself is NOT copied, so the paste reconnects
  * to the destination's existing source). A custom-logic source is not
@@ -1574,6 +1582,7 @@ export function copySelection(
   c: { components: CsxComponent[]; wires: CsxWire[] },
   compSet: ReadonlySet<string>,
   circuits?: readonly CsxCircuit[],
+  selectedWires?: ReadonlySet<number>,
 ): {
   components: CsxComponent[];
   wires: CsxWire[];
@@ -1604,6 +1613,12 @@ export function copySelection(
       }
     });
   }
+  // A wire the user explicitly selected is part of the copy even when the
+  // component at its other end is not. Tunnels are the common case: the route
+  // leaves the selected mux and ends somewhere else on the sheet.
+  if (selectedWires !== undefined) {
+    for (const i of selectedWires) if (c.wires[i] !== undefined) copiedOld.add(i);
+  }
   const remap = new Map<number, number>();
   let n = 0;
   c.wires.forEach((_, i) => {
@@ -1613,8 +1628,23 @@ export function copySelection(
   c.wires.forEach((w, i) => {
     if (!copiedOld.has(i)) return;
     const clone = structuredClone(w);
-    for (const e of [clone.a, clone.b]) {
-      if (isJoinEndpoint(e)) e.join.wire = remap.get(e.join.wire)!;
+    const first = clone.points[0] ?? ([0, 0] as [number, number]);
+    const last = clone.points[clone.points.length - 1] ?? first;
+    // Junction endpoints left behind by the selection become free ends at the
+    // same drawn point; a dangling join index in the paste would be invalid.
+    if (isJoinEndpoint(clone.a)) {
+      const target = remap.get(clone.a.join.wire);
+      clone.a =
+        target === undefined
+          ? { free: [first[0], first[1]] }
+          : { join: { wire: target, segment: clone.a.join.segment } };
+    }
+    if (isJoinEndpoint(clone.b)) {
+      const target = remap.get(clone.b.join.wire);
+      clone.b =
+        target === undefined
+          ? { free: [last[0], last[1]] }
+          : { join: { wire: target, segment: clone.b.join.segment } };
     }
     wires.push(clone);
   });

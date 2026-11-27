@@ -830,6 +830,59 @@ describe("delete / copy / paste / rotate", () => {
     expect(clip.wires).toHaveLength(0);
   });
 
+  it("copy carries an explicitly selected tunnel and paste keeps its name", () => {
+    const doc = CircuitDocument.create();
+    const a = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
+    const b = doc.addComponent(0, { type: "gate.not", pos: [6, 0] });
+    doc.addWire(0, {
+      a: { comp: a, pin: "out" },
+      b: { comp: b, pin: "in" },
+      points: [
+        [5, 1],
+        [6, 1],
+      ],
+      name: "BUS_A",
+    });
+
+    // The tunnel leaves `a`, but the user selected both the mux-like part and
+    // the wire; the far end is outside the component selection.
+    const clip = copySelection(doc.circuit(0), new Set([a]), undefined, new Set([0]));
+    expect(clip.wires).toHaveLength(1);
+    expect(clip.wires[0].name).toBe("BUS_A");
+
+    const [pasted] = doc.paste(0, clip.components, clip.wires, { x: 3, y: 4 });
+    expect(pasted).toBeDefined();
+    const wire = doc.circuit(0).wires.at(-1);
+    expect(wire?.name).toBe("BUS_A");
+    expect(wire?.a).toEqual({ comp: pasted, pin: "out" });
+    expect(wire?.b).toEqual({ free: [9, 5] }); // [6,1] + offset
+    expect(wire?.points).toEqual([
+      [8, 5],
+      [9, 5],
+    ]);
+  });
+
+  it("the copy/paste commands keep a selected tunnel with its part", () => {
+    const { doc, sel, tool, and, not } = setup();
+    doc.addWire(0, {
+      a: { comp: and, pin: "out" },
+      b: { comp: not, pin: "in" },
+      points: [
+        [15, 11.5],
+        [20, 11],
+      ],
+      name: "BUS_A",
+    });
+    sel.set([and], [0]);
+    tool.copy();
+    tool.paste();
+
+    const wire = doc.circuit(0).wires.at(-1);
+    expect(wire?.name).toBe("BUS_A");
+    expect(wire?.a).toMatchObject({ pin: "out" });
+    expect(wire?.b).toEqual({ free: [21, 12] });
+  });
+
   it("rotate cycles selected components", () => {
     const { doc, tool } = setup();
     tool.down({ x: 12, y: 11 }, PI());

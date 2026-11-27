@@ -2123,9 +2123,12 @@ name. An imported old schematic therefore _looks_ like the old schematic: every 
 tunnel site shows its label.
 
 Two consequences worth stating, because they are the traps: reshaping or deleting a tunnel
-wire changes or breaks the connection (intended — it is a wire), and copy/paste does **not**
-carry the name, since a pasted duplicate silently joining the original's net would be a
-surprise.
+wire changes or breaks the connection (intended — it is a wire), and copy/paste carries a
+**selected** tunnel wire together with its label and color. The pasted copy is a new
+labelled wire, not an electrical merge with the original; if one end was on a component
+outside the selection it becomes a free end at the drawn point. Unselected wires that leave
+the selection are still dropped, so copying a part does not silently drag unrelated wiring
+along.
 
 ## 87. Tunnels on the canvas (and in the Inspector)
 
@@ -3188,3 +3191,28 @@ image on every document revision.
 codec (dense images, sparse edits, explicit zeros, unset holes, paste clipping
 and errors, clear); the memory/sim e2e suites pass. Frontend lint / unit /
 build green.
+
+## 115. Copy/paste carries selected tunnels (2026-11-27)
+
+Copying a mux with its tunnel wires selected pasted only the mux. `copy()`
+passed only `selection.components` to `copySelection`, and `copySelection`
+kept a wire only when **both** endpoints were copied components. A tunnel
+leaves the selected part for somewhere else on the sheet, so it was always
+dropped; the selected-wire set was ignored entirely.
+
+- **Selected wires join the clipboard.** `copySelection` now takes the selected
+  wire indices as well as the component set. Wires whose both endpoints are in
+  the component selection still come along automatically (the old rule);
+  explicitly selected wires are included even when an end lies outside it.
+- **Outside endpoints become free ends.** At paste time, a pin/junction that
+  belonged to an unselected component is cut loose at its drawn point, so the
+  pasted wire is valid and never silently connects to the original circuit.
+  Free endpoints are translated with the rest of the geometry.
+- **The tunnel survives as a tunnel.** Pasted wires keep their `name` and
+  `color`; the label is a label, not a net-merging rule, so the copy does not
+  join the original's net.
+
+**Acceptance:** `tools.test.ts` copies a selected named wire whose far end is
+outside the component selection and checks the pasted name, remapped near
+endpoint, translated free endpoint, and geometry; an end-to-end copy/paste
+command test covers the same path. Frontend lint / unit / build green.

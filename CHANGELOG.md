@@ -35,6 +35,12 @@ stand in for a changelog.
   1 MB defined mask at the maximum depth) instead of an array and a Map; paste
   and apply work on it directly, previews are cached, and recovery/history skip
   the redundant JSON stringify/parse round-trip.
+- **Copy/paste keeps selected tunnels.** A tunnel wire selected with its
+  component used to be ignored entirely because copy only considered wires
+  whose two ends were inside the component selection. Selected wires now come
+  along, keeping their label and color; an end on an unselected component
+  becomes a free end on the pasted copy instead of silently joining the
+  original net.
 
 ## [0.4.2] - 2026-11-13
 

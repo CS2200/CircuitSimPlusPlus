@@ -628,7 +628,8 @@ export class CircuitDocument {
    * Paste a clipboard (components + wires) with an offset: fresh ids are
    * allocated, pin references remapped, geometry translated. Returns the
    * new component ids (for selecting the paste). Junction targets must be
-   * remapped already (see copySelection) — a dangling join is dropped.
+   * remapped by copySelection; an endpoint on an unselected component becomes
+   * a free end (an explicitly selected tunnel keeps its wire and label).
    */
   paste(
     circuitIdx: number,
@@ -674,17 +675,23 @@ export class CircuitDocument {
     // happens to sit at the old index in the destination circuit.
     const wireBase = c.wires.length;
     for (const w of wires) {
-      const a = remapPasteEndpoint(w.a, idMap, wireBase);
-      const b = remapPasteEndpoint(w.b, idMap, wireBase);
+      const first = w.points[0] ?? ([0, 0] as [number, number]);
+      const last = w.points[w.points.length - 1] ?? first;
+      const a = remapPasteEndpoint(w.a, idMap, wireBase, first);
+      const b = remapPasteEndpoint(w.b, idMap, wireBase, last);
       if (a === null || b === null) continue; // endpoint outside the paste → drop
       newWires.push({
-        a,
-        b,
+        a: translateEndpoint(a, offset),
+        b: translateEndpoint(b, offset),
         points: w.points.map((p) => [p[0] + offset.x, p[1] + offset.y] as [number, number]),
         ...(w.midpoints !== undefined && {
           midpoints: w.midpoints.map((m) => [m[0] + offset.x, m[1] + offset.y] as [number, number]),
         }),
         ...(w.flip === true && { flip: true }),
+        // A copied tunnel keeps its label and color. Names are labels, not net
+        // merging rules, so the pasted copy does not join the original's net.
+        ...(w.color !== undefined && { color: w.color }),
+        ...(w.name !== undefined && { name: w.name }),
       });
     }
     this.exec(
@@ -1431,17 +1438,26 @@ function remapPasteEndpoint(
   e: CsxEndpoint,
   idMap: ReadonlyMap<string, string>,
   wireBase: number,
+  point: readonly [number, number],
 ): CsxEndpoint | null {
   if (isPinEndpoint(e)) {
     const comp = idMap.get(e.comp);
-    return comp === undefined ? null : { comp, pin: e.pin };
+    // An explicitly selected wire may leave the copied components. Keep the
+    // wire (a tunnel must survive a copy) but cut it loose at the drawn point.
+    return comp === undefined ? { free: [point[0], point[1]] } : { comp, pin: e.pin };
   }
   if (isJoinEndpoint(e)) {
-    // copySelection left the join at a clipboard-local index; move it past the
+    // copySelection leaves the join at a clipboard-local index; move it past the
     // wires already in the destination circuit.
     return { join: { wire: e.join.wire + wireBase, segment: e.join.segment } };
   }
-  return e; // a free end is unaffected by the paste
+  return e; // a free end is unaffected by the paste's id remapping
+}
+
+/** Move a free endpoint's stored coordinate with the rest of the wire. */
+function translateEndpoint(e: CsxEndpoint, offset: { x: number; y: number }): CsxEndpoint {
+  if (!isFreeEndpoint(e)) return e;
+  return { free: [e.free[0] + offset.x, e.free[1] + offset.y] };
 }
 
 /** Rotation cycle E→S→W→N (mirrors editor/layout.nextRotation; kept local to stay schema-only). */
