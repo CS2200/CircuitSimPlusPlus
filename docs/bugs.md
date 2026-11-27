@@ -242,14 +242,14 @@ latent edge cases, not current test failures (the full suite is green). Ordered 
 
 ### 5.4 Browser history/recovery persistence is synchronous
 
-- [ ] **Avoid a full synchronous rewrite of history on every snapshot.** In browser mode,
-  `MemoryHistoryStore.persist()` (`frontend/src/model/versionStore.ts:281`) serializes every
-  stored version into `sessionStorage` on each snapshot (up to 200 versions / 25 MB); recovery
-  does the same (`frontend/src/model/recovery.ts:135`). Long sessions with large circuits can
-  hitch, and quota failure is swallowed (persistence silently stops). Desktop uses the Rust
-  stores, so this mainly affects the browser fallback.
-  - Acceptance: autosave stays smooth in a browser session with a full history, or quota
-    exhaustion is surfaced instead of silently disabling history.
+- [x] **Dev/e2e only — not a shipping issue.** The packaged app is the Tauri binary; `historyStore()`
+  and `recoveryStore()` select the Rust filesystem implementations whenever `isTauri()` is true.
+  The `MemoryHistoryStore` / `MemoryRecoveryStore` classes are the plain-browser fallback used by
+  `npm run dev` and Playwright (`sessionStorage`), and they are never constructed in production.
+  Their `persist()` methods rewrite the whole store under one key, and a large document can exceed
+  the browser quota and silently stop persisting — but that only affects the dev/browser surface.
+  If a web build is ever shipped, replace them with IndexedDB; otherwise this is not worth
+  building. A comment on both stores records the distinction.
 
 ### 5.5 The Tauri shell paths are not exercised by CI
 

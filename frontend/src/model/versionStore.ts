@@ -156,7 +156,13 @@ function fnv1aHex(text: string): string {
   return h.toString(16).padStart(16, "0");
 }
 
-/** Browser/dev backend: the same rules as `crates/app/src/history.rs`. */
+/** Browser/dev backend: the same rules as `crates/app/src/history.rs`.
+ *
+ * DEV/E2E ONLY: `historyStore()` selects the Rust filesystem store in the
+ * packaged app. This one keeps every version in memory and rewrites the whole
+ * set under one `sessionStorage` key on each mutation — fine for small dev/e2e
+ * documents, but a shipped web build would need IndexedDB (and a bounded,
+ * incremental write) instead. */
 export class MemoryHistoryStore implements HistoryStore {
   private docs = new Map<string, { nextId: number; versions: MemVersion[] }>();
 

@@ -81,6 +81,11 @@ class TauriRecoveryStore implements RecoveryStore {
  * a reload in the same tab behaves like reopening the app (that is what makes
  * the recovery flow testable in the browser); otherwise it is process memory.
  * Nothing here is a substitute for the Tauri store.
+ *
+ * DEV/E2E ONLY: `recoveryStore()` never constructs this in the packaged app
+ * (`isTauri()` selects the Rust store). The single-key/sessionStorage layout
+ * rewrites all entries on each write, so it is not meant for a shipped web
+ * build; a browser product would need IndexedDB instead.
  */
 export class MemoryRecoveryStore implements RecoveryStore {
   private readonly entries = new Map<string, { meta: RecoveryMeta; text: string }>();
