@@ -184,3 +184,74 @@ recorded with each item so implementation does not need to re-litigate them.
 - [ ] **Splitter bit-ruler visualizer (deferred).** One cell per bus bit, coloured by its split
   output, with click/drag assignment. Explicitly parked for later; do the range-based editor
   first.
+
+## 5. Post-fix audit — 2026-11-27
+
+Findings from the review that followed the toast-cap and virtualized-memory fixes. These are
+latent edge cases, not current test failures (the full suite is green). Ordered by risk.
+
+### 5.1 The memory size picker can exceed the engine's depth cap
+
+- [x] **Cap `Address Bits` at 20 (or clamp `depth` to `1 << 20`).** Done: the picker's
+  `max` is `MAX_MEMORY_ADDR_BITS = log2(MAX_MEMORY_WORDS)` (20), and `memoryWidthPatch`
+  clamps defensively before writing `depth = 2 ** bits`. Address Bits 20 produces
+  `depth = 1_048_576`; 21+ is no longer offered. The engine's cap is
+  `MAX_MEM_DEPTH = 1 << 20` (`crates/core/src/components.rs:33`); previously the picker
+  defaulted to `1..32` and any pick above 20 wrote a `depth` the loader rejected and
+  substituted with the default 256. Above ~24 bits the dialog's spacer height also exceeds
+  browser table-height limits.
+  - Acceptance: Address Bits 20 is selectable and produces `depth = 1_048_576`; 21+ is not
+    offered, and a direct over-cap call still clamps. A hand-authored `addrBits > 20` with a
+    small `depth` still displays sensibly, since the format allows the two to be decoupled.
+  - Test: `catalog.test.ts` pins the picker's `max`, the 20-bit boundary, and the defensive
+    clamp.
+
+### 5.2 A save can mark newer edits as saved
+
+- [ ] **Check the document revision before `markClean` / `discardRecovery`.** All three save
+  paths await the write and then clear the dirty flag unconditionally:
+  `doSave` (`frontend/src/App.tsx:1006-1015`), `saveInBrowser` (`:1038-1044`), and
+  `flushAutosave` (`:1226-1234`). If an edit lands while the write is in flight, the newer
+  document is marked clean, its recovery copy is discarded, and the close guard no longer
+  prompts — the edit can be lost.
+  - Wanted: capture `doc.revision` before the await; only mark clean and discard recovery when
+    it is unchanged afterward. Otherwise leave the document dirty (and recovery in place) and
+    let autosave/trailing flush write the newer state. A save should also snapshot exactly the
+    revision that reached disk, not whichever one is live when the promise resolves.
+  - Test: a host with a deliberately slow save, edit while it is pending, then assert the
+    document is still dirty and a follow-up flush writes the newer revision. This likely needs
+    the save plumbing factored somewhere unit-testable.
+
+### 5.3 Max-size memory edits still do synchronous work on the UI thread
+
+- [ ] **Benchmark or bound the remaining O(depth) work.** Virtualization fixed the DOM cost,
+  but opening an embedded image still builds a Map with up to 1M entries
+  (`MemContentsDialog` initial state), paste loops over every word (`onPaste`), Apply allocates
+  and RLE-encodes the full range (`apply`), and autosave serializes the document several times
+  (`JSON.parse(d.toJson())` for recovery, save, and version history). At typical 64K course
+  sizes this should be fine; at the 1M cap it can still hitch.
+  - Acceptance: open, paste, and Apply at the maximum supported depth stay responsive, or the
+    UI documents a lower practical limit. Measure before changing the representation.
+
+### 5.4 Browser history/recovery persistence is synchronous
+
+- [ ] **Avoid a full synchronous rewrite of history on every snapshot.** In browser mode,
+  `MemoryHistoryStore.persist()` (`frontend/src/model/versionStore.ts:281`) serializes every
+  stored version into `sessionStorage` on each snapshot (up to 200 versions / 25 MB); recovery
+  does the same (`frontend/src/model/recovery.ts:135`). Long sessions with large circuits can
+  hitch, and quota failure is swallowed (persistence silently stops). Desktop uses the Rust
+  stores, so this mainly affects the browser fallback.
+  - Acceptance: autosave stays smooth in a browser session with a full history, or quota
+    exhaustion is surfaced instead of silently disabling history.
+
+### 5.5 The Tauri shell paths are not exercised by CI
+
+- [ ] **Add a native smoke check or a release checklist.** The e2e suite runs against the Vite
+  dev server in browser mode (`frontend/e2e/fileops.spec.ts` header); native dialogs,
+  engine-side file writes, file autosave, and the window close guard are covered by manual
+  smoke only. Students run the desktop app, so platform-specific save/recovery regressions can
+  slip through a green CI run.
+  - Acceptance: at least a documented manual checklist per release for open/save/save-as,
+    autosave-to-file, recovery, and close-with-unsaved-changes in the packaged app.
+
+
