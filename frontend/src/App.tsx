@@ -45,6 +45,7 @@ import { CircuitDocument, simulationRoot } from "./model/document";
 import type { CsxCircuit, CsxComponent } from "./model/csx";
 import { formatRadixValue, parseRadixValueMasked } from "./lib/radix";
 import { saveToastText } from "./lib/saveMessage";
+import { pushToast, type Toast } from "./lib/toasts";
 import { newDocKey, recoveryStore, type RecoveryMeta } from "./model/recovery";
 import { historyStore, type HistoryUsage, type VersionMeta } from "./model/versionStore";
 import {
@@ -361,7 +362,7 @@ export default function App() {
     [resizePanel],
   );
   const [animate, setAnimate] = useState(true);
-  const [toasts, setToasts] = useState<{ id: number; text: string; closing?: boolean }[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const [pathOn, setPathOn] = useState(false);
   // File state: real path in the Tauri shell; a bare file name after a
   // browser-mode open/download (browsers never expose real paths).
@@ -744,7 +745,7 @@ export default function App() {
   }
 
   const toast = useCallback((text: string) => {
-    setToasts((t) => [...t, { id: Date.now() + Math.random(), text }]);
+    setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
   }, []);
 
   /** What a fresh trace opens with: the named parts, plus every clock (§89). */
