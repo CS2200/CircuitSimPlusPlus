@@ -53,7 +53,7 @@ are **skipped** instead of queueing forever on a runner-less server.
 |---|---|---|
 | `backend.yml` | backend paths | fixture drift, `fmt`, `clippy -D warnings`, tests, static-musl `csim`, Gradescope image build |
 | `frontend.yml` | frontend paths | lint + unit tests, a **3-OS build matrix** (ubuntu/windows/macos), `cargo test -p csim-app`, plus **e2e in a pinned Playwright image** |
-| `release.yml` | `v*` tag (or manual) | 3-OS bundles + `cargo test -p csim-app` → **one** public GitHub Release |
+| `release.yml` | `v*` tag (or manual) | tag commit gate (incl. `cargo test -p csim-app`) + Playwright e2e, then 3-OS bundles → **one** public GitHub Release |
 
 `release.yml` is the only one that ships anything, and it only runs on a tag.
 Neither the CI build nor the release build drives the actual Tauri UI; the
@@ -206,10 +206,10 @@ short: the long-form install guide lives in the README.
 
 ## Desktop smoke test (before tagging)
 
-CI compiles and packages the desktop app and runs the browser e2e suite plus
-`cargo test -p csim-app`, but it does **not** drive the Tauri UI, native dialogs,
-or the filesystem commands. Install the bundle you intend to release and check
-the paths students use:
+CI compiles and packages the desktop app and runs the tag commit gate, the
+browser e2e suite, and the shell's history/recovery tests, but it does **not**
+drive the Tauri UI, native dialogs, or the filesystem commands. Install the
+bundle you intend to release and check the paths students use:
 
 - [ ] Launch the packaged app; the header, canvas, and theme load.
 - [ ] **File ▸ Open…** a `.csx`, then **Save** and **Save As…**; reopen the file.
@@ -227,8 +227,9 @@ the paths students use:
 
 The local `scripts/release.mjs` path runs `node scripts/build.mjs check` by
 default, which covers lint/unit/backend/build and the changelog/signing gates,
-but it does **not** run Playwright e2e or `cargo test -p csim-app`; the CI
-workflow does those. `--no-check` skips the local gate entirely.
+but it does **not** run Playwright e2e or `cargo test -p csim-app`; the release
+workflow's `verify`/`verify-e2e` jobs do those before any bundle is built.
+`--no-check` skips the local gate entirely.
 
 ---
 

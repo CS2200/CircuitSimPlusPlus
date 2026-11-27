@@ -42,8 +42,55 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The tag's commit must pass the same gates as a push, without relying on
+  # the push workflow having finished. This runs the local commit gate
+  # (fixtures/fmt/clippy/backend tests/frontend lint/unit/build,
+  # changelog/signing) plus the Tauri shell's history/recovery tests.
+  verify:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install frontend deps
+        run: npm --prefix frontend ci
+      - name: Commit gate (backend + frontend + release config)
+        run: node scripts/build.mjs check
+      - name: Tauri shell tests (history/recovery)
+        run: cargo test -p csim-app
+
+  # Playwright baselines are pinned to this exact image; run the tag's e2e in
+  # the same environment as normal CI rather than on the bare runner.
+  verify-e2e:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install frontend deps
+        run: npm --prefix frontend ci
+      - name: E2E (Playwright, pinned image)
+        run: npm --prefix frontend run test:e2e
+
   build:
     if: github.server_url == 'https://github.com'
+    needs: [verify, verify-e2e]
     strategy:
       fail-fast: false
       matrix:
@@ -106,12 +153,6 @@ jobs:
         if: runner.os != 'macOS'
         working-directory: crates/app
         run: ../../frontend/node_modules/.bin/tauri build
-
-      # Gate the release on the shell's own history/recovery tests. They were
-      # previously covered only by manual smoke; the frontend/dist produced by
-      # the build above lets the app crate compile.
-      - name: Rust app tests (history/recovery)
-        run: cargo test -p csim-app
 
       # Windows: zip the .exe so the download is a single portable file.
       - name: Zip Windows bundle

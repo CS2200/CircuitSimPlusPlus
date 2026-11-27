@@ -253,11 +253,12 @@ latent edge cases, not current test failures (the full suite is green). Ordered 
 
 ### 5.5 The Tauri shell paths are not exercised by CI
 
-- [x] **Add app-crate tests and a release smoke checklist.** Done: `frontend.yml` and
-  `release.yml` now run `cargo test -p csim-app` (the history/recovery tests were previously
-  never run in CI), and `docs/releasing.md` has a desktop smoke checklist for native
-  open/save/save-as, autosave-to-file, external changes, recovery, close, and rename. Full
-  Tauri UI automation remains optional/uncovered; the browser e2e suite still cannot exercise
-  native dialogs or the filesystem commands.
+- [x] **Add app-crate tests and a release smoke checklist.** Done: `frontend.yml` runs
+  `cargo test -p csim-app` on the 3-OS matrix, and `release.yml` gates the tag on a
+  `verify` job (the commit gate plus the shell tests) and a `verify-e2e` job (the pinned
+  Playwright suite) before any bundle is built. `docs/releasing.md` has a desktop smoke
+  checklist for native open/save/save-as, autosave-to-file, external changes, recovery,
+  close, and rename. Full Tauri UI automation remains optional/uncovered; the browser e2e
+  suite still cannot exercise native dialogs or the filesystem commands.
 
 
