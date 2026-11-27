@@ -490,9 +490,12 @@ export default function App() {
     async (coalesceMs: number) => {
       const d = docRef.current;
       try {
+        // Pass the live data object: both history backends serialize it
+        // synchronously at the call boundary, so the old toJson→parse
+        // round-trip only doubled the work on large memory images.
         await historyStore().snapshot(
           historyTarget(),
-          JSON.parse(d.toJson()) as unknown,
+          d.data,
           undoLabelRef.current ?? "Edit",
           Date.now(),
           coalesceMs,
@@ -1220,7 +1223,9 @@ export default function App() {
         name: d.name,
         label: undoLabelRef.current ?? "",
         at: Date.now(),
-        document: JSON.parse(d.toJson()) as unknown,
+        // The recovery store stringifies (browser) or IPC-serializes (Tauri)
+        // immediately; passing the live data avoids a toJson→parse round-trip.
+        document: d.data,
       });
       // A moved/renamed/restored document leaves its old copy behind — drop it.
       if (recoveryKeyRef.current !== null && recoveryKeyRef.current !== key) {

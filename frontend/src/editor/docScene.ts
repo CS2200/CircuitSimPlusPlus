@@ -21,7 +21,8 @@ import { formatValue, type ValueMode } from "../sim/controller";
 import { wireValueState } from "../lib/value";
 import { radixText, type ValueCardMode } from "../lib/radix";
 import { breakpointCondition } from "../lib/breakpoint";
-import { hexWidthFor, maskFor, parseRleHex } from "../lib/rleHex";
+import { hexWidthFor, maskFor } from "../lib/rleHex";
+import { MemoryImage } from "../lib/memoryImage";
 import { compLayout, type CompLayout } from "./layout";
 import {
   showsBodyCaption,
@@ -452,20 +453,52 @@ function hexToNumber(hex: string | null | undefined): number | null {
  * unwired data output, or nothing loaded yet. Null when the image is not in the
  * file (a file `autoload`, which only the engine can read) or the address is
  * past the end.
+ *
+ * Parsed images are cached: the scene rebuilds on every document revision, and
+ * re-parsing a 1M-word image each time was hundreds of milliseconds. The cache
+ * is small and keyed by the exact contents text (plus depth/width).
  */
+interface PreviewCacheEntry {
+  contents: string;
+  depth: number;
+  bits: number;
+  image: MemoryImage;
+}
+const PREVIEW_CACHE_LIMIT = 4;
+const previewCache: PreviewCacheEntry[] = [];
+
+function previewImage(contents: string, depth: number, bits: number): MemoryImage | null {
+  const hit = previewCache.findIndex(
+    (e) => e.contents === contents && e.depth === depth && e.bits === bits,
+  );
+  if (hit >= 0) {
+    const [entry] = previewCache.splice(hit, 1);
+    if (entry !== undefined) {
+      previewCache.push(entry); // refresh LRU position
+      return entry.image;
+    }
+  }
+  try {
+    const image = MemoryImage.parse(contents, depth, bits);
+    previewCache.push({ contents, depth, bits, image });
+    if (previewCache.length > PREVIEW_CACHE_LIMIT) previewCache.shift();
+    return image;
+  } catch {
+    return null; // a malformed image is the Inspector's problem, not the canvas's
+  }
+}
+
 export function memPreviewWord(
   contents: unknown,
   addr: number | null,
   bits: number,
+  depth = 256,
 ): number | null {
-  if (addr === null || typeof contents !== "string" || contents.trim() === "") return null;
-  let words: number[];
-  try {
-    words = parseRleHex(contents);
-  } catch {
-    return null; // a malformed image is the Inspector's problem, not the canvas's
-  }
-  const word = words[addr];
+  if (addr === null || typeof contents !== "string" || contents.length === 0) return null;
+  const safeDepth = Number.isFinite(depth) ? Math.max(1, Math.floor(depth)) : 256;
+  const image = previewImage(contents, safeDepth, bits);
+  if (image === null) return null;
+  const word = image.wordAt(addr);
   return word === undefined ? null : word & maskFor(bits);
 }
 
@@ -2142,13 +2175,14 @@ export class DocScene {
         if (isMemory && showValues) {
           const dataPin = VALUE_PIN[comp.type];
           const dataBits = layout.pins.find((p) => p.name === dataPin)?.bitsize ?? 1;
+          const memDepth = typeof comp.attrs?.depth === "number" ? comp.attrs.depth : 256;
           const weVal = comp.type === "mem.ram" ? this.livePinValue(comp, "we", sim) : undefined;
           const dataMode = readoutMode(dataBits, comp.attrs?.radix);
           if (weVal !== undefined && wireValueState(weVal) === "high") {
             const dinVal = this.livePinValue(comp, "din", sim);
             if (dinVal !== undefined) valueText = valueTextAtWidth(dinVal, dataMode, dataBits);
           } else if (valueText === null) {
-            const word = memPreviewWord(comp.attrs?.contents, addrNum, dataBits);
+            const word = memPreviewWord(comp.attrs?.contents, addrNum, dataBits, memDepth);
             if (word !== null) {
               valueText = valueTextAtWidth(
                 { v: word.toString(16), x: "", z: "" },

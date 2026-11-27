@@ -3159,3 +3159,32 @@ arrived mid-write could be lost.
 clean-up and asserts the flag stays dirty until the newer revision is saved;
 the autosave and fileops e2e suites still pass. Frontend lint / unit / build
 green.
+
+## 114. Memory images use a real vector, not a Map of objects (2026-11-27)
+
+The hex editor virtualized its DOM, but its working image still expanded
+`attrs.contents` into a `number[]` and then a `Map<number, number>`. A
+maximum-depth memory (1M words) meant ~70 MB of heap, ~0.5 s just to build the
+Map even for a mostly-zero image, and the canvas preview re-parsed the whole
+image on every document revision.
+
+- **A typed-array working image.** `lib/memoryImage.ts` parses runs directly
+  into `Uint32Array` words plus a `Uint8Array` defined mask (4 MB + 1 MB at the
+  cap), with O(1) lookups and `.fill` for runs. Explicit zeros stay distinct
+  from unset words (which read X). The dialog's typed cells, paste, clear, and
+  Apply all operate on it; Apply encodes only through the last defined word.
+- **The canvas preview shares it.** `DocScene` caches parsed images by
+  contents/depth/width (LRU of four), so a scene rebuild no longer re-parses a
+  large image; `memPreviewWord` is now O(1) after the first parse.
+- **Internal snapshots stop JSON round-tripping.** Recovery and version history
+  receive `d.data` directly; the stores serialize synchronously at the call
+  boundary, so `JSON.stringify` → `JSON.parse` was pure extra work.
+- **Measured effect (1M words, this machine):** dense open went from ~0.8 s /
+  ~70 MB to ~0.22 s / ~5 MB; a single-run image from ~0.5 s / ~60 MB to
+  ~1.3 ms / ~5 MB. Dense Apply remains ~0.24 s either way because the canonical
+  output string itself is ~9 MB. 64K memories were already ~10–20 ms.
+
+**Acceptance:** `memoryImage.test.ts` fuzzes parse/encode against the old array
+codec (dense images, sparse edits, explicit zeros, unset holes, paste clipping
+and errors, clear); the memory/sim e2e suites pass. Frontend lint / unit /
+build green.

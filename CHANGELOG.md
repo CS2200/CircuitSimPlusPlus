@@ -30,6 +30,11 @@ stand in for a changelog.
   the recovery copy for content the file did not contain. It now marks clean
   only when the written revision is still current; otherwise the document stays
   dirty, its recovery copy stays, and the close guard keeps the window open.
+- **Large memory images no longer expand into millions of JS objects.** The
+  contents editor and canvas preview now use a typed-array image (4 MB words +
+  1 MB defined mask at the maximum depth) instead of an array and a Map; paste
+  and apply work on it directly, previews are cached, and recovery/history skip
+  the redundant JSON stringify/parse round-trip.
 
 ## [0.4.2] - 2026-11-13
 

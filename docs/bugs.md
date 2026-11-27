@@ -225,14 +225,20 @@ latent edge cases, not current test failures (the full suite is green). Ordered 
 
 ### 5.3 Max-size memory edits still do synchronous work on the UI thread
 
-- [ ] **Benchmark or bound the remaining O(depth) work.** Virtualization fixed the DOM cost,
-  but opening an embedded image still builds a Map with up to 1M entries
-  (`MemContentsDialog` initial state), paste loops over every word (`onPaste`), Apply allocates
-  and RLE-encodes the full range (`apply`), and autosave serializes the document several times
-  (`JSON.parse(d.toJson())` for recovery, save, and version history). At typical 64K course
-  sizes this should be fine; at the 1M cap it can still hitch.
-  - Acceptance: open, paste, and Apply at the maximum supported depth stay responsive, or the
-    UI documents a lower practical limit. Measure before changing the representation.
+- [x] **Use a typed-array working image instead of expanding to objects.** Done:
+  `lib/memoryImage.ts` parses `attrs.contents` directly into a `Uint32Array` plus a
+  `Uint8Array` defined mask (4 MB + 1 MB at the 1M-word cap). The contents dialog,
+  paste, apply, and the canvas preview all use it; parse fills runs with `.fill`, lookups
+  are O(1), and encode scans only to the last defined word. `DocScene` caches parsed
+  previews by contents/depth/width, so a revision rebuild no longer re-parses the image.
+  Recovery and version snapshots pass `d.data` instead of `JSON.parse(d.toJson())`.
+  - Measured on this machine (Node 22, worst-case 1M words): current parse + Map was
+    ~0.8 s and ~70 MB heap for dense data (~0.5 s / ~60 MB for a single run); the typed
+    image is ~0.22 s / ~5 MB dense and ~1.3 ms / ~5 MB for a single run. Dense encode is
+    ~0.24 s either way (the size of the output string is inherent); 64K is ~10–20 ms.
+  - Test: `memoryImage.test.ts` fuzzes parse/encode against the old array codec, including
+    sparse edits, explicit zeros, unset holes, paste clipping/errors, and clear; the memory
+    and sim e2e suites cover the UI paths.
 
 ### 5.4 Browser history/recovery persistence is synchronous
 

@@ -8,7 +8,8 @@ import {
   type KeyboardEvent,
   type UIEvent,
 } from "react";
-import { encodeRleHex, hexWidthFor, maskFor, parseRleHex, wordsFromPasted } from "../lib/rleHex";
+import { hexWidthFor } from "../lib/rleHex";
+import { MemoryImage } from "../lib/memoryImage";
 
 /**
  * Memory contents editor (UI_OVERHAUL §11/§14): a hex GRID over the whole
@@ -78,17 +79,20 @@ export default function MemContentsDialog({
   onClose: () => void;
 }) {
   const width = hexWidthFor(bitsize);
-  const mask = maskFor(bitsize);
   const rows = Math.max(1, Math.ceil(Math.max(depth, 1) / COLS));
 
-  const [cells, setCells] = useState<Map<number, number>>(() => {
-    if (initial === null) return new Map();
+  /**
+   * The mutable working image. `imageVersion` exists only to re-render after an
+   * in-place edit; the typed arrays themselves are the state.
+   */
+  const [image] = useState<MemoryImage>(() => {
     try {
-      return new Map(parseRleHex(initial, Math.max(depth, 1)).map((w, i) => [i, (w & mask) >>> 0]));
+      return MemoryImage.parse(initial, Math.max(depth, 1), bitsize);
     } catch {
-      return new Map();
+      return MemoryImage.empty(Math.max(depth, 1), bitsize);
     }
   });
+  const [, setImageVersion] = useState(0);
   const [sel, setSel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   /** Set by `Clear all`: Apply drops the autoload file too. */
@@ -185,7 +189,7 @@ export default function MemContentsDialog({
   }, [onClose]);
 
   const cellText = (addr: number): string => {
-    const v = cells.get(addr);
+    const v = image.wordAt(addr);
     return v === undefined ? "" : (v >>> 0).toString(16).padStart(width, "0");
   };
 
@@ -193,36 +197,23 @@ export default function MemContentsDialog({
   const setCell = (addr: number, raw: string): void => {
     const digits = raw.replace(/[^0-9a-fA-F]/g, "").slice(-width);
     setError(null);
-    setCells((prev) => {
-      const next = new Map(prev);
-      if (digits === "") next.delete(addr);
-      else next.set(addr, (Number(BigInt(`0x${digits}`)) & mask) >>> 0);
-      return next;
-    });
+    image.set(addr, digits === "" ? undefined : Number.parseInt(digits, 16));
+    setImageVersion((v) => v + 1);
   };
 
   /** Paste into the grid, filling from the selected cell onward. */
   const onPaste = (e: ClipboardEvent): void => {
     e.preventDefault();
-    const { words, error: err } = wordsFromPasted(
-      e.clipboardData.getData("text"),
-      bitsize,
-      Math.max(depth, 1),
-    );
+    const start = Math.min(sel, Math.max(0, depth - 1));
+    const { total, take, error: err } = image.paste(e.clipboardData.getData("text"), start);
     if (err !== null) {
       setError(err);
       return;
     }
-    if (words.length === 0) return;
-    const start = Math.min(sel, Math.max(0, depth - 1));
-    const take = Math.min(words.length, depth - start);
-    setCells((prev) => {
-      const next = new Map(prev);
-      for (let i = 0; i < take; i++) next.set(start + i, words[i]);
-      return next;
-    });
+    if (total === 0) return;
+    setImageVersion((v) => v + 1);
     setError(
-      take < words.length
+      take < total
         ? `Only ${depth - start} word${depth - start === 1 ? "" : "s"} fit before the end of the memory`
         : null,
     );
@@ -244,16 +235,7 @@ export default function MemContentsDialog({
 
   const apply = (): void => {
     if (error !== null) return;
-    let max = -1;
-    for (const addr of cells.keys()) if (addr > max) max = addr;
-    if (max < 0) {
-      onApply(null, clearAutoload);
-      onClose();
-      return;
-    }
-    const words: number[] = new Array<number>(max + 1).fill(0);
-    for (const [addr, value] of cells) if (addr <= max) words[addr] = value;
-    onApply(encodeRleHex(words, width), clearAutoload);
+    onApply(image.encode(width), clearAutoload);
     onClose();
   };
 
@@ -277,7 +259,8 @@ export default function MemContentsDialog({
         </h2>
         {error !== null && <p className="mem-error">{error}</p>}
         <p className="settings-hint">
-          {cells.size.toLocaleString()} of {depth.toLocaleString()} words set · cell {selLabel}
+          {image.definedCount.toLocaleString()} of {depth.toLocaleString()} words set · cell{" "}
+          {selLabel}
           {clearAutoload && autoload !== "" ? ` · Apply also clears ${autoload}` : ""}
         </p>
 
@@ -328,7 +311,8 @@ export default function MemContentsDialog({
           <button
             className="secondary"
             onClick={() => {
-              setCells(new Map());
+              image.clear();
+              setImageVersion((v) => v + 1);
               setError(null);
               setClearAutoload(true);
             }}
