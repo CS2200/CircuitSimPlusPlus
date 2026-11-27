@@ -1010,6 +1010,66 @@ describe("delete / copy / paste / rotate", () => {
     expect(pasted?.b).toEqual({ join: { wire: 0, segment: 0 } });
   });
 
+  it("pastes a whole subcircuit with its port and tunnel names", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addCircuit("buffer_a");
+    const dst = doc.addCircuit("buffer_b");
+    const input = doc.addComponent(src, { type: "wiring.pin", pos: [0, 0], name: "data" });
+    const output = doc.addComponent(src, {
+      type: "wiring.pin",
+      pos: [10, 0],
+      name: "result",
+      attrs: { isOutput: true },
+    });
+    const gate = doc.addComponent(src, { type: "gate.not", pos: [5, 0] });
+    doc.addWire(src, {
+      a: { comp: input, pin: "pin" },
+      b: { comp: gate, pin: "in" },
+      points: [
+        [0, 0],
+        [5, 0],
+      ],
+      name: "D_IN",
+    });
+    doc.addWire(src, {
+      a: { comp: gate, pin: "out" },
+      b: { comp: output, pin: "pin" },
+      points: [
+        [8, 0],
+        [10, 0],
+      ],
+      name: "D_OUT",
+    });
+
+    const clip = copySelection(doc.circuit(src), new Set([input, output, gate]));
+    doc.paste(dst, clip.components, clip.wires, { x: 0, y: 0 }, undefined, clip.externalJoins);
+    const dest = doc.circuit(dst);
+    expect(
+      dest.components
+        .filter((c) => c.type === "wiring.pin")
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(["data", "result"]);
+    expect(dest.wires.map((w) => w.name).sort()).toEqual(["D_IN", "D_OUT"]);
+  });
+
+  it("renames only colliding port names when pasting", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addCircuit("source");
+    const dst = doc.addCircuit("dest");
+    const input = doc.addComponent(src, { type: "wiring.pin", pos: [0, 0], name: "data" });
+    doc.addComponent(dst, { type: "wiring.pin", pos: [0, 0], name: "data" });
+
+    const clip = copySelection(doc.circuit(src), new Set([input]));
+    doc.paste(dst, clip.components, clip.wires, { x: 0, y: 0 }, undefined, clip.externalJoins);
+    const names = doc
+      .circuit(dst)
+      .components.filter((c) => c.type === "wiring.pin")
+      .map((c) => c.name)
+      .sort();
+    expect(names).toEqual(["data", "data2"]);
+  });
+
   it("the copy/paste commands keep a selected tunnel with its part", () => {
     const { doc, sel, tool, and, not } = setup();
     doc.addWire(0, {

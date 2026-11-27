@@ -40,6 +40,11 @@ stand in for a changelog.
   `clk`/`rst`/`we` — to the same existing nets without copying the far
   components. Other ports' wires still come along only when selected, and a
   selected tunnel keeps its label and real connection.
+- **Pasting a subcircuit keeps its port names.** `wiring.pin` components no
+  longer get fresh `in0`/`out0` names unconditionally; a name is preserved
+  unless it already exists in the destination, in which case it gets a unique
+  suffix. Copies between subcircuit sheets keep their interface and tunnel
+  names.
 
 ## [0.4.2] - 2026-11-13
 

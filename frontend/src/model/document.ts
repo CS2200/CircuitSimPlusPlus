@@ -651,19 +651,21 @@ export class CircuitDocument {
     const newComps: CsxComponent[] = [];
     // Component names must stay unique in a circuit (validateStructure; the
     // backend's IDs depend on it). A clone carries the original name, so a
-    // copied pin ("in0") or a named register ("pc") would collide — re-allocate
-    // a fresh name exactly as placement does.
+    // copied named component would collide — re-allocate only when it does.
+    // Interface pins used to be renamed unconditionally; that made a copied
+    // subcircuit lose its port names even when the destination had no clash.
     const takenNames = new Set(c.components.map((x) => (x.name ?? "").toLowerCase()));
     let scratch = { ...c, components: [...c.components] };
     for (const comp of components) {
       const id = allocComponentId(scratch);
       let name = comp.name;
       if (name !== undefined && name !== "") {
-        if (comp.type === "wiring.pin") {
-          name = freePinName(scratch, comp.attrs?.isOutput === true);
-        } else if (takenNames.has(name.toLowerCase())) {
+        if (takenNames.has(name.toLowerCase())) {
           name = uniqueName(name, takenNames);
         }
+        takenNames.add(name.toLowerCase());
+      } else if (comp.type === "wiring.pin") {
+        name = freePinName(scratch, comp.attrs?.isOutput === true);
         takenNames.add(name.toLowerCase());
       }
       const placed: CsxComponent =

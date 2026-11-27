@@ -3212,6 +3212,10 @@ dropped; the selected-wire set was ignored entirely.
   Paste routes the new wire from the new pin to that existing endpoint. Wires
   between two copied components remap both ends as before. A cross-circuit paste
   cannot reuse an id from another circuit, so it drops those partial wires.
+- **Port reuse keeps names.** `wiring.pin` components used to be renamed on
+  every paste. Now a port keeps its name when it is free in the destination; only
+  a real collision gets a unique suffix (`data` → `data2`). Pasting a whole
+  subcircuit therefore preserves its interface names, and its tunnel labels.
 - **The wire is actually connected.** Junction targets outside the clipboard are
   recorded separately so paste does not shift them by the destination's wire
   count; `applyPasteDefaults` skips control pins that are already wired, so the
@@ -3219,5 +3223,7 @@ dropped; the selected-wire set was ignored entirely.
 
 **Acceptance:** `tools.test.ts` covers register control wires (and the absence
 of its data wire), RAM clk/rst/we, a selected tunnel whose far end is outside,
-and an outside clock-rail junction; `clockDefaults.test.ts` covers a custom
-clock staying on its original source. Frontend lint / unit / build green.
+an outside clock-rail junction, a whole subcircuit copied into another sheet
+with its port and tunnel names intact, and collision-only port renaming;
+`clockDefaults.test.ts` covers a custom clock staying on its original source.
+Frontend lint / unit / build green.
