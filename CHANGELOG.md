@@ -45,6 +45,10 @@ stand in for a changelog.
   unless it already exists in the destination, in which case it gets a unique
   suffix. Copies between subcircuit sheets keep their interface and tunnel
   names.
+- **Wire branching and the reset source are easier to manipulate.** A single
+  press-drag on any wire now starts a branch, even after the wire is selected;
+  double-press-drag slides the segment. The momentary reset and button parts can
+  be dragged to a new spot instead of only pulsing in place.
 
 ## [0.4.2] - 2026-11-13
 

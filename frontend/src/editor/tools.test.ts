@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CircuitDocument } from "../model/document";
 import { SelectionModel } from "../model/selection";
 import { isPinEndpoint } from "../model/csx";
@@ -469,6 +469,33 @@ describe("wiring", () => {
       [19, 11],
       [20, 11],
     ]);
+  });
+
+  it("a single press-drag on a selected wire branches; double-press moves", () => {
+    const { doc, tool, sync, not } = setup();
+    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.up(PI());
+    tool.down({ x: 20, y: 11 }, PI());
+    tool.up(PI());
+    sync();
+    // Select the wire.
+    tool.down({ x: 17, y: 11.5 }, PI());
+    tool.up(PI());
+
+    const realNow = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(realNow + 1000);
+    try {
+      // A later single press-drag must branch rather than slide the segment.
+      tool.down({ x: 17, y: 11.5 }, PI());
+      tool.move({ x: 23, y: 11 });
+      tool.up(PI(), { x: 23, y: 11 });
+    } finally {
+      spy.mockRestore();
+    }
+    const wires = doc.circuit(0).wires;
+    expect(wires).toHaveLength(2);
+    expect(wires[1].a).toEqual({ join: { wire: 0, segment: 0 } });
+    expect(wires[1].b).toEqual({ comp: not, pin: "out" });
   });
 
   it("a dragged bend deselects the wire on release; pressing it re-selects (§55)", () => {
@@ -1210,6 +1237,23 @@ describe("momentary buttons", () => {
         [id, false],
       ]);
     }
+  });
+
+  it("drags the momentary reset body instead of only pulsing it", () => {
+    const { doc, tool, sync } = setup();
+    const rst = doc.addComponent(0, { type: "wiring.reset", pos: [40, 10] });
+    sync();
+    const presses: Array<[string, boolean]> = [];
+    tool.onButton = (id, down) => presses.push([id, down]);
+
+    tool.down({ x: 41.5, y: 11 }, PI());
+    tool.move({ x: 45.5, y: 14 });
+    tool.up(PI());
+    expect(doc.circuit(0).components.find((c) => c.id === rst)?.pos).toEqual([44, 13]);
+    expect(presses).toEqual([
+      [rst, true],
+      [rst, false],
+    ]);
   });
 });
 

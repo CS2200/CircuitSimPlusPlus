@@ -181,6 +181,9 @@ function nearer(a: Vec2, b: Vec2, p: Vec2): boolean {
 }
 
 const DRAG_THRESHOLD = 0.3; // grid units before a press becomes a drag
+/** Two presses on the same wire within this window are a double-press (move). */
+const WIRE_DOUBLE_PRESS_MS = 350;
+
 /**
  * How far the pointer may wander from where it went down and still count as a
  * CLICK rather than a drag. A real mouse rarely holds perfectly still, and
@@ -259,6 +262,8 @@ export class ToolMachine {
   private hoverBubble: Vec2 | null = null;
   /** The wire a press started on (a bend drag or a junction wire), if any. */
   private pressWireIdx: number | null = null;
+  /** Last wire press, for the double-press-to-move gesture. */
+  private lastWirePress: { wireIdx: number; at: number; pos: Vec2 } | null = null;
   /** The momentary io.button currently held, if any. */
   private pressButton: string | null = null;
   private wireInfo: { wireIdx: number; pos: Vec2; mode: ValueCardMode } | null = null;
@@ -550,10 +555,18 @@ export class ToolMachine {
         this.changed();
         return;
       }
-      // Was the wire already selected BEFORE this press? A sweep then slides a
-      // segment (its middle is a handle too); a first press still branches off
-      // the wire into a new junction wire (the wiring gesture).
+      // Was the wire already selected BEFORE this press? A single press-drag
+      // always branches off the wire. A double-press-drag is the move gesture:
+      // it slides the grabbed segment (the old selected-wire behaviour).
       const wasSelected = this.selection.hasWire(wire.wireIdx);
+      const now = Date.now();
+      const doublePress =
+        this.lastWirePress !== null &&
+        this.lastWirePress.wireIdx === wire.wireIdx &&
+        now - this.lastWirePress.at <= WIRE_DOUBLE_PRESS_MS &&
+        Math.hypot(world.x - this.lastWirePress.pos.x, world.y - this.lastWirePress.pos.y) <=
+          CLICK_SLOP;
+      this.lastWirePress = { wireIdx: wire.wireIdx, at: now, pos: { x: world.x, y: world.y } };
       if (!wasSelected) {
         this.selection.set([], [wire.wireIdx]); // first click: the whole wire
       } else {
@@ -563,8 +576,10 @@ export class ToolMachine {
       this.drag = {
         kind: "maybe-drag",
         start: world,
-        wireStart: { wireIdx: wire.wireIdx, segment: wire.segment, point: wire.point },
-        segmentStart: wasSelected ? { wireIdx: wire.wireIdx, segment: wire.segment } : null,
+        wireStart: doublePress
+          ? null
+          : { wireIdx: wire.wireIdx, segment: wire.segment, point: wire.point },
+        segmentStart: doublePress ? { wireIdx: wire.wireIdx, segment: wire.segment } : null,
       };
       this.changed();
       return;
@@ -579,9 +594,12 @@ export class ToolMachine {
       // behaviour (1 only while held, so a graded run sees it released), a square contact.
       if (hitComp?.type === "io.button" || hitComp?.type === "wiring.reset") {
         // Momentary push button (UI decision): its `out` is 1 only while held.
-        this.selection.set([comp.compId], []);
+        // Also arm a drag: moving past the threshold cancels the press and moves
+        // the part, so the auto-created reset can be placed out of the way.
+        if (!this.selection.hasComponent(comp.compId)) this.selection.set([comp.compId], []);
         this.pressButton = comp.compId;
         this.onButton?.(comp.compId, true);
+        this.drag = { kind: "maybe-drag", start: world, wireStart: null, segmentStart: null };
         this.changed();
         return;
       }
@@ -681,6 +699,25 @@ export class ToolMachine {
       case "maybe-drag": {
         const d = Math.hypot(world.x - this.drag.start.x, world.y - this.drag.start.y);
         if (d <= DRAG_THRESHOLD) break;
+        // A momentary button/ reset that starts moving is a drag, not a press:
+        // deassert it and let the normal component drag take over.
+        if (this.pressButton !== null) {
+          const id = this.pressButton;
+          this.pressButton = null;
+          this.onButton?.(id, false);
+          const start = this.drag.start;
+          const total = {
+            x: snap(world.x - start.x, 1),
+            y: snap(world.y - start.y, 1),
+          };
+          this.drag = { kind: "dragging", start, applied: { x: 0, y: 0 } };
+          if ((total.x !== 0 || total.y !== 0) && this.selection.components.size > 0) {
+            this.doc.moveComponents(this.circuitIdx(), this.selection.components, total);
+            this.drag = { ...this.drag, applied: total };
+          }
+          this.changed();
+          break;
+        }
         // An already-selected wire: the sweep slides the grabbed segment
         // perpendicular, from anywhere along it (not only its corner).
         if (this.drag.segmentStart !== null) {
@@ -873,13 +910,15 @@ export class ToolMachine {
   up(info: PointerInfo, world?: Vec2): void {
     if (info.button !== 0) return;
     if (this.pressButton !== null) {
-      // Release the momentary button.
+      // Release the momentary button. If it never became a drag, the same
+      // press/up is just the button gesture.
       this.onButton?.(this.pressButton, false);
       this.pressButton = null;
       this.pressStart = null;
       this.pressSwept = false;
       this.pressMaxDist = 0;
       this.pressWireIdx = null;
+      this.drag = { kind: "idle" };
       this.changed();
       return;
     }
@@ -996,9 +1035,8 @@ export class ToolMachine {
     // selected wire's move handle, so a hidden route stays reachable.
     if (this.scene.pickWireLabel(world) !== null) return "wire";
     const wire = this.scene.pickWire(world);
-    // A SELECTED wire's segment is a move handle (slid by its middle); an
-    // unselected one is just the wire you might start a branch from.
-    if (wire !== null && this.selection.hasWire(wire.wireIdx)) return "bend";
+    // A wire's body is a branch handle (single press-drag); a corner remains a
+    // bend handle. Moving a segment takes a double press-drag.
     if (wire !== null) return "wire";
     return "none";
   }

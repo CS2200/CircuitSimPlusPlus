@@ -3227,3 +3227,26 @@ an outside clock-rail junction, a whole subcircuit copied into another sheet
 with its port and tunnel names intact, and collision-only port renaming;
 `clockDefaults.test.ts` covers a custom clock staying on its original source.
 Frontend lint / unit / build green.
+
+## 116. Wire branches vs. wire moves, and a movable reset (2026-11-27)
+
+Two interaction problems from the same testing pass:
+
+- **Single-press-drag a wire always branches.** Once a wire had been selected,
+  pressing its body and dragging slid the segment instead, so there was no way
+  to add another branch without clicking off first. A single press-drag now
+  starts a junction wire on any wire, selected or not. **Double-press-drag**
+  (two presses on the same wire within 350 ms, then drag) is the segment-move
+  gesture. A corner handle still moves the bend directly.
+- **The momentary reset can be dragged.** `wiring.reset` (and `io.button`) were
+  handled as momentary parts on press and returned before arming a drag, so the
+  auto-created RST source was immovable unless another selected part was
+  dragged with it. They now arm a normal component drag as well: moving past
+  the drag threshold cancels the momentary press and moves the part; a press
+  and release without movement still pulses it. The selection is preserved when
+  the part is already part of a multi-selection.
+
+**Acceptance:** `tools.test.ts` checks that a later single press-drag on an
+already-selected wire branches, the existing double-press segment slide still
+works, and the momentary reset can be dragged while still emitting its press /
+release events. Frontend lint / unit / build green.
