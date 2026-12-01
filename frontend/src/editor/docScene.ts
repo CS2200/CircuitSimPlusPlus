@@ -24,6 +24,7 @@ import { breakpointCondition } from "../lib/breakpoint";
 import { hexWidthFor, maskFor } from "../lib/rleHex";
 import { MemoryImage } from "../lib/memoryImage";
 import { compLayout, type CompLayout } from "./layout";
+import { generatedWireSet, tunnelLabel, tunnelLabels } from "./tunnels";
 import {
   showsBodyCaption,
   compSize,
@@ -1071,6 +1072,9 @@ export class DocScene {
   private wireBits: number[] = [];
   /** Declared-width disagreement per wire (UI_OVERHAUL §17). */
   private wireMismatch: boolean[] = [];
+  /** Generated tunnel net-side wires, hidden unless their group is inspected. */
+  private generatedWires = new Set<number>();
+  private generatedByLabel = new Map<string, Set<number>>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
   private danglingPins: Vec2[] = [];
   /** Diagnostics the canvas draws and hover explains (computed in `sync`). */
@@ -1103,6 +1107,14 @@ export class DocScene {
     this.components = c.components;
     this.compsById = new Map(c.components.map((x) => [x.id, x]));
     this.wires = c.wires;
+    this.generatedByLabel = new Map();
+    for (const label of tunnelLabels(c)) {
+      this.generatedByLabel.set(label, generatedWireSet(c, label));
+    }
+    this.generatedWires = new Set<number>();
+    for (const wires of this.generatedByLabel.values()) {
+      for (const i of wires) this.generatedWires.add(i);
+    }
     this.tagWidths.clear();
     this.layouts = new Map(c.components.map((x) => [x.id, compLayout(x, this.circuits)]));
     // Spatial index first: crossing hops for the wire paths need it.
@@ -1249,6 +1261,7 @@ export class DocScene {
     const candidates = this.wireIndex.queryRect(inflateRect(pointRect(world), tol));
     let best: { d: number; wireIdx: number; segment: number; point: Vec2 } | null = null;
     for (const i of candidates) {
+      if (this.generatedWires.has(i)) continue;
       const pts = this.wires[i].points;
       for (let s = 0; s + 1 < pts.length; s++) {
         const a = p2v(pts[s]);
@@ -1359,7 +1372,11 @@ export class DocScene {
       .map((x) => x.id);
     const wires = this.wireIndex
       .queryRect(rect)
-      .filter((i) => rectIntersects(pointsBounds(this.wires[i].points.map(p2v)), rect));
+      .filter(
+        (i) =>
+          !this.generatedWires.has(i) &&
+          rectIntersects(pointsBounds(this.wires[i].points.map(p2v)), rect),
+      );
     return { components, wires };
   }
 
@@ -1510,6 +1527,7 @@ export class DocScene {
     const candidates = this.wireIndex.queryRect(inflateRect(pointRect(world), tol));
     let best: { d: number; wireIdx: number; pointIdx: number } | null = null;
     for (const i of candidates) {
+      if (this.generatedWires.has(i)) continue;
       const pts = this.wires[i].points;
       for (let k = 1; k + 1 < pts.length; k++) {
         const d = Math.hypot(world.x - pts[k][0], world.y - pts[k][1]);
@@ -1658,16 +1676,34 @@ export class DocScene {
       const nm = this.wires[i]?.name ?? "";
       if (nm !== "") litNames.add(nm);
     }
+    // v13 generated net-side wiring is hidden unless its group is selected or
+    // hovered. The tunnel ports' local leads remain ordinary visible copper.
+    const revealedGenerated = new Set<number>(selection.wires);
+    if (overlay.wireInfo !== null) revealedGenerated.add(overlay.wireInfo.wireIdx);
+    const hoverCompId =
+      overlay.hoverHit?.kind === "component" || overlay.hoverHit?.kind === "pin"
+        ? overlay.hoverHit.compId
+        : null;
+    const groupIds = [...selection.components];
+    if (hoverCompId !== null) groupIds.push(hoverCompId);
+    for (const id of groupIds) {
+      const comp = this.compsById.get(id);
+      if (comp === undefined) continue;
+      const label = tunnelLabel(comp);
+      if (label === "") continue;
+      for (const i of this.generatedByLabel.get(label) ?? []) revealedGenerated.add(i);
+    }
     for (const i of wireIds) {
       const selected = selection.hasWire(i);
       const wire = this.wires[i];
       const name = wire?.name ?? "";
-      // A tunnel's route is HIDDEN (UI_OVERHAUL §87) unless you are inspecting it: it
-      // is a wire you drew across the plane, so showing it always would undo the reason
-      // tunnels exist. The tag drawn in the overlay is the visible handle, and the
-      // pointer over it (§91) reveals the route here.
-      const revealed = selected || overlay.wireInfo?.wireIdx === i || hoveredTag === i;
-      if (name !== "" && !revealed) continue;
+      const generated = this.generatedWires.has(i);
+      // A tunnel's route is HIDDEN unless you are inspecting it: a named wire
+      // (v12 legacy) or generated v13 net-side wiring. The port tag is the
+      // visible handle; selecting/hovering the group reveals the route.
+      const revealed =
+        selected || overlay.wireInfo?.wireIdx === i || hoveredTag === i || revealedGenerated.has(i);
+      if ((name !== "" || generated) && !revealed) continue;
       const custom = this.wires[i]?.color ?? null;
       const bits = Math.max(1, this.wireBits[i]);
       const isBus = bits > 1;
@@ -1716,7 +1752,7 @@ export class DocScene {
       if (selected && name === "") {
         renderer.drawPath(this.wirePaths[i], { stroke: theme.accent, lineWidth: width * 1.9 });
       }
-      if (name !== "") {
+      if (name !== "" || generated) {
         // A revealed tunnel: DASHED, so it reads as a hidden connection under
         // inspection rather than as ordinary wiring (§87).
         renderer.drawDashedPath(
@@ -1776,6 +1812,7 @@ export class DocScene {
     // Net-extent highlight pass (hover brighten, DESIGN.md §7.1).
     if (highlightWires !== null) {
       for (const i of highlightWires) {
+        if (this.generatedWires.has(i) && !revealedGenerated.has(i)) continue;
         renderer.drawPath(this.wirePaths[i], { stroke: theme.accent, lineWidth: WIRE_W * 2.2 });
       }
       renderer.flush();
@@ -2086,6 +2123,10 @@ export class DocScene {
         // replaces the mark, so a named part stays recognizable
         // (UI_OVERHAUL §17).
         let caption = spec.caption(comp.attrs ?? {});
+        if (comp.type === "wiring.tunnel") {
+          const label = tunnelLabel(comp);
+          caption = label === "" ? "TUN" : label;
+        }
         // Live values (UI_OVERHAUL §21): constants always show their configured
         // value; clocks, pins, probes, registers, RAM/ROM and I/O show the value
         // on their VALUE_PIN net in place of the mark — on the BODY only, never

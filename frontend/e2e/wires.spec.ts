@@ -109,50 +109,58 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
 });
 
-test("a named wire hides its route, and its label brings it back", async ({ page }) => {
+test("tunnel ports group by label and generated links are structural", async ({ page }) => {
   await page.goto("/");
-  await placeParts(page);
+  // Place two tunnel ports from the Wiring palette.
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 0, 0);
+  await page.keyboard.press("Escape");
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 10, 0);
+  await page.keyboard.press("Escape");
 
-  // Wire AND.out (5, 1.5) → NOT.in (10, 1), then select it.
-  await clickWorld(page, 5, 1.5);
-  await clickWorld(page, 10, 1);
-  await clickWorld(page, 7.5, 1.5);
-  await expect(page.locator(".inspector-id")).toHaveText("Wire");
-
-  const hash = () =>
-    page.evaluate(() =>
-      document.querySelector<HTMLCanvasElement>("canvas.circuit-canvas")!.toDataURL().slice(-4000),
+  const docData = () =>
+    page.evaluate(
+      () =>
+        JSON.parse((window as unknown as { __circuitDoc: () => string }).__circuitDoc()) as {
+          circuits: {
+            components: { id: string; type: string; pos: [number, number] }[];
+          }[];
+        },
     );
-  const plain = await hash();
+  const placedTunnels = (await docData()).circuits[0].components.filter(
+    (x) => x.type === "wiring.tunnel",
+  );
+  expect(placedTunnels).toHaveLength(2);
 
-  // Naming it makes it a tunnel: the route is hidden and a label appears instead.
-  const nameField = page.locator(".inspector-row").filter({ hasText: "Name" }).locator("input");
-  await nameField.fill("BUS_A");
-  await nameField.press("Enter");
-  const named = (await doc(page)).circuits[0].wires[0] as unknown as { name?: string };
-  expect(named.name).toBe("BUS_A");
-  await expect.poll(hash).not.toBe(plain);
-
-  // The tag is the handle: it lies along the wire east of the out pin (its point is on
-  // the pin), so click there and the wire comes back — selected again, route revealed
-  // — proving a hidden route stays reachable.
-  const hidden = await hash();
-  await clickWorld(page, 6.5, 1.5);
-  await expect(
-    page.locator(".inspector-row").filter({ hasText: "Name" }).locator("input"),
-  ).toHaveValue("BUS_A");
-  await expect.poll(hash).not.toBe(hidden);
-
-  // §91: the marker is a TAG, and hovering it is its own gesture — a preview of the
-  // tunnel (route + both ends lit) that deselects nothing. The route itself still
-  // answers to nothing, which is §87's "idle wire hover does nothing"; the tag is the
-  // one place a hidden wire responds.
-  await clickWorld(page, 40, 40); // deselect: the route hides again
-  const cursorAt = async (wx: number, wy: number): Promise<string> => {
-    const p = await world(page, wx, wy);
-    await page.mouse.move(p.x, p.y);
-    return page.locator("canvas.circuit-canvas").evaluate((el) => getComputedStyle(el).cursor);
+  const setLabel = async (comp: { pos: [number, number] }, label: string) => {
+    await clickWorld(page, comp.pos[0] + 1, comp.pos[1] + 1);
+    const field = page.locator(".inspector-row").filter({ hasText: "Label" }).locator("input");
+    await field.fill(label);
+    await field.press("Enter");
   };
-  expect(await cursorAt(6.5, 1.5)).toBe("pointer"); // in the tag's body
-  expect(await cursorAt(7.5, 3.2)).not.toBe("pointer"); // clear of the tag and the route
+  await setLabel(placedTunnels[0], "BUS_A");
+  await setLabel(placedTunnels[1], "BUS_A");
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string; attrs?: Record<string, unknown> }[];
+    wires: {
+      a: { comp?: string; pin?: string };
+      b: { comp?: string; pin?: string };
+      name?: string;
+    }[];
+  };
+  const tunnels = c.components.filter((x) => x.type === "wiring.tunnel");
+  expect(tunnels).toHaveLength(2);
+  expect(tunnels.map((x) => x.attrs?.label)).toEqual(["BUS_A", "BUS_A"]);
+  // The group link is a real pin-to-pin generated wire, and no wire carries a name.
+  expect(
+    c.wires.some(
+      (w) =>
+        w.a.comp !== undefined && w.a.pin === "net" && w.b.comp !== undefined && w.b.pin === "net",
+    ),
+  ).toBe(true);
+  expect(c.wires.every((w) => w.name === undefined)).toBe(true);
 });

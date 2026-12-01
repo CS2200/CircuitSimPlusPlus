@@ -13,9 +13,9 @@
  * port because a net cannot cross a circuit boundary; a root pin would be a control nothing
  * drives.
  *
- * The convention is a *convenience*, not a format rule. A wire's `name` is a **label, not a
- * joining rule** (format-v2 §9) — the connection is the wire, and the label is what makes
- * the canvas read like the course's tunnels. `CLOCK`/`RESET` in any capitalisation are
+ * The convention is a *convenience*, not a format rule. In v13 the control connection
+ * is a tunnel group: the source pin gets a `wiring.tunnel` port, the new part's control
+ * pin gets another, and both share one label. `CLOCK`/`RESET` in any capitalisation are
  * accepted when *finding* a source, because people type `Clock`; the Inspector says what
  * the convention is, and a **custom clock stays a re-route away** — a part whose `clk` is
  * fed by logic follows that logic, not the global clock.
@@ -26,10 +26,10 @@
 import { compPins, compSize, compSpec } from "./catalog";
 import { compLayout, pinPosition } from "./layout";
 import { inflateRect, rectIntersects, type Rect, type Vec2 } from "../render/geom";
-import { routeLeg, type LegEnd } from "./route";
 import type { CircuitDocument } from "../model/document";
 import type { CsxCircuit, CsxComponent } from "../model/csx";
 import { isPinEndpoint } from "../model/csx";
+import { tunnelLabel, tunnelLabels } from "./tunnels";
 
 /** Which pins are wired by default, the names a source may already carry, and the label a
  * created source gets. Case-insensitive on the way *in*, canonical on the way *out*. */
@@ -159,29 +159,14 @@ export function freeSourcePosition(
   return [pr.x, pr.y + pr.h + gap];
 }
 
-/** The pin's route end: its outward facing and the body it must clear. */
-function legEnd(comp: CsxComponent, pin: string, circuits: readonly CsxCircuit[]): LegEnd {
-  const layout = compLayout(comp, circuits);
-  const p = layout.pins.find((x) => x.name === pin);
-  return { dir: p?.facing ?? null, body: layout.rect };
-}
-
-/** Orthogonal default wire, clearance-aware; falls back to a plain L. */
-function routeDefault(a: Vec2, aEnd: LegEnd, b: Vec2, bEnd: LegEnd): [number, number][] {
-  const raw = routeLeg(a, aEnd, b, bEnd);
-  const pts = raw.filter(
-    (p, i) => i === 0 || Math.abs(p.x - raw[i - 1].x) > 1e-9 || Math.abs(p.y - raw[i - 1].y) > 1e-9,
-  );
-  if (pts.length >= 2) return pts.map((p) => [p.x, p.y] as [number, number]);
-  return [
-    [a.x, a.y],
-    [b.x, b.y],
-  ];
-}
-
 /**
  * Wire `compId`'s default pins (see the module doc). Called right after a placement, with
  * that placement's coalesce key.
+ *
+ * v13: the control connection is a tunnel group, not a named wire. Ensure the
+ * source pin has a control tunnel port, place a tunnel port on the new part's
+ * control pin, and give both ports the same label — the document's tunnel
+ * regeneration then builds the hidden net side.
  */
 export function applyClockDefaults(
   doc: CircuitDocument,
@@ -235,36 +220,98 @@ export function applyClockDefaults(
     }
     if (source === undefined) continue;
 
-    // The model wants a real polyline (a wire needs ≥ 2 points). The router
-    // leaves each pin along its facing and clears both bodies, so a source
-    // below the part gives a wire that does not cross the part's own copper.
-    const from = { comp: compId, pin: pin.name };
-    const to = { comp: source.id, pin: pinOf(source, "out") };
-    const circuits = doc.circuits;
-    const here = circuits[circuitIdx].components;
-    const fromComp = here.find((x) => x.id === from.comp);
-    const toComp = here.find((x) => x.id === to.comp);
-    if (fromComp === undefined || toComp === undefined) continue;
-    const a = pinPosition(fromComp, from.pin, circuits);
-    const b = pinPosition(toComp, to.pin, circuits);
-    if (a === null || b === null) continue;
-    if (Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9) continue; // coincident
-    const points = routeDefault(
-      a,
-      legEnd(fromComp, from.pin, circuits),
-      b,
-      legEnd(toComp, to.pin, circuits),
+    const sourcePin = pinOf(source, "out");
+    const sourceAt = pinPosition(source, sourcePin, doc.circuits);
+    const partAt = pinPosition(placed, pin.name, doc.circuits);
+    if (sourceAt === null || partAt === null) continue;
+
+    // Reuse the control port already attached to the source, if any. Its label
+    // is the group identity, even when migration gave it a suffix (`CLK0`).
+    const sourcePort = tunnelPortOnPin(doc.circuits[circuitIdx], source.id, sourcePin);
+    let label = sourcePort === undefined ? "" : tunnelLabel(sourcePort);
+    if (sourcePort !== undefined && label === "") {
+      label = uniqueTunnelLabel(doc, circuitIdx, def.label);
+      doc.updateComponent(
+        circuitIdx,
+        sourcePort.id,
+        { attrs: { ...sourcePort.attrs, label, bitsize: 1 } },
+        coalesceKey,
+      );
+    }
+    if (sourcePort === undefined) {
+      label = uniqueTunnelLabel(doc, circuitIdx, def.label);
+      const pos = freeSourcePosition(doc, circuitIdx, source, "wiring.tunnel");
+      const id = doc.addComponent(
+        circuitIdx,
+        { type: "wiring.tunnel", pos, attrs: { label, bitsize: 1 } },
+        coalesceKey,
+      );
+      doc.addWire(
+        circuitIdx,
+        {
+          a: { comp: id, pin: "local" },
+          b: { comp: source.id, pin: sourcePin },
+          points: [
+            [pos[0], pos[1] + 1],
+            [sourceAt.x, sourceAt.y],
+          ],
+        },
+        coalesceKey,
+      );
+    }
+    if (label === "") continue;
+
+    const portPos: [number, number] = [Math.round(partAt.x) - 1, Math.round(partAt.y) - 1];
+    const portId = doc.addComponent(
+      circuitIdx,
+      { type: "wiring.tunnel", pos: portPos },
+      coalesceKey,
     );
     doc.addWire(
       circuitIdx,
       {
-        a: from,
-        b: to,
-        points,
-        name: def.label,
+        a: { comp: portId, pin: "local" },
+        b: { comp: compId, pin: pin.name },
+        points: [
+          [portPos[0], portPos[1] + 1],
+          [partAt.x, partAt.y],
+        ],
       },
       coalesceKey,
     );
+    // Setting the label regenerates the group (and makes the one undo step).
+    doc.updateComponent(circuitIdx, portId, { attrs: { label, bitsize: 1 } }, coalesceKey);
+  }
+}
+
+/** The control tunnel port whose `local` lead reaches `compId.pin`, if any. */
+function tunnelPortOnPin(
+  circuit: CsxCircuit,
+  compId: string,
+  pin: string,
+): CsxComponent | undefined {
+  const tunnels = circuit.components.filter((c) => c.type === "wiring.tunnel");
+  for (const tunnel of tunnels) {
+    const attached = circuit.wires.some((w) => {
+      const endpoints = [w.a, w.b];
+      const onPin = endpoints.some((e) => isPinEndpoint(e) && e.comp === compId && e.pin === pin);
+      const onLocal = endpoints.some(
+        (e) => isPinEndpoint(e) && e.comp === tunnel.id && e.pin === "local",
+      );
+      return onPin && onLocal;
+    });
+    if (attached) return tunnel;
+  }
+  return undefined;
+}
+
+/** First free control label: `CLK`, then `CLK0`, `CLK1`, … */
+function uniqueTunnelLabel(doc: CircuitDocument, circuitIdx: number, preferred: string): string {
+  const taken = new Set(tunnelLabels(doc.circuits[circuitIdx]));
+  if (!taken.has(preferred)) return preferred;
+  for (let n = 0; ; n++) {
+    const candidate = `${preferred}${n}`;
+    if (!taken.has(candidate)) return candidate;
   }
 }
 

@@ -858,27 +858,28 @@ describe("delete / copy / paste / rotate", () => {
     expect(clip.wires).toHaveLength(0);
   });
 
-  it("copy carries an explicitly selected tunnel and paste keeps its name", () => {
+  it("copy carries a tunnel port and paste keeps its group label", () => {
     const doc = CircuitDocument.create();
     const a = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
-    const b = doc.addComponent(0, { type: "gate.not", pos: [6, 0] });
+    const t = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [6, 0],
+      attrs: { label: "bus_a" },
+    });
     doc.addWire(0, {
       a: { comp: a, pin: "out" },
-      b: { comp: b, pin: "in" },
+      b: { comp: t, pin: "local" },
       points: [
         [5, 1],
         [6, 1],
       ],
-      name: "BUS_A",
     });
 
-    // The tunnel leaves `a`, but the user selected both the mux-like part and
-    // the wire; the far end stays on the existing component, not a free end.
-    const clip = copySelection(doc.circuit(0), new Set([a]), undefined, new Set([0]));
+    const clip = copySelection(doc.circuit(0), new Set([a, t]), undefined, new Set([0]));
     expect(clip.wires).toHaveLength(1);
-    expect(clip.wires[0].name).toBe("BUS_A");
+    expect(clip.wires[0].name).toBeUndefined();
 
-    const [pasted] = doc.paste(
+    const pasted = doc.paste(
       0,
       clip.components,
       clip.wires,
@@ -887,11 +888,19 @@ describe("delete / copy / paste / rotate", () => {
       clip.externalJoins,
       true,
     );
-    expect(pasted).toBeDefined();
-    const wire = doc.circuit(0).wires.at(-1);
-    expect(wire?.name).toBe("BUS_A");
-    expect(wire?.a).toEqual({ comp: pasted, pin: "out" });
-    expect(wire?.b).toEqual({ comp: b, pin: "in" });
+    expect(pasted).toHaveLength(2);
+    const pastedTunnel = doc
+      .circuit(0)
+      .components.find((x) => pasted.includes(x.id) && x.type === "wiring.tunnel");
+    expect(pastedTunnel?.attrs?.label).toBe("BUS_A");
+    const wire = doc
+      .circuit(0)
+      .wires.find(
+        (w) => isPinEndpoint(w.b) && w.b.comp === pastedTunnel?.id && w.b.pin === "local",
+      );
+    expect(wire?.name).toBeUndefined();
+    expect(wire?.a).toMatchObject({ pin: "out" });
+    expect(wire?.b).toMatchObject({ comp: pastedTunnel?.id, pin: "local" });
     expect(wire?.points).toEqual([
       [8, 5],
       [9, 5],
@@ -1037,7 +1046,7 @@ describe("delete / copy / paste / rotate", () => {
     expect(pasted?.b).toEqual({ join: { wire: 0, segment: 0 } });
   });
 
-  it("pastes a whole subcircuit with its port and tunnel names", () => {
+  it("pastes a whole subcircuit with its port names", () => {
     const doc = CircuitDocument.create();
     const src = doc.addCircuit("buffer_a");
     const dst = doc.addCircuit("buffer_b");
@@ -1056,7 +1065,6 @@ describe("delete / copy / paste / rotate", () => {
         [0, 0],
         [5, 0],
       ],
-      name: "D_IN",
     });
     doc.addWire(src, {
       a: { comp: gate, pin: "out" },
@@ -1065,7 +1073,6 @@ describe("delete / copy / paste / rotate", () => {
         [8, 0],
         [10, 0],
       ],
-      name: "D_OUT",
     });
 
     const clip = copySelection(doc.circuit(src), new Set([input, output, gate]));
@@ -1077,7 +1084,7 @@ describe("delete / copy / paste / rotate", () => {
         .map((c) => c.name)
         .sort(),
     ).toEqual(["data", "result"]);
-    expect(dest.wires.map((w) => w.name).sort()).toEqual(["D_IN", "D_OUT"]);
+    expect(dest.wires.map((w) => w.name)).toEqual([undefined, undefined]);
   });
 
   it("renames only colliding port names when pasting", () => {
@@ -1098,24 +1105,37 @@ describe("delete / copy / paste / rotate", () => {
   });
 
   it("the copy/paste commands keep a selected tunnel with its part", () => {
-    const { doc, sel, tool, and, not } = setup();
+    const { doc, sel, tool, and } = setup();
+    const tunnel = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [15, 10],
+      attrs: { label: "bus_a" },
+    });
     doc.addWire(0, {
       a: { comp: and, pin: "out" },
-      b: { comp: not, pin: "in" },
+      b: { comp: tunnel, pin: "local" },
       points: [
         [15, 11.5],
-        [20, 11],
+        [15, 11],
       ],
-      name: "BUS_A",
     });
-    sel.set([and], [0]);
+    sel.set([and, tunnel], [1]);
     tool.copy();
     tool.paste();
 
-    const wire = doc.circuit(0).wires.at(-1);
-    expect(wire?.name).toBe("BUS_A");
+    const pastedTunnel = doc
+      .circuit(0)
+      .components.filter((x) => x.type === "wiring.tunnel")
+      .at(-1);
+    expect(pastedTunnel?.attrs?.label).toBe("BUS_A");
+    const wire = doc
+      .circuit(0)
+      .wires.find(
+        (w) => isPinEndpoint(w.b) && w.b.comp === pastedTunnel?.id && w.b.pin === "local",
+      );
+    expect(wire?.name).toBeUndefined();
     expect(wire?.a).toMatchObject({ pin: "out" });
-    expect(wire?.b).toEqual({ comp: not, pin: "in" });
+    expect(wire?.b).toMatchObject({ comp: pastedTunnel?.id, pin: "local" });
   });
 
   it("rotate cycles selected components", () => {

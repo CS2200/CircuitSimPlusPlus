@@ -677,6 +677,19 @@ const REGISTRY: Record<string, CompSpec> = {
     caption: () => "PROBE",
   },
   "wiring.splitter": splitterSpec(),
+  // A tunnel is a first-class two-pin short (format v13): `local` faces the
+  // student's circuit, `net` is the hidden generated-network side. The label is
+  // its group identity; empty means ungrouped.
+  "wiring.tunnel": {
+    width: () => 2,
+    height: () => 2,
+    pins: (attrs) => [
+      { name: "local", dx: 0, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
+      { name: "net", dx: 2, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
+    ],
+    caption: () => "TUN",
+    label: "TUNNEL",
+  },
 
   // Debugging (UI_OVERHAUL §90): a watcher, not a part of the logic. `in` is the
   // watched value (DATA) and `en` gates the watch (ENABLE). Its shape is
@@ -913,6 +926,7 @@ const TYPE_NAMES: Readonly<Record<string, string>> = {
   "wiring.ground": "Ground",
   "wiring.transistor": "Transistor",
   "wiring.splitter": "Splitter",
+  "wiring.tunnel": "Tunnel",
   "plexers.mux": "Multiplexer",
   "plexers.demux": "Demultiplexer",
   "plexers.decoder": "Decoder",
@@ -988,6 +1002,7 @@ export const PALETTE: { group: string; items: PaletteItem[] }[] = [
       { type: "wiring.power" },
       { type: "wiring.ground" },
       { type: "wiring.transistor" },
+      { type: "wiring.tunnel", label: "TUNNEL" },
     ],
   },
   {
@@ -1472,6 +1487,18 @@ function baseFields(type: string): AttrField[] {
       ];
     case "wiring.probe":
       return [BITSIZE_FIELD, RADIX_FIELD];
+    case "wiring.tunnel":
+      return [
+        {
+          key: "label",
+          label: "Label",
+          kind: "text",
+          placeholder: "tunnel name…",
+          group: "Tunnel",
+        },
+        BITSIZE_FIELD,
+        { key: "color", label: "Color", kind: "color", group: "Tunnel" },
+      ];
     case "debug.breakpoint":
       // The same two knobs as a constant's readout — how wide the watched value
       // is, and how it reads — plus the value itself, edited in whichever radix
@@ -1656,8 +1683,9 @@ export function compSize(
  */
 // The parameters stay in the signature because every call site passes them; the answer no
 // longer depends on either.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function pinShown(_comp: Pick<CsxComponent, "type" | "attrs">, _pin: string): boolean {
+export function pinShown(comp: Pick<CsxComponent, "type" | "attrs">, pin: string): boolean {
+  // The `net` side of a tunnel is generated infrastructure, not a user target.
+  if (comp.type === "wiring.tunnel" && pin === "net") return false;
   return true;
 }
 

@@ -17,7 +17,7 @@
 
 export const CSX_FORMAT = "circuitsim-plus-plus";
 /** Must equal `FORMAT_VERSION` in `crates/core/src/format/mod.rs`. */
-export const CSX_VERSION = 12;
+export const CSX_VERSION = 13;
 
 /** The one graded delay table (v9); mirrors `TimingTable::default_name()` in Rust. */
 export const DEFAULT_DELAY_TABLE = "mips-r2000-2um-v1";
@@ -101,10 +101,8 @@ export interface CsxWire {
    */
   color?: string;
   /**
-   * Optional NAME: a labelled wire is a **tunnel** (UI_OVERHAUL §86) — the UI hides its
-   * route while it is unselected and reveals it, dashed, on selection, with a straight
-   * guide to each partner. The connection is still this wire's own geometry; the name
-   * is a label, not a merging rule (docs/format-v2.md §9).
+   * v12-only tunnel label. Retired in v13: the loader migrates it to
+   * `wiring.tunnel` ports, and v13 serialization never emits it.
    */
   name?: string;
   /**

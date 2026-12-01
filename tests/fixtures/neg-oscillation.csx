@@ -1,6 +1,6 @@
 {
   "format": "circuitsim-plus-plus",
-  "version": 12,
+  "version": 13,
   "name": "neg-oscillation",
   "settings": {
     "clockHz": 1,

@@ -1,11 +1,10 @@
 # `.csx` — CircuitSim++ File Format v5 (normative)
 
 > The file name is historical (`format-v2.md`); this document specifies the
-> **current** format, version 12.
+> **current** format, version 13.
 >
-> **Proposed next format:** [`format-v13-tunnels.md`](format-v13-tunnels.md)
-> describes the planned v13 tunnel-port model. It is a design document, not
-> implemented by this version.
+> **v13 tunnel design:** [`format-v13-tunnels.md`](format-v13-tunnels.md)
+> describes the first-class tunnel-port model implemented by this version.
 
 **Status:** Implemented by `crates/core/src/format/` (BACKEND.md task B2). Where this file and
 `DESIGN.md` §5 disagree, `DESIGN.md` wins (route corrections through the human). The §5.2 block
@@ -15,8 +14,8 @@ in `DESIGN.md` is a _sketch_; this document is the _normative_ realization.
 
 - File extension: `.csx` (DESIGN.md §5.3, D4).
 - Top-level `format` must be the string `"circuitsim-plus-plus"`.
-- Top-level `version` must be `12`. Breaking changes bump `version` and ship with a migration
-  (§5.1); this build understands version 12 and walks older files forward one version at a
+- Top-level `version` must be `13`. Breaking changes bump `version` and ship with a migration
+  (§5.1); this build understands version 13 and walks older files forward one version at a
   time (see below).
 - Top-level `notice` (v8): a standing note for any reader, human or machine. The app owns the
   string (`format::NOTICE`) and **stamps it on every save**, so a file always carries the current
@@ -33,7 +32,7 @@ in `DESIGN.md` is a _sketch_; this document is the _normative_ realization.
 ```jsonc
 {
   "format": "circuitsim-plus-plus",
-  "version": 12,
+  "version": 13,
   "name": "LC-5200 Datapath",
   "notice": "This circuit was authored with CircuitSim++ … (standing reader notice)",
   "settings": {
@@ -86,6 +85,11 @@ Circuit names are unique within a document. One circuit is conventionally `"main
   `busBits` attr, backfilled with the value the old reader inferred (max mapped bit + 1), so
   the width is unchanged while a splitter becomes able to tap only some bits of a wider bus.
   No geometry or connectivity changes.
+- **v12 → v13** retires wire `name` and makes tunnels first-class two-pin
+  `wiring.tunnel` ports. Named wires are grouped by `(electrical net, upper-cased
+  label)` and converted as whole groups; isolated old nets that shared a label are
+  suffix-split (`WIRE`, `WIRE0`, …), never merged. A group with a free endpoint or too
+  few attachments stays plain copper. `wire.name` is removed from the schema.
 - Version 1 predates the migration chain and is rejected with an
   `unsupported format version` error.
 
@@ -222,6 +226,7 @@ delay attribute**: timing is unit-wide, from the published delay table (§6).
 | `wiring.clock`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `wiring.reset`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `wiring.splitter`                         | `bus` + one per `splits` key                                       | `busBits` (required): the width of the `bus` pin. `splits` (required): object mapping pin name → array of bus bit indices (index 0 of each array = that pin's LSB). Every mapped bit must be `< busBits`, and a bus bit may be **left unmapped** (a splitter can tap a subset of a bus); the same bit mapped to two pins is an error. It is plumbing in **both** directions, as in CircuitSim CE's `Splitter.valueChanged`: a bus change drives every slice from the value received on the bus (what *other* parts drive there), and a slice change drives the bus with the bits the splitter has assembled plus that slice's bits. Conflict is never decided inside the part — the net merge reports it                                                                                                                                                                                                                                            |
+| `wiring.tunnel`                           | `local`, `net` (both `InOut`, same width)                          | `label` (absent/empty = ungrouped), `bitsize` (1), `color` (unset). A zero-delay two-pin short; `local` is user copper, `net` is generated group wiring. All ports with one non-empty upper-cased label form a tunnel group; a free-ended or too-sparse group is not converted by migration. |
 | `wiring.probe`                            | `in`                                                               | `bitsize` (1), `radix` ("unsigned" \| "signed" \| "hex" \| "bin" \| "dec") — display-only                                                                                                                                                                                                                                                                                                                                          |
 | `debug.breakpoint`                        | `in`, `en`                                                         | `bitsize` (1), `value` ("0") — hex string, must fit `bitsize`; `radix` ("hex" \| "bin" \| "dec") — display-only. The run **pauses** when `in` becomes `value` while `en` is a driven `1` (§9)                                                                                                                                                                                                                                  |
 | `plexers.mux`                             | `in0`..`in{2^sel−1}`, `sel`, `out`                                 | `bitsize` (1), `selectBits` (1; 1..=8)                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -282,7 +287,8 @@ Checks, in order:
    `bitsize`, `contents` parses as RLE-hex within the depth limit).
 4. Per wire: endpoint comp refs resolve; pin names resolve (including subcircuit pins against
    the target circuit's named pins); joins resolve (wire exists, not self, segment in range);
-   at least one pin or free endpoint (join–join wires are rejected).
+   at least one pin or free endpoint (join–join wires are rejected); a wire carrying `name` is
+   rejected — v13 retired wire names in favour of `wiring.tunnel` ports.
 5. Subcircuit hierarchy acyclic; nesting depth ≤ 64.
 
 Checked at netlist build (still a load-time error; implemented in BACKEND.md task B3 because
@@ -340,11 +346,12 @@ details in `crates/core/src/{behavior,delay}.rs` module docs and docs/autograder
 
 **Values and state initialization.**
 
-- A wire's optional `name` is a **label, not a joining rule**: two wires sharing one are
-  connected by their geometry like any other wires, and the engine ignores the name beyond
-  round-tripping it. It exists so a _tunnel_ (UI_OVERHAUL §86) can be carried in the file —
-  the new tool's replacement for the old format's `Tunnel` component, which the transpiler
-  materialises as the spanning wire that format only implied.
+- A `wiring.tunnel` is a **zero-delay two-pin short**: its `local` and `net` pins are
+  one electrical node. `local` is where the student wires the circuit; `net` is
+  reserved for generated group infrastructure. All ports in one circuit definition
+  with the same non-empty upper-cased `label` are one tunnel group, linked by real
+  generated wires. A group can connect several local copper regions into one net; one
+  net can also contain more than one group. Wire `name` is retired in v13.
 - Four-state logic per DESIGN.md §4.1. **RAM powers on `X`**: a word that no
   `contents`/autoload image defines, and that no write has touched, reads `X`. Real RAM
   has no defined power-on contents, so a program that reads storage it never initialized
@@ -593,14 +600,14 @@ the schema constrains common shapes only.
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://circuitsim-plus-plus/schema/csx-v9.json",
-  "title": "CircuitSim++ .csx v9",
+  "$id": "https://circuitsim-plus-plus/schema/csx-v13.json",
+  "title": "CircuitSim++ .csx v13",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "version", "name", "settings", "circuits"],
   "properties": {
     "format": { "const": "circuitsim-plus-plus" },
-    "version": { "const": 9 },
+    "version": { "const": 13 },
     "name": { "type": "string" },
     "notice": { "type": "string" },
     "signature": {

@@ -471,7 +471,7 @@ test("placement wires a part's clock and reset (one clock source)", async ({ pag
     await page.evaluate(() => (window as unknown as { __circuitDoc: () => string }).__circuitDoc()),
   ) as {
     circuits: {
-      components: { id: string; type: string; name?: string }[];
+      components: { id: string; type: string; name?: string; attrs?: Record<string, unknown> }[];
       wires: { a: { comp: string }; b: { comp: string }; name?: string }[];
     }[];
   };
@@ -484,5 +484,9 @@ test("placement wires a part's clock and reset (one clock source)", async ({ pag
   expect(reg).toBeDefined();
   const mine = c.wires.filter((w) => w.a.comp === reg?.id || w.b.comp === reg?.id);
   expect(mine).toHaveLength(2);
-  expect(mine.map((w) => w.name).sort()).toEqual(["CLK", "RST"]);
+  const labelAt = (w: { a: { comp: string }; b: { comp: string } }) => {
+    const other = w.a.comp === reg?.id ? w.b : w.a;
+    return c.components.find((x) => x.id === other.comp)?.attrs?.label;
+  };
+  expect(mine.map(labelAt).sort()).toEqual(["CLK", "RST"]);
 });

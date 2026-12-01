@@ -261,13 +261,16 @@ impl Netlist {
         self.labels_of_net(net).into_iter().next()
     }
 
-    /// Every label on `net`, in wire order (instance-qualified).
+    /// Every label on `net`, in wire order (instance-qualified). Duplicate
+    /// pairings (several ports in one tunnel group) are collapsed.
     pub fn labels_of_net(&self, net: NetId) -> Vec<&str> {
-        self.labelled
-            .iter()
-            .filter(|(_, n)| *n == net)
-            .map(|(name, _)| name.as_str())
-            .collect()
+        let mut out: Vec<&str> = Vec::new();
+        for (name, n) in &self.labelled {
+            if *n == net && !out.contains(&name.as_str()) {
+                out.push(name.as_str());
+            }
+        }
+        out
     }
 
     /// Whether `driver_path`'s drive reaches a reader on `reader_path` for `net`.
@@ -380,6 +383,7 @@ pub fn build_with_cap(doc: &Document, cap: usize) -> Result<Netlist, Vec<LoadErr
         insts,
         inst_wire_nodes,
         inst_wire_names,
+        tunnel_labels,
         boundary_nodes,
         wire_len_nodes,
         wire_recs,
@@ -603,6 +607,15 @@ pub fn build_with_cap(doc: &Document, cap: usize) -> Result<Netlist, Vec<LoadErr
         }
     }
 
+    // Tunnel ports are first-class labelled connectivity. Their two pins are
+    // one node, so the label lands on the net that the port's local side sees.
+    for (label, node) in tunnel_labels {
+        let class = uf.find(node);
+        if let Some(&net) = net_of_root.get(&class) {
+            labelled.push((label, net));
+        }
+    }
+
     Ok(Netlist {
         comps,
         nets,
@@ -717,6 +730,9 @@ struct Expander<'a> {
     /// Per expansion, parallel to [`Expander::inst_wire_nodes`]: each wire's
     /// `name` (`None` when unlabelled), so [`Netlist::labelled`] can be built.
     inst_wire_names: Vec<Vec<Option<String>>>,
+    /// Tunnel-port labels as *(instance-qualified label, UF node)*. The two
+    /// pins of a port share one node, so the label resolves to the port's net.
+    tunnel_labels: Vec<(String, u32)>,
     /// Subcircuit interface pins as *(unified node, instance path, crossing)*,
     /// resolved to nets after union-find completes (`Netlist::boundaries`).
     boundary_nodes: Vec<(u32, String, Boundary)>,
@@ -777,6 +793,7 @@ impl<'a> Expander<'a> {
             errors: Vec::new(),
             inst_wire_nodes: Vec::new(),
             inst_wire_names: Vec::new(),
+            tunnel_labels: Vec::new(),
             boundary_nodes: Vec::new(),
             wire_len_nodes: Vec::new(),
             wire_recs: Vec::new(),
@@ -860,6 +877,30 @@ impl<'a> Expander<'a> {
                 let Some(sigs) = components::pin_sigs(&comp.type_, &comp.attrs) else {
                     continue; // unknown type — validation reports this
                 };
+                // A tunnel port is a pure short: both pins map to one node and
+                // the component never becomes a behavioral instance.
+                if comp.type_ == "wiring.tunnel" {
+                    let node = self.uf.node();
+                    for sig in &sigs {
+                        local.insert((idx, sig.name.clone()), node);
+                    }
+                    let label = comp
+                        .attrs
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_uppercase();
+                    if !label.is_empty() {
+                        let qualified = if path.is_empty() {
+                            label
+                        } else {
+                            format!("{}/{label}", path.join("/"))
+                        };
+                        self.tunnel_labels.push((qualified, node));
+                    }
+                    continue;
+                }
                 // Pin components dissolve when inlined (they are pure
                 // connectivity bridges); at the root they stay primitive
                 // (they are the design's external I/O).
@@ -1341,20 +1382,19 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Two wires on one net carry two names; both resolve, once each.
-        let bus = by("Opcode");
-        assert_eq!(bus.len(), 1, "one net carries Opcode: {:?}", bus);
-        assert_eq!(
-            by("Instr-FBUF").len(),
-            2,
-            "two nets carry Instr-FBUF (not merged)"
-        );
+        // The isolated second Instr-FBUF net is disambiguated during v13
+        // migration, so it is INSTR-FBUF0 rather than a second INSTR-FBUF.
+        let bus = by("OPCODE");
+        assert_eq!(bus.len(), 1, "one net carries OPCODE: {:?}", bus);
+        assert_eq!(by("INSTR-FBUF").len(), 1);
+        assert_eq!(by("INSTR-FBUF0").len(), 1);
         assert!(
-            by("Instr-FBUF").contains(&bus[0]),
+            by("INSTR-FBUF").contains(&bus[0]),
             "r1.q's net carries both names"
         );
         let mut names = nl.labels_of_net(crate::api::NetId(bus[0] as u32));
         names.sort_unstable();
-        assert_eq!(names, vec!["Instr-FBUF", "Opcode"]);
+        assert_eq!(names, vec!["INSTR-FBUF", "OPCODE"]);
         assert!(by("no-such-wire").is_empty());
     }
 

@@ -92,6 +92,7 @@ pub const KNOWN_TYPES: &[&str] = &[
     "wiring.reset",
     "wiring.splitter",
     "wiring.transistor",
+    "wiring.tunnel",
 ];
 
 /// Electrical direction of a pin (used for net driver/sink accounting).
@@ -382,6 +383,12 @@ pub enum CompKind {
         /// Input width in bits (default 4).
         bitsize: u32,
     },
+    /// Tunnel port (`wiring.tunnel`): a two-pin zero-delay short. It is
+    /// dissolved into connectivity at netlist build, so it has no behavior.
+    Tunnel {
+        /// Width of both `local` and `net` pins.
+        bitsize: u32,
+    },
 }
 
 /// Full typed configuration: the typed component kind plus its
@@ -655,6 +662,29 @@ fn analyze(type_: &str, attrs: &Map<String, Json>) -> Option<(Vec<PinSig>, Vec<S
                 ],
                 c,
                 CompKind::Transistor { bitsize: b },
+            )
+        }
+        // A tunnel port is a two-pin zero-delay short between its user-facing
+        // `local` pin and its generated-network `net` pin. It is not a logic
+        // part; netlist construction dissolves it into one node.
+        "wiring.tunnel" => {
+            let mut c = AttrCheck::new(attrs, &["label", "bitsize", "color"]);
+            let b = c.bitsize(1);
+            let _ = c.string("label", "");
+            let color = c.opt_string("color");
+            if let Some(color) = &color {
+                if !color.is_empty() && !is_hex_color(color) {
+                    c_issue(
+                        &mut c,
+                        format!("attr 'color' must be a #rrggbb string, got '{color}'"),
+                    );
+                }
+            }
+            c.finish();
+            (
+                vec![PinSig::io("local", b), PinSig::io("net", b)],
+                c,
+                CompKind::Tunnel { bitsize: b },
             )
         }
         // A pin's direction is from the perspective of the circuit that

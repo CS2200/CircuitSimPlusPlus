@@ -1,7 +1,18 @@
 # Format v13 — tunnels as first-class ports
 
-**Status: proposed design, not implemented.** The current loader is format v12.
-This document describes the intended replacement for wire-name-based tunnels.
+**Status: implemented.** This is the v13 tunnel-port model. `docs/format-v2.md`
+is the normative file-format document; this document explains the tunnel design
+and migration in more detail.
+
+Implementation status:
+
+- **Done:** v13 schema, `wiring.tunnel`, netlist short, v12 migration, generated
+  links and hidden rendering, tunnel placement (including auto-attach), label
+  editing, group relinking, Rename All in Group, copy/paste, and clock/reset
+  defaults.
+- **Next:** the full **Turn Tunnel Group Plain** graph rebuild and the blinking
+  invalid-group treatment. The format and generated topology are already in
+  place for both.
 
 ## 1. Why the format changes
 
@@ -23,7 +34,7 @@ and auto-routing ambiguous, and it permits the same name on two unrelated nets.
 Format v13 makes tunnels first-class:
 
 - a tunnel is a real two-pin component, not a magic wire;
-- the group label is unique per circuit scope;
+- a non-empty group label identifies one group per circuit scope;
 - the electrical connection is still made by real wires;
 - the editor may generate those wires automatically;
 - the saved file contains only ordinary components and wires, so the engine,
@@ -34,26 +45,55 @@ The key invariant:
 > **The label is a group identity within one circuit scope. It is not a wire name and
 > not a net-merging rule at load time.**
 
-## 2. Scope and uniqueness
+Wire `name` is retired in v13. A v13 file must not contain it; migration clears it.
+
+## 2. Terms: net, candidate group, tunnel group
+
+Three different things are easy to confuse. They are distinct:
+
+| term | meaning |
+|------|---------|
+| **electrical net** | A connected component of copper: every pin, wire, and join that is electrically one node. The engine and netlist see nets. |
+| **candidate group** | A migration-only pair: `(old electrical net, upper-cased old wire label)`. Old names do not join nets, so this is how v12 named wires are sorted before conversion. |
+| **tunnel group** | All tunnel ports in one circuit definition with the same non-empty label. The group joins the local sides of its ports through the generated `net` side. |
+
+A group joins the local sides of its ports. Before the tunnel's pass-through short is
+considered, those local sides may be several separate copper regions; the tunnel is
+what makes them one electrical net in the compiled circuit. Once compiled, a group is
+a labelled subset of that one net. One net can contain more than one group if ordinary
+copper connects their local sides.
+
+After migration, a candidate group is usually one old net, because same-label wires on
+isolated old nets are split into separate groups with distinct labels.
+
+“Rename All in Net” is therefore the wrong name: the operation acts on a **group**,
+not an electrical net. The UI calls it **Rename All in Group**.
+
+## 3. Scope and labels
 
 A tunnel group is scoped to a **circuit definition**. Circuit instances are independent
 copies at runtime: a tunnel `A` inside a buffer definition becomes its own `A` group in
 every buffer instance.
 
-- Labels are **trimmed and upper-cased** on input; canonical v13 files store and
-  display them in upper case.
+- Non-empty labels are **trimmed and upper-cased** on input; canonical v13 files store
+  and display them in upper case.
 - This is deliberate UX: `Wire`, `WIre`, and `wire` all become `WIRE` and are the
-  same group. A typo should not silently create a second, disconnected tunnel; the
-  editor surfaces the collision instead.
-- A label must be non-empty.
-- Two tunnel groups with the same upper-cased label **must not** exist in one circuit
-  definition. This is a load error in v13.
+  same group. A typo should not silently create a second, disconnected tunnel.
+- **An empty label means “no group.”** The port is not connected to any tunnel. Its
+  `net` side is expected to be unwired; the port is editor-invalid and blinks like a
+  normal unconnected pin. Empty labels do not identify a group.
+- A non-empty label **is** the group identity. All ports with that label in one
+  circuit definition are members of the same group; multiple ports sharing a label
+  are the normal case, not a duplicate-label error.
+- Separate groups therefore cannot share a label by construction. Migration is what
+  assigns distinct labels to old nets that were previously isolated despite sharing
+  a name (§8.2).
 - The same label may appear in different circuit definitions; those are separate scopes.
 
-This uniqueness is required for auto-routing: with a unique label there is exactly one
+Because a non-empty label identifies exactly one group, auto-routing has exactly one
 group to join or re-link.
 
-## 3. The tunnel port component
+## 4. The tunnel port component
 
 New component type:
 
@@ -74,9 +114,9 @@ Attributes:
 
 | attr      | required | meaning |
 |-----------|----------|---------|
-| `label`   | yes      | tunnel-group name, unique per circuit scope |
+| `label`   | no       | tunnel-group name; empty/omitted means ungrouped |
 | `bitsize` | no       | width of both pins; default 1 |
-| `color`   | no       | optional display colour; generated links inherit it |
+| `color`   | no       | optional display colour; local lead and generated connector inherit it |
 
 Pins:
 
@@ -85,9 +125,10 @@ Pins:
 | `local` | user-facing; the student wires this to the circuit |
 | `net`   | hidden infrastructure side; only generated tunnel links attach here |
 
-Both pins have the same width. The component is a **bidirectional, zero-delay,
-zero-function pass-through**: electrically its two pins are the same node. It is
-not a logic part and contributes no component delay.
+Both pins have the same width and are `InOut`. The component is a **bidirectional,
+zero-delay, zero-function pass-through**: electrically its two pins are the same node.
+It is not a logic part and contributes no component delay. The netlist unions the two
+pins; no propagation event is emitted.
 
 The UI must not present `net` as a normal wiring target. Any wire touching a `net`
 pin is generated tunnel infrastructure.
@@ -96,10 +137,48 @@ The component does not use the ordinary component `name` for the group: componen
 names remain unique for addressing, while the tunnel label may repeat across
 different circuits.
 
-## 4. Generated tunnel network
+## 5. Group semantics
 
-Ports with the same label in one circuit form a group. Their `net` pins are connected
-by generated real wires.
+A tunnel group is identified by its **label**. There is exactly one group per
+non-empty label per circuit definition. Net-side connectivity is an invariant of a
+well-formed group, not a second identity.
+
+A group is well formed when:
+
+- every port has that same non-empty label;
+- every port has the same `bitsize`;
+- all of its ports' `net` pins are connected together (except a group of one);
+- the `net`-side connected component contains only that label's `net` pins and
+  generated hub/connector wires;
+- no generated wire touches a `local` pin, a pin of a different tunnel, or an
+  ordinary component pin.
+
+Failure is editor-invalid, not normally a load error:
+
+- a group of one port (unpaired tunnel);
+- a group whose ports are not all net-connected;
+- a group whose ports disagree on `bitsize`;
+- an empty-label port with a wire on its `net` pin;
+- a net-side component containing two labels;
+- a net-side wire reaching an ordinary pin or a `local` pin.
+
+The editor marks the affected ports and offers **Turn Tunnel Group Plain** as the
+repair. The file remains load-valid so the student can open it and repair it. The
+engine and CLI simply see ordinary copper; invalid tunnel grouping does not change
+the physical connectivity.
+
+There is no separate duplicate-label load error: multiple ports with the same label
+are one group. A malformed file can make that group disconnected or inconsistent on
+its `net` side, and that is the editor-invalid case above.
+
+## 6. Generated tunnel network
+
+Ports in one group are connected on their `net` pins by generated real wires.
+
+### Zero or one port
+
+No generated net-side wiring. A single non-empty port is editor-invalid and blinks.
+An empty-label port is ungrouped and also blinks.
 
 ### Two ports
 
@@ -107,11 +186,12 @@ A direct pin-to-pin wire between the two `net` pins.
 
 ### Three or more ports
 
-The editor generates one hub wire at the group midpoint and connects every `net` pin
-to that hub:
+The editor generates a **pin-anchored backbone** between two member `net` pins and
+connects every remaining `net` pin to it:
 
-- hub: an ordinary wire with two free endpoints;
-- connector: an ordinary wire from a `net` pin to a `join` on the hub;
+- hub: an ordinary wire whose two endpoints are two member `net` pins (the first two
+  ports in component order);
+- connector: an ordinary wire from another `net` pin to a `join` on the hub;
 - all connectors are `pin + join`, never `join + join`.
 
 ```jsonc
@@ -122,9 +202,10 @@ to that hub:
 }
 ```
 
-The hub's free ends are electrically open. They are part of the generated network,
-must not create “open wire end” warnings, and are shown dashed only while the group
-is selected or inspected.
+A free-ended hub is not used: the netlist resolves a junction by looking through its
+parent wire to a pin/free anchor, and a wire with two free ends would make its
+connectors unreachable. Anchoring the hub at two member pins keeps it real copper and
+keeps every connector resolvable. No generated wire has open ends.
 
 ### Generated-link identity
 
@@ -137,119 +218,215 @@ There is no separate wire marker. Generated infrastructure is identified structu
 User wiring touches only the `local` pin, so it is never mistaken for generated
 infrastructure. This is why the second pin exists.
 
-Generated hub/connector wires are saved in the file. The CLI and autograder therefore
-see ordinary physical connectivity and need no tunnel-label logic.
+Generated wires obey the normal parent-before-child rule: the hub is written before
+the connectors that join it, and every connector that joins a hub references an
+earlier wire.
 
-## 5. Validation rules
+### State transitions
+
+- 0/1 ports: no generated wiring.
+- 2 ports: direct wire.
+- 3 or more: hub plus connectors.
+- Any change that crosses those boundaries deletes the old generated wiring and
+  rebuilds it.
+- Adding, removing, moving, or renaming a port, and deleting a local lead, regenerate
+  the affected group in **one undo step**.
+
+### Routing and persistence
+
+- Generated routes are deterministic but simple. The backbone runs between the first
+  two member `net` pins; the remaining connectors target its midpoint. If a connector
+  cannot avoid a body, a direct orthogonal route with overlap is acceptable while the
+  network is hidden.
+- Large control groups (many clock/reset ports) can therefore produce long,
+  overlapping generated routes. That is an accepted consequence: the network is
+  hidden until selected, and **Turn Tunnel Group Plain** exposes it.
+- Generated wires are saved in the file. Load **trusts** the saved generated geometry
+  and does not reroute it. Regeneration happens only when the group changes.
+- Generated hub/connector wires are ordinary wires. The CLI and autograder therefore
+  see ordinary physical connectivity and need no tunnel-label logic.
+
+## 7. Validation rules
 
 For `wiring.tunnel`:
 
-- `label` is required, non-empty, trimmed, stored upper-case, and unique within its
-  circuit;
+- `label` is optional; omitted or empty means ungrouped;
+- a non-empty label is trimmed and stored upper-case; all ports with it are one group;
 - `bitsize` is in `1..=32` and both pins have that width;
 - the component has exactly the `local` and `net` pins;
+- both pins are `InOut`;
 - its two pins are electrically joined;
 - the component contributes zero delay.
 
 Generated wires use the existing wire rules. No new endpoint type is introduced and
 the join–join prohibition remains.
 
-A tunnel group of one port is **load-valid but editor-invalid**: the port itself is a
-real component, but the tunnel goes nowhere. The editor marks it invalid and explains
-why. A file may contain it; validation does not reject the document solely for an
-unpaired tunnel.
+`wire.name` is not part of v13. A v13 document containing it is invalid; migration
+clears it from v12 documents.
 
-The `net` pin must not be exposed as an ordinary wiring target in the editor. The
-format validator may accept a hand-written wire on `net`; the editor treats any such
-wire as generated infrastructure, not user copper.
+The editor-invalid group conditions are listed in §5. They do not by themselves reject
+the document; the editor marks them and offers the plain-wire repair.
 
-## 6. Migration from v12
+## 8. Migration from v12
 
-Format v13 performs a one-time conversion of named wires.
+Format v13 performs a one-time conversion of named wires. Migration is deterministic,
+idempotent, and never silently merges two electrically isolated old nets.
 
-### 6.1 Grouping old named wires
+### 8.1 Candidate groups
 
 For every circuit definition:
 
 1. Compute the electrical net of each named wire.
-2. Group named wires by `(electrical net, label)`.
-   - same label and same net → one group;
-   - same label on electrically isolated nets → **separate groups**.
-3. Assign each group a unique label in the circuit:
-   - upper-case every old label first (`Wire` and `WiRe` both become `WIRE`);
-   - traverse circuits and wires in document order;
-   - the first group keeps the upper-cased label;
-   - each later isolated group with a conflicting label gets the first free
-     `<LABEL>0`, `<LABEL>1`, … suffix, skipping any label already present.
-4. Convert each group to tunnel ports and generated links.
+2. Group named wires by `(electrical net, upper-cased label)`.
+   - same label and same net → one candidate group;
+   - same label on electrically isolated nets → **separate candidate groups**.
+3. Convert each candidate group **as a whole**. Never convert one named wire in
+   isolation: its old wires may share pins, be join parents, or be join children.
+4. Assign each convertible group a unique label in the circuit.
 
-Example: two isolated nets each contain a named wire `WIRE`. The first becomes `WIRE`;
-the second becomes `WIRE0`. They do not merge.
+One electrical net can carry several labels; those become separate candidate groups.
+Each is converted as a whole, and the plain copper between them (or a cross-group
+join) is preserved as ordinary wire.
 
-### 6.2 Converting a named wire
+### 8.2 Label assignment
 
-For each named wire in a group:
+Upper-case and trim every old label first. Then use two passes so that an existing
+suffix label is not stolen:
 
-- if both endpoints are connectable (a pin or a junction):
-  - create a `wiring.tunnel` port adjacent to each endpoint;
-  - connect each port's `local` pin to its original endpoint with a short local lead;
-  - use the group label on both ports;
-  - remove the original named wire;
-  - generated group wiring joins the two `net` pins through the tunnel network.
-- if an endpoint is free:
-  - do not create a tunnel port for the free end;
-  - drop the tunnel semantics for the wire: clear the name and leave the wire as an
-    ordinary dangling wire;
-  - if neither end is connectable, leave the wire entirely plain.
-- `color` is moved to the tunnel port(s); generated links inherit it.
-- `bitsize` is inferred from the old wire's net (the widest declared pin width on that
-  net). If the net has conflicting widths, use the widest and leave the normal mismatch
-  warning in place.
-- user midpoints are dropped; the generated network is routed automatically.
-- wire delay: the conversion removes the old wire and creates a different physical
-  path. The shipped tables disable wire delay, so this has no timing effect today.
-  If wire delay is enabled, migration can change lengths; document this explicitly.
+1. Determine which candidate groups are convertible. Collect the set of their base
+   labels as **reserved**.
+2. Traverse convertible groups in document order (circuit order, then earliest wire
+   index; ties broken by base label).
+3. For each group:
+   - if its base label is unassigned, it keeps the base label;
+   - otherwise choose the first free `<BASE>0`, `<BASE>1`, … that is not in the
+     reserved set and not already assigned.
 
-### 6.3 Auto-created CLK/RST wires
+Groups that fall back to plain copper do not reserve or consume labels.
 
-The automatic `CLK` and `RST` named wires are migrated like every other named wire:
+Example: old labels `WIRE`, `WIRE`, and `WIRE0`. The first `WIRE` keeps `WIRE`; the
+second cannot take `WIRE0` because that is another group's reserved base label, so it
+takes `WIRE1`. The old `WIRE0` group keeps `WIRE0`.
+
+### 8.3 Conversion preconditions and fallback
+
+A candidate group converts only when:
+
+- none of its old wires has a free endpoint anywhere in the group;
+- conversion produces at least two distinct ports;
+- the group's attachments can all be represented without a join–join wire.
+
+If any condition fails, **fall back to plain copper for the entire candidate group**:
+
+- clear the `name` on all of its old wires;
+- keep their geometry and connectivity exactly as ordinary wires;
+- do not create ports or generated links for that group;
+- report a migration warning.
+
+This is the safe conversion rule for now. Isolated or malformed tunnel cases are
+preserved as plain wire rather than rejected.
+
+### 8.4 Converting a group
+
+For each convertible candidate group, convert all of its old named wires together:
+
+- **Pin attachment.** A group wire ending on a pin becomes one port at that pin.
+  Deduplicate shared pins: several old wires on the same pin share one port.
+- **Join to plain copper.** A group wire ending in a `join` on a wire outside the
+  group becomes one port with a short local lead ending in a join on the original
+  parent. Deduplicate identical attachment points.
+- **Plain branch into the group.** A plain wire ending in a `join` on a group wire
+  becomes one port at that tap; re-point the branch's endpoint to the port's `local`
+  pin. Several branches at one tap may share the port pin.
+- **Join between different groups.** Create a port in each group at that junction and
+  connect their `local` pins with a short plain wire. The connection was ordinary
+  copper before migration and stays ordinary copper after it.
+- **Join within the same group.** Internal; no port, because both sides are removed
+  and replaced by the group's `net` wiring.
+- **Free endpoint anywhere in the group.** Entire group falls back to plain copper
+  (§8.3).
+
+Then:
+
+- remove all of the group's old named wires;
+- renumber every `join.wire` reference, keeping parents before children;
+- create the generated net-side network for the new ports;
+- write one undoable migration step.
+
+### 8.5 Width and color
+
+- `bitsize` is one value for the group: the widest declared pin width on the old
+  electrical net. If the net has conflicting widths, use the widest and leave the
+  normal mismatch warning in place. If no pin declares a width, use 1.
+- Every port in the group uses that width.
+- Each port takes the colour of the old wire that produced it. If several old wires
+  share a deduplicated attachment point, the first old wire in document order wins.
+- Local leads and generated connectors inherit the port colour. The hub stays
+  neutral.
+- User midpoints and `flip` are dropped; the generated network is routed
+  automatically.
+
+### 8.6 Auto-created CLK/RST wires
+
+The automatic `CLK` and `RST` named wires migrate by the same rules:
 
 - group them by electrical clock/reset net;
-- normally each circuit has one `CLK` group and one `RST` group;
-- if a circuit has an isolated custom clock or reset net with the same label, that
-  group receives the suffix (`CLK0`, `CLK1`, …).
+- normally each circuit has one `CLK` candidate group and one `RST` candidate group;
+- several named wires sharing the clock source pin deduplicate to one source port;
+- if a circuit has an isolated custom clock or reset net with the same label, the
+  normal suffix rule (§8.2) gives the later group `CLK0`, `CLK1`, …; do not assume
+  the automatic group keeps `CLK`;
+- if the control group has a free endpoint or otherwise cannot convert, it falls
+  back to plain copper and keeps its physical control wiring.
 
-They remain hidden behind the tunnel abstraction. The user sees the same connection;
-the implementation changes from one long named wire to tunnel ports plus generated
+They remain behind the tunnel abstraction: the user sees the same connection; the
+implementation changes from many long named wires to tunnel ports plus generated
 wiring.
 
-### 6.4 Migration is explicit and versioned
+After v13, newly placed clocked parts must use the tunnel API, not named wires:
+
+- find the existing clock/reset source (`wiring.clock`/`wiring.reset` at the root, or
+  the `CLK`/`RST` `wiring.pin` in a subcircuit);
+- find or create the control group's port on that source;
+- place a tunnel port at the new part's control pin and add it to that group;
+- if a new group is needed, prefer `CLK`/`RST` and fall back to the first free
+  `CLK0`/`RST0`, … label;
+- do not look up `CLK` by label when migration may have suffixed it; find the group
+  by its source connection.
+
+Auto control ports are ordinary tunnel ports. They have no hidden/auto format marker;
+the UI may style them, but the format does not distinguish them from other tunnels.
+Pasting a clocked part uses the same path.
+
+### 8.7 Versioning
 
 - v13 files have a format version bump.
 - Older readers reject v13, so the version bump is mandatory.
-- The migration must be deterministic and idempotent.
+- Migration must be deterministic and idempotent.
 - A migrated file must never silently merge two electrically isolated old nets.
 - The editor may show a one-time preview/diff before saving the migration.
 
-## 7. Editor behaviour
+## 9. Editor behaviour
 
 ### Placement
 
 - Add **TUNNEL** to the Wiring palette.
 - If a pin or wire is selected, placing the tunnel attaches its `local` pin to that
   point with a local lead in the same undo step.
-- If nothing is selected, place a floating tunnel port; it is invalid until its
-  `local` pin is wired.
+- If nothing is selected, place a floating tunnel port.
+- The new port starts with an **empty label**, so it is ungrouped and blinks like an
+  unconnected pin until named.
 - After placement, open the label editor:
   - inline at the port and in the Inspector;
   - no modal prompt;
-  - empty labels are invalid until named.
+  - an empty label remains valid editor state but ungrouped.
 
 ### Grouping and routing
 
-- New label with no existing group → new group.
-- New label with an existing group → join the nearest group with that label.
-- Group network is regenerated on:
+- A non-empty label with no existing group → new group.
+- A non-empty label with an existing group → join that group. There is exactly one
+  group per label, so there is no “nearest” choice.
+- The group network is regenerated on:
   - port addition/removal;
   - label changes;
   - port movement when the hub geometry needs updating;
@@ -258,84 +435,131 @@ wiring.
 
 ### Rename
 
-- Changing a port's label detaches it from its old group, then finds the nearest group
-  with the new label (or creates a new one) and regenerates both groups.
-- **Rename All in Net** renames every member of the current connected tunnel group.
-  Because labels are unique per scope, this is unambiguous.
+- Changing a port's label detaches it from its old group, then joins the group with
+  the new label (or creates a new one) and regenerates both groups.
+- Setting the label to empty detaches the port into the ungrouped state.
+- **Rename All in Group** renames every member of the current connected tunnel group.
+- Assigning a label that already belongs to another group merges the groups. The user
+  can rename individual ports afterwards if that was not intended.
 
 ### Invalid state
 
-A port is invalid when:
+A port or group is invalid when:
 
-- its label is empty;
-- its `local` pin is not wired to the circuit;
-- it is the only port in its group.
+- its label is empty (the tunnel belongs to no group);
+- its non-empty group has only one port;
+- its non-empty group's ports are not all net-connected;
+- its group's ports disagree on `bitsize`;
+- a net-side component contains two labels;
+- a net-side wire reaches an ordinary component pin or a `local` pin;
+- its `local` pin is unwired.
 
 Show:
 
-- a red tag/badge on the port;
+- a blinking tag/badge on the port;
 - an Inspector note explaining which condition failed;
 - a hover explanation on the canvas.
+
+**Turn Tunnel Group Plain** is the standard repair: it removes the tunnel
+abstraction and leaves ordinary copper. When a malformed `net`-side component spans
+two labels, the repair acts on the entire connected component, not on one label.
 
 ### Make Plain
 
 **Turn Tunnel Group Plain** collapses the abstraction:
 
-- every generated link/hub for the group remains as real wire;
-- every tunnel component is removed;
-- each port's local lead is connected through to the generated network;
-- the result is ordinary wires with no tunnel label or generated status;
+- remove every tunnel component in the group;
+- treat the group's local leads, generated network, and local parent wires at their
+  attachments as one connected copper component;
+- rebuild that component as ordinary wires, each anchored by a pin or free end;
+- it is allowed to split or reroute local parent wires where a local lead was
+  attached to a junction;
+- it must never emit a join–join wire;
+- prune any dangling generated stubs that are no longer needed, so the result does
+  not immediately produce open-end warnings;
+- preserve connectivity and colour;
 - one undo step.
 
-The resulting topology is the previously generated star/hub network, not necessarily
-the original two-endpoint named wire. This is intentional: the user asked to make the
-generated wiring plain.
+The result is the group's physical network as plain wires, not necessarily the
+original named-wire shape or the generated star. This is intentional: the user asked
+to make the group plain.
 
-## 8. Wire delay
+On a properly up-to-spec net this is always possible, because every valid wire tree is
+anchored by pins or free ends. For an invalid or incomplete group, the editor removes
+the tunnel components and repairs what it can; if no legal plain representation exists,
+it leaves the group unchanged and reports why.
+
+### Copy/paste
+
+- Copying tunnel ports copies their `label`, `bitsize`, and `color`.
+- Paste joins the destination group with the same non-empty label; if the destination
+  has no such group, a new one is created.
+- Generated net-side wires are **not** copied; the destination regenerates them. This
+  avoids duplicate hidden hubs.
+- A pasted empty-label port stays ungrouped.
+- If a label collision joins a group the user did not want, they can shift-select the
+  tunnel ports and rename them by hand. Paste never auto-suffixes.
+
+## 10. Wire delay
 
 The two-pin tunnel component contributes **no component delay**. Generated hub and
 connector wires are real wires:
 
 - the shipped tables set `wire.num = 0`, so wire length contributes no timing today;
-- if wire delay is later enabled, generated network length will count unless a
-  separate zero-delay policy is added;
-- migration should document that converting a long named wire into tunnel ports plus
-  generated wiring can change its physical length.
+- if wire delay is later enabled, generated network length counts as real wire length;
+- migration can change physical length because a long named wire becomes local leads
+  plus generated wiring. This is documented rather than compensated.
+- there is no zero-delay exemption for generated links.
 
 Permanently removing wire delay remains a separate future decision, not a v13
 requirement.
 
-## 9. Engine and tooling work
+## 11. Engine and tooling work
 
-- Add `wiring.tunnel` to the registry with `local`/`net` pins, label validation, and
-  width handling.
+- Add `wiring.tunnel` to the registry with `local`/`net` `InOut` pins, label
+  handling, and width handling.
 - Make the two pins electrically one node without adding a propagation event. This
-  may require an internal bidirectional/short component kind rather than an ordinary
-  behavioral component.
+  requires an internal bidirectional/short component kind or an equivalent netlist
+  union.
+- Remove `wire.name` from the v13 wire model and canonical serialization.
 - Generated hub/connector wires are ordinary wires; no engine name logic.
 - Add v13 canonical serialization and migration.
 - Update the CLI, autograder, and format validator for v13.
-- Update the frontend model, catalog, editor, Inspector, file migration, and tests.
+- Update the frontend model, catalog, editor, Inspector, file migration, clock
+  defaults, clipboard, and tests.
 
-## 10. Acceptance tests
+## 12. Acceptance tests
 
 - v12 file with one named wire migrates to two tunnel ports plus generated links.
 - v12 file with two electrically isolated named wires of the same label migrates to
   `WIRE` and `WIRE0`; they do not merge.
-- Auto CLK/RST wires migrate to groups and keep every register/RAM on the same clock
-  and reset nets.
-- A named wire with a free endpoint migrates to a plain dangling wire, not a broken
-  tunnel.
+- Existing `WIRE0` is reserved: two `WIRE` groups become `WIRE` and `WIRE1`.
+- Auto CLK/RST wires migrate to groups; several named wires sharing the source pin
+  deduplicate to one source port; every register/RAM keeps the same clock/reset net.
+- After migration, placing a clocked part creates a tunnel port and joins the source
+  group, not a named wire.
+- A named wire with a free endpoint causes its whole candidate group to migrate as
+  plain dangling copper, not a broken tunnel.
+- Named wires sharing a pin or joined to plain branches migrate as one group with
+  deduplicated ports; connectivity is preserved and joins are renumbered.
 - Two same-label ports produce a direct `net`-pin wire.
 - Three ports produce a hub and pin+join connectors; no join–join wire exists.
-- Rename one port re-links old/new groups; Rename All changes one group.
-- Unpaired port is visually invalid but load-valid.
-- Turn Tunnel Group Plain preserves connectivity and one undo step.
-- Copy/paste and save/load preserve groups or regenerate generated links deterministically.
-- With wire delay enabled, generated links behave as real wires (or the chosen
-  zero-delay policy is explicit and tested).
+- Rename one port re-links old/new groups; Rename All in Group changes one group.
+- Empty-label port is ungrouped, load-valid, editor-invalid, and blinks.
+- Unpaired non-empty port is visually invalid but load-valid.
+- Disconnected same-label ports are editor-invalid, not a load error.
+- Multiple ports sharing a label are one group, not a duplicate-label error.
+- Ports in one group with different `bitsize` are editor-invalid.
+- `wire.name` in a v13 file is rejected.
+- Turn Tunnel Group Plain preserves connectivity, emits no join–join wire, prunes
+  generated stubs, and is one undo step for both pin-attached and join-attached
+  groups.
+- Copy/paste of tunnel ports joins the destination group and regenerates generated
+  links; it does not duplicate hidden hubs.
+- With wire delay enabled, generated links behave as real wires.
+- Save/load preserves generated geometry and does not reroute it.
 
-## 11. Open implementation details
+## 13. Open implementation details
 
 These do not change the format contract but need choices:
 
@@ -343,8 +567,7 @@ These do not change the format contract but need choices:
 - whether the hub's generated midpoint is a fixed grid point or recomputed on move;
 - the label-editor UI details;
 - whether generated hub/links are shown while selected only or always faintly;
-- which member's colour wins if a group's ports disagree;
-- whether malformed hand-written `net` wires are load errors or treated as generated;
-- whether auto CLK/RST groups should collapse duplicate same-net named wires into
-  fewer ports during migration (behaviour is preserved either way, but file noise
-  differs).
+- the exact deterministic fallback route when a connector cannot avoid a body;
+- whether auto control ports get a subdued visual style;
+- the exact routing of a plain-wire rebuild when Turn Tunnel Group Plain must split a
+  local parent wire.

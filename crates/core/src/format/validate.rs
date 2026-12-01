@@ -236,6 +236,17 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
 
     // Pass 2: wires.
     for (widx, wire) in circuit.wires.iter().enumerate() {
+        if wire.name.is_some() {
+            errors.push(LoadError {
+                kind: LoadErrorKind::Other,
+                message: format!(
+                    "wire {widx} has a 'name'; wire names are retired in v13 — use a wiring.tunnel port"
+                ),
+                circuit: cname.clone(),
+                comp_id: None,
+                wire_idx: Some(WireIdx(widx as u32)),
+            });
+        }
         // A wire must land on SOMETHING at at least one end: a pin or a free
         // (dangling) stop. Two junctions would be a wire that connects nothing.
         let mut anchored_endpoints = 0;

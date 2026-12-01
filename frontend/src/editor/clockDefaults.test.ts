@@ -20,7 +20,7 @@ function place(d: CircuitDocument, type: string, pos: [number, number] = [10, 10
 }
 
 describe("placing a clocked part wires its clock and reset", () => {
-  it("gives a register a CLK source and an RST source, and names the wires", () => {
+  it("gives a register a CLK source and an RST source, and labels the tunnel groups", () => {
     const d = doc();
     const r = place(d, "mem.register");
     const c = d.circuits[0];
@@ -36,8 +36,10 @@ describe("placing a clocked part wires its clock and reset", () => {
       );
     expect(wired("clk")).toHaveLength(1);
     expect(wired("rst")).toHaveLength(1);
-    expect(wired("clk")[0].name).toBe("CLK");
-    expect(wired("rst")[0].name).toBe("RST");
+    const tunnels = c.components.filter((x) => x.type === "wiring.tunnel");
+    expect(tunnels.filter((x) => x.attrs?.label === "CLK")).toHaveLength(2);
+    expect(tunnels.filter((x) => x.attrs?.label === "RST")).toHaveLength(2);
+    expect(c.wires.every((w) => w.name === undefined)).toBe(true);
   });
 
   it("puts the clock and reset in separate free slots, off the part", () => {

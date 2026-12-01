@@ -14,6 +14,14 @@ import {
   type Rotation,
 } from "./csx";
 import { UndoHistory, type Command, type HistoryEvent } from "./history";
+import { migrateNamedWiresToTunnels } from "./tunnelMigration";
+import {
+  normalizeTunnelLabel,
+  regenerateAllTunnelGroups,
+  regenerateTunnelGroup,
+  tunnelLabel,
+  type PinPos,
+} from "../editor/tunnels";
 
 /**
  * The editor's circuit document (FRONTEND.md U2) — a mutable, undoable
@@ -77,8 +85,7 @@ export interface WireInit {
   a: CsxEndpoint;
   b: CsxEndpoint;
   points: [number, number][];
-  /** A tunnel label (UI_OVERHAUL §86). A name is a *label*, not a joining rule — the
-   * connection is the wire (docs/format-v2.md §9). */
+  /** v12-only named-wire label; v13 migrates it to a `wiring.tunnel` port. */
   name?: string;
   /** User-chosen midpoints (format v10); see [`CsxWire.midpoints`]. */
   midpoints?: [number, number][];
@@ -349,6 +356,13 @@ export class CircuitDocument {
     if (init.type === "wiring.pin" && (init.name === undefined || init.name === "")) {
       init = { ...init, name: freePinName(c, init.attrs?.isOutput === true) };
     }
+    if (init.type === "wiring.tunnel") {
+      const attrs = { ...(init.attrs ?? {}) };
+      const label = normalizeTunnelLabel(attrs.label);
+      if (label === "") delete attrs.label;
+      else attrs.label = label;
+      init = { ...init, attrs };
+    }
     const comp: CsxComponent = {
       id,
       type: init.type,
@@ -357,14 +371,12 @@ export class CircuitDocument {
       ...(init.name !== undefined && { name: init.name }),
       ...(init.attrs !== undefined && { attrs: init.attrs }),
     };
-    this.exec(
-      `place ${init.type}`,
-      coalesceKey,
-      this.replaceCircuit(circuitIdx, {
-        ...c,
-        components: [...c.components, comp],
-      }),
-    );
+    let next: CsxCircuit = { ...c, components: [...c.components, comp] };
+    const tunnel = tunnelLabel(comp);
+    if (tunnel !== "") {
+      next = regenerateTunnelGroup(next, tunnel, this.tunnelPinGeometry());
+    }
+    this.exec(`place ${init.type}`, coalesceKey, this.replaceCircuit(circuitIdx, next));
     return id;
   }
 
@@ -448,9 +460,20 @@ export class CircuitDocument {
     // A partial move can slide an interior bend; drop any midpoint no longer on
     // the resulting path (whole-wire translations keep theirs, offset above).
     wires = wires.map(filterMidpoints);
+    // Moving a tunnel port moves its generated link anchor; rebuild only the
+    // groups whose ports actually moved.
+    const labels = new Set<string>();
+    for (const id of ids) {
+      const comp = components.find((x) => x.id === id);
+      const label = comp === undefined ? "" : tunnelLabel(comp);
+      if (label !== "") labels.add(label);
+    }
+    let next: CsxCircuit = { ...c, components, wires };
+    const geom = this.tunnelPinGeometry();
+    for (const label of labels) next = regenerateTunnelGroup(next, label, geom);
     const key = `move:${circuitIdx}:${[...ids].sort().join(",")}`;
     const label = ids.size === 1 ? `move ${[...ids][0]}` : `move ${ids.size} components`;
-    this.exec(label, key, this.replaceCircuit(circuitIdx, { ...c, components, wires }));
+    this.exec(label, key, this.replaceCircuit(circuitIdx, next));
   }
 
   /** Cycle rotation for a set of components as one command (ccw = reverse). */
@@ -607,12 +630,10 @@ export class CircuitDocument {
       if (onA || onB) roots.add(i);
     });
     const wires = removeWiresCascade(c.wires, roots);
+    let next: CsxCircuit = { ...c, components, wires };
+    next = regenerateAllTunnelGroups(next, this.tunnelPinGeometry());
     const n = compIds.size + wireIdxs.size;
-    let circuits = this.replaceCircuit(circuitIdx, {
-      ...c,
-      components,
-      wires,
-    });
+    let circuits = this.replaceCircuit(circuitIdx, next);
     // Deleting a PORT removes it from this circuit's interface, so parent wires
     // that reached it through an instance must be dropped too — otherwise they
     // dangle (the engine rejects a wire onto a port that no longer exists).
@@ -724,7 +745,6 @@ export class CircuitDocument {
         // A copied tunnel keeps its label and color. Names are labels, not net
         // merging rules, so the pasted copy does not join the original's net.
         ...(w.color !== undefined && { color: w.color }),
-        ...(w.name !== undefined && { name: w.name }),
       });
       if (reroute) needsRoute.push(newWires.length - 1);
     }
@@ -754,13 +774,47 @@ export class CircuitDocument {
     this.exec(
       `paste ${components.length} components`,
       coalesceKey,
-      this.replaceCircuit(circuitIdx, {
-        ...c,
-        components: [...c.components, ...moved],
-        wires: [...c.wires, ...newWires],
-      }),
+      this.replaceCircuit(
+        circuitIdx,
+        regenerateAllTunnelGroups(
+          {
+            ...c,
+            components: [...c.components, ...moved],
+            wires: [...c.wires, ...newWires],
+          },
+          this.tunnelPinGeometry(),
+        ),
+      ),
     );
     return moved.map((x) => x.id);
+  }
+
+  /**
+   * Rename every port in one tunnel group, relinking the old and new groups in
+   * one undo step. An empty new label ungroups every port.
+   */
+  renameTunnelGroup(
+    circuitIdx: number,
+    oldRaw: string,
+    newRaw: string,
+    coalesceKey?: string,
+  ): void {
+    const oldLabel = normalizeTunnelLabel(oldRaw);
+    const newLabel = normalizeTunnelLabel(newRaw);
+    if (oldLabel === "" || oldLabel === newLabel) return;
+    const c = this.circuit(circuitIdx);
+    const components = c.components.map((comp) => {
+      if (tunnelLabel(comp) !== oldLabel) return comp;
+      const attrs = { ...(comp.attrs ?? {}) };
+      if (newLabel === "") delete attrs.label;
+      else attrs.label = newLabel;
+      return { ...comp, attrs };
+    });
+    let next: CsxCircuit = { ...c, components };
+    const geom = this.tunnelPinGeometry();
+    next = regenerateTunnelGroup(next, oldLabel, geom);
+    if (newLabel !== "") next = regenerateTunnelGroup(next, newLabel, geom);
+    this.exec("rename tunnel group", coalesceKey, this.replaceCircuit(circuitIdx, next));
   }
 
   /**
@@ -799,8 +853,14 @@ export class CircuitDocument {
       ...(patch.attrs !== undefined && { attrs: patch.attrs }),
     };
     if (patch.namePos === null) delete updated.namePos;
-    const components = c.components.map((x) => (x.id === id ? updated : x));
-
+    if (updated.type === "wiring.tunnel") {
+      const attrs = { ...(updated.attrs ?? {}) };
+      const label = normalizeTunnelLabel(attrs.label);
+      if (label === "") delete attrs.label;
+      else attrs.label = label;
+      updated.attrs = attrs;
+    }
+    let components = c.components.map((x) => (x.id === id ? updated : x));
     let wires = c.wires;
     if (this.pinResolver !== undefined) {
       const pins = new Set(this.pinResolver(updated));
@@ -819,6 +879,18 @@ export class CircuitDocument {
     // that edge (a constant's `out`): the wires glued to it follow (UI_OVERHAUL
     // §56), in this same undo step.
     wires = this.followGeometry(wires, new Set([id]), new Map([[id, updated]]));
+    // A tunnel label/colour/width edit changes its group's generated net side.
+    // Regenerate the old and new group in this same undo step.
+    if (comp.type === "wiring.tunnel" || updated.type === "wiring.tunnel") {
+      const labels = new Set([tunnelLabel(comp), tunnelLabel(updated)]);
+      let tunnelNext: CsxCircuit = { ...c, components, wires };
+      const geom = this.tunnelPinGeometry();
+      for (const label of labels) {
+        if (label !== "") tunnelNext = regenerateTunnelGroup(tunnelNext, label, geom);
+      }
+      components = tunnelNext.components;
+      wires = tunnelNext.wires;
+    }
     let next = this.replaceCircuit(circuitIdx, { ...c, components, wires });
     // Renaming a `wiring.pin` renames a PORT on every instance of this circuit;
     // a parent sheet's wires reach that port by name, so they follow in the same
@@ -1149,6 +1221,16 @@ export class CircuitDocument {
     return this.data.circuits.map((c, i) => (i === idx ? next : c));
   }
 
+  /** The editor's pin-geometry callback, shaped for tunnel generation. */
+  private tunnelPinGeometry(): PinPos | undefined {
+    const geom = this.pinGeometry;
+    if (geom === undefined) return undefined;
+    return (comp, pin) => {
+      const at = geom(comp, pin, this.data.circuits);
+      return at === null ? null : { pos: at.pos };
+    };
+  }
+
   private exec(label: string, coalesceKey: string | undefined, next: CsxCircuit[]): void {
     this.history.execute(this, new SnapshotCmd(label, coalesceKey, this.data.circuits, next));
     this.touch();
@@ -1234,9 +1316,23 @@ function migrate(data: CsxDocument): void {
     stampSplitterBusBits(data);
     version = 12;
   }
+  if (version === 12) {
+    // v13 retires wire names and makes tunnels first-class two-pin ports.
+    migrateTunnels(data);
+    version = 13;
+  }
   if (version !== (data.version as number)) {
     data.version = version as typeof CSX_VERSION;
   }
+}
+
+/**
+ * v12 → v13: retire wire names and make tunnels first-class two-pin ports.
+ * The full graph conversion lives in `tunnelMigration.ts`; this wrapper keeps
+ * the migration chain in one place.
+ */
+function migrateTunnels(data: CsxDocument): void {
+  migrateNamedWiresToTunnels(data);
 }
 
 /**

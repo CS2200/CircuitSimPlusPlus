@@ -387,6 +387,9 @@ impl Behavior {
             // flattened component needs a behavior, so it gets an inert one
             // (it used to return None, which failed the whole load).
             CompKind::Text => BehaviorKind::Text,
+            // Tunnel ports are pure connectivity and dissolve into the netlist;
+            // they never become a behavioral component.
+            CompKind::Tunnel { .. } => return None,
             CompKind::Subcircuit { .. } => return None,
         };
         Some(Behavior { kind })

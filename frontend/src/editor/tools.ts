@@ -14,6 +14,7 @@ import type { Rect, Vec2 } from "../render/geom";
 import type { PointerInfo } from "../components/CanvasHost";
 import { nextRotation, prevRotation } from "./layout";
 import type { DocScene, Hit, SceneOverlay, SceneWarning, WireHit } from "./docScene";
+import { tunnelLabel, generatedWireSet, tunnelLabels } from "./tunnels";
 import { cleanPolyline, dirVector, perpendicularDirs, routeLeg, type LegEnd } from "./route";
 import { nextValueCardMode, VALUE_CARD_MODES, type ValueCardMode } from "../lib/radix";
 
@@ -441,7 +442,20 @@ export class ToolMachine {
 
     if (this.placing !== null) {
       const p = this.placing;
-      const body = placementBodyPos(p, this.doc.circuits);
+      let body = placementBodyPos(p, this.doc.circuits);
+      // A tunnel auto-attaches at the click. If that would put its local pin
+      // exactly on the target, step the body left so the local lead has length.
+      if (p.type === "wiring.tunnel") {
+        const pinProbe = this.scene.pickPin(world);
+        const wireProbe = pinProbe === null ? this.scene.pickWire(world) : null;
+        const target = pinProbe?.pos ?? wireProbe?.point;
+        if (target !== undefined) {
+          const local = { x: Math.round(body.x), y: Math.round(body.y + 1) };
+          if (local.x === Math.round(target.x) && local.y === Math.round(target.y)) {
+            body = { x: body.x - 1, y: body.y };
+          }
+        }
+      }
       // One undo step for the placement *and* the wiring it causes (§4.3's one-clock
       // rule; `applyClockDefaults` explains the convention).
       // Unique per placement: a coalesce key groups *this* placement with the wiring it
@@ -459,6 +473,41 @@ export class ToolMachine {
         placeKey,
       );
       applyClockDefaults(this.doc, this.circuitIdx(), placed, placeKey);
+      // A tunnel port auto-attaches its `local` side to the pin or wire under
+      // the placement click; otherwise it is placed floating (and blinks until
+      // named/wired). One undo step with the placement.
+      if (p.type === "wiring.tunnel") {
+        const from = { x: body.x, y: body.y + 1 };
+        const pin = this.scene.pickPin(world);
+        const wire = pin === null ? this.scene.pickWire(world) : null;
+        if (pin !== null) {
+          this.doc.addWire(
+            this.circuitIdx(),
+            {
+              a: { comp: placed, pin: "local" },
+              b: { comp: pin.compId, pin: pin.pin },
+              points: [
+                [from.x, from.y],
+                [pin.pos.x, pin.pos.y],
+              ],
+            },
+            placeKey,
+          );
+        } else if (wire !== null) {
+          this.doc.addWire(
+            this.circuitIdx(),
+            {
+              a: { comp: placed, pin: "local" },
+              b: { join: { wire: wire.wireIdx, segment: wire.segment } },
+              points: [
+                [from.x, from.y],
+                [wire.point.x, wire.point.y],
+              ],
+            },
+            placeKey,
+          );
+        }
+      }
       // Select what was just placed: the natural follow-up is to rotate, edit
       // or wire it, and R/arrows/Delete act on the selection (UI_OVERHAUL §23).
       this.selection.set([placed], []);
@@ -1273,9 +1322,13 @@ export class ToolMachine {
 
   selectAll(): void {
     const c = this.doc.circuit(this.circuitIdx());
+    const generated = new Set<number>();
+    for (const label of tunnelLabels(c)) {
+      for (const i of generatedWireSet(c, label)) generated.add(i);
+    }
     this.selection.set(
       c.components.map((x) => x.id),
-      c.wires.map((_, i) => i),
+      c.wires.map((_, i) => i).filter((i) => !generated.has(i)),
     );
     this.changed();
   }
@@ -1750,6 +1803,37 @@ function copyDefaults(
   circuits?: readonly CsxCircuit[],
 ): ClipboardDefault[] {
   const defaults: ClipboardDefault[] = [];
+  const sourceOf = (wire: CsxWire, comp: CsxComponent, pin: string): CsxComponent | undefined => {
+    const other = [wire.a, wire.b].find(
+      (e) => !(isPinEndpoint(e) && e.comp === comp.id && e.pin === pin),
+    );
+    if (other === undefined || !isPinEndpoint(other)) return undefined;
+    const direct = c.components.find((x) => x.id === other.comp);
+    if (direct === undefined) return undefined;
+    if (direct.type !== "wiring.tunnel") return direct;
+    // v13: the control wire lands on a tunnel port's local pin. Follow that
+    // port's group to the member whose local lead reaches the actual source.
+    const label = tunnelLabel(direct);
+    if (label === "") return undefined;
+    for (const port of c.components) {
+      if (port.type !== "wiring.tunnel" || tunnelLabel(port) !== label) continue;
+      for (const w of c.wires) {
+        const ends = [w.a, w.b];
+        const onLocal = ends.some(
+          (e) => isPinEndpoint(e) && e.comp === port.id && e.pin === "local",
+        );
+        if (!onLocal) continue;
+        const upstream = ends.find(
+          (e) => isPinEndpoint(e) && !(e.comp === port.id && e.pin === "local"),
+        );
+        if (upstream !== undefined && isPinEndpoint(upstream)) {
+          const src = c.components.find((x) => x.id === upstream.comp);
+          if (src !== undefined && src.id !== comp.id) return src;
+        }
+      }
+    }
+    return undefined;
+  };
   copied.forEach((comp, compIndex) => {
     for (const pin of compPins(comp, circuits)) {
       const name = pin.name.toLowerCase();
@@ -1758,11 +1842,7 @@ function copyDefaults(
         [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === comp.id && e.pin === pin.name),
       );
       if (wire === undefined) continue;
-      const other = [wire.a, wire.b].find(
-        (e) => !(isPinEndpoint(e) && e.comp === comp.id && e.pin === pin.name),
-      );
-      if (other === undefined || !isPinEndpoint(other)) continue;
-      const src = c.components.find((x) => x.id === other.comp);
+      const src = sourceOf(wire, comp, pin.name);
       if (src === undefined) continue;
       if (src.type === "wiring.clock" || src.type === "wiring.reset") {
         defaults.push({ compIndex, pin: pin.name });

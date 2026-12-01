@@ -18,13 +18,14 @@ use serde_json::{json, Map, Value as Json};
 use crate::api::{LoadError, LoadErrorKind};
 
 pub mod rle;
+pub mod tunnel_migration;
 pub mod validate;
 
 /// Value of the `format` field (§5.1 versioning).
 pub const FORMAT_NAME: &str = "circuitsim-plus-plus";
 /// Current `version` field value. Every breaking change bumps this and adds
 /// a migration to [`migrate`] (`docs/format-v2.md` §1/§5.1).
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 
 /// The standing notice every saved file carries (v8). It is written for any
 /// reader, human or machine: see `docs/format-v2.md` §1. The app owns this
@@ -218,15 +219,9 @@ pub struct Wire {
     /// it. Omitted when unset so uncolored files stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    /// Optional NAME: a labelled wire is the new tool's **tunnel** — a connection the
-    /// UI hides (drawn dashed only while selected, plus a straight guide to each
-    /// partner) so a sheet stays readable, while the wire itself stays real: same
-    /// length, same delay, editable and reshapable (UI_OVERHAUL §86).
-    ///
-    /// A name is a NAME, not a net-merging rule: two wires sharing one are joined by
-    /// their geometry like any other wires (docs/format-v2.md §9). Omitted when unset
-    /// so unnamed wires stay byte-identical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// v12-only tunnel label. Retired in v13: migration moves it to
+    /// `wiring.tunnel` components, and v13 serialization never emits it.
+    #[serde(default, skip_serializing)]
     pub name: Option<String>,
     /// Optional user-chosen MIDPOINTS: the interior points a person planted while
     /// drawing the wire (each an absolute grid coordinate, in drawing order
@@ -398,17 +393,24 @@ pub struct JoinRef {
 /// reads a floating control as a value; see `materialise_unwired_resets`), and
 /// v7 → v8 stamps the reader `notice`. Files that already match the current
 /// version parse directly, and every loaded document is returned sealed (see
-/// [`Document::sealed`]). v11 → v12 gives every splitter an explicit `busBits`.
+/// [`Document::sealed`]). v11 → v12 gives every splitter an explicit `busBits`;
+/// v12 → v13 turns named wires into `wiring.tunnel` ports and retires
+/// `wire.name` (see [`tunnel_migration`]).
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
     let mut raw: Json = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
     };
     migrate(&mut raw);
-    let doc: Document = match serde_json::from_value(raw) {
+    let version = raw.get("version").and_then(Json::as_u64);
+    let mut doc: Document = match serde_json::from_value(raw) {
         Ok(d) => d,
         Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
     };
+    if version == Some(12) {
+        let _warnings = tunnel_migration::migrate(&mut doc);
+    }
+    tunnel_migration::normalize_tunnel_labels(&mut doc);
     let errors = validate::validate(&doc);
     if errors.is_empty() {
         // Return the sealed form (current notice + recomputed digest) so the
@@ -440,6 +442,10 @@ fn parse_error(message: String) -> LoadError {
 /// and v5 has it back (UI_OVERHAUL §93). A v3 or v4 file therefore keeps every
 /// wire it has — nothing about `rst` has to be dropped after all — and only
 /// gains the visibility flags.
+///
+/// v12 → v13 needs the typed document (it reads pins, joins and widths), so the
+/// raw chain stops at 12 and `load_document` runs [`tunnel_migration::migrate`]
+/// before validation.
 fn migrate(v: &mut Json) {
     let Some(mut version) = v.get("version").and_then(Json::as_u64) else {
         return; // no `version` field at all — `validate` reports that
@@ -900,13 +906,13 @@ fn canonicalize(v: &mut Json) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_wire_name_round_trips_and_stays_cosmetic() {
+    fn a_wire_name_is_v12_only_and_never_serialized_in_v13() {
         let json = r#"{"a":{"comp":"c1","pin":"out"},"b":{"comp":"c2","pin":"in"},"points":[[0,0],[1,0]],"name":"ALU_OUT"}"#;
         let w: super::Wire = serde_json::from_str(json).unwrap();
         assert_eq!(w.name.as_deref(), Some("ALU_OUT"));
-        assert!(serde_json::to_string(&w)
-            .unwrap()
-            .contains(r#""name":"ALU_OUT""#));
+        // v13 retires wire names: the field is read for migration but never
+        // emitted again.
+        assert!(!serde_json::to_string(&w).unwrap().contains("name"));
         // An unnamed wire serializes exactly as it always did: no `name` key at all.
         let plain = serde_json::json!({"a":{"comp":"c1","pin":"out"},"b":{"comp":"c2","pin":"in"},"points":[[0,0],[1,0]]});
         let w2: super::Wire = serde_json::from_value(plain).unwrap();

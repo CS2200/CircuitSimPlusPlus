@@ -39,19 +39,27 @@ stand in for a changelog.
   carries its common control wires — register `en`/`clk`/`rst`, RAM
   `clk`/`rst`/`we` — to the same existing nets without copying the far
   components. Other ports' wires still come along only when selected, and a
-  selected tunnel keeps its label and real connection.
+  selected tunnel port keeps its group label; its generated net-side link is
+  rebuilt in the destination.
 - **Pasting a subcircuit keeps its port names.** `wiring.pin` components no
   longer get fresh `in0`/`out0` names unconditionally; a name is preserved
   unless it already exists in the destination, in which case it gets a unique
   suffix. Copies between subcircuit sheets keep their interface and tunnel
-  names.
+  labels.
 - **Wire branching and the reset source are easier to manipulate.** A single
   press-drag on any wire now starts a branch, even after the wire is selected;
   double-press-drag slides the segment. The momentary reset and button parts can
   be dragged to a new spot instead of only pulsing in place.
-- **A tunnel can be turned back into a plain wire.** The wire Inspector now has
-  a **Make plain wire** button next to the Name field, so removing a tunnel
-  label no longer depends on knowing to clear the text field.
+
+### Changed
+
+- **Tunnels are first-class ports (format v13).** Wire `name` is retired: a v12
+  named wire migrates to a `wiring.tunnel` pair, isolated same-name nets are
+  suffix-split rather than merged, and unpaired/free-ended cases stay plain
+  copper. The Wiring palette gains **TUNNEL**; its `local` side is user copper,
+  its `net` side is generated group wiring, and the generated links are hidden
+  unless the group is selected. Clock/reset defaults now create tunnel groups
+  instead of named wires. `docs/format-v2.md` is the normative v13 schema.
 
 ## [0.4.2] - 2026-11-13
 

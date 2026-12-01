@@ -72,6 +72,13 @@ export function deriveNets(circuit: CsxCircuit): NetDerivation {
   const errors: string[] = [];
   const broken = new Set<number>();
 
+  // A tunnel port is a zero-delay short between its local and net pins.
+  for (const comp of circuit.components) {
+    if (comp.type === "wiring.tunnel") {
+      uf.union(pinNode(comp.id, "local"), pinNode(comp.id, "net"));
+    }
+  }
+
   circuit.wires.forEach((w, i) => {
     const nodeA = endpointNode(w.a, circuit, i, errors);
     const nodeB = endpointNode(w.b, circuit, i, errors);

@@ -1,6 +1,6 @@
 {
   "format": "circuitsim-plus-plus",
-  "version": 12,
+  "version": 13,
   "name": "neg-bitsize-mismatch",
   "settings": {
     "clockHz": 1,
