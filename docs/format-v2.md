@@ -2,6 +2,10 @@
 
 > The file name is historical (`format-v2.md`); this document specifies the
 > **current** format, version 12.
+>
+> **Proposed next format:** [`format-v13-tunnels.md`](format-v13-tunnels.md)
+> describes the planned v13 tunnel-port model. It is a design document, not
+> implemented by this version.
 
 **Status:** Implemented by `crates/core/src/format/` (BACKEND.md task B2). Where this file and
 `DESIGN.md` §5 disagree, `DESIGN.md` wins (route corrections through the human). The §5.2 block
