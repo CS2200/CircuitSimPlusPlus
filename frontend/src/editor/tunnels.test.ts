@@ -109,6 +109,72 @@ describe("Turn Tunnel Group Plain", () => {
   });
 });
 
+describe("tunnel group maintenance", () => {
+  it("renames every port in a group and relinks it, one undo step", () => {
+    const doc = CircuitDocument.create();
+    const ids = ["A", "A", "A"].map((label, i) =>
+      doc.addComponent(0, {
+        type: "wiring.tunnel",
+        pos: [i * 6, 0],
+        attrs: { label },
+      }),
+    );
+    doc.renameTunnelGroup(0, "A", "bus");
+    const labels = doc
+      .circuit(0)
+      .components.filter((x) => x.type === "wiring.tunnel")
+      .map((x) => x.attrs?.label);
+    expect(labels).toEqual(["BUS", "BUS", "BUS"]);
+    expect(ids.every((id) => doc.circuit(0).components.some((x) => x.id === id))).toBe(true);
+    doc.undo();
+    expect(
+      doc
+        .circuit(0)
+        .components.filter((x) => x.type === "wiring.tunnel")
+        .map((x) => x.attrs?.label),
+    ).toEqual(["A", "A", "A"]);
+  });
+
+  it("regenerates a two-port direct link when one port is deleted", () => {
+    const doc = CircuitDocument.create();
+    const ids = ["A", "A", "A"].map((label, i) =>
+      doc.addComponent(0, {
+        type: "wiring.tunnel",
+        pos: [i * 6, 0],
+        attrs: { label },
+      }),
+    );
+    doc.deleteSelection(0, new Set([ids[2]]), new Set());
+    const links = doc
+      .circuit(0)
+      .wires.filter(
+        (w) => isPinEndpoint(w.a) && w.a.pin === "net" && isPinEndpoint(w.b) && w.b.pin === "net",
+      );
+    expect(links).toHaveLength(1);
+    expect(links[0].b).toEqual({ comp: ids[1], pin: "net" });
+  });
+
+  it("moves a port without leaving a degenerate generated link", () => {
+    const doc = CircuitDocument.create();
+    const a = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [0, 0],
+      attrs: { label: "A" },
+    });
+    doc.addComponent(0, { type: "wiring.tunnel", pos: [8, 0], attrs: { label: "A" } });
+    doc.moveComponents(0, new Set([a]), { x: 2, y: 2 });
+    const link = doc
+      .circuit(0)
+      .wires.find(
+        (w) => isPinEndpoint(w.a) && w.a.pin === "net" && isPinEndpoint(w.b) && w.b.pin === "net",
+      );
+    expect(link).toBeDefined();
+    for (let i = 0; i + 1 < (link?.points.length ?? 0); i++) {
+      expect(link!.points[i]).not.toEqual(link!.points[i + 1]);
+    }
+  });
+});
+
 describe("tunnelProblems", () => {
   it("flags an empty label and an unpaired group", () => {
     const doc = CircuitDocument.create();
@@ -157,5 +223,43 @@ describe("tunnelProblems", () => {
     const problems = tunnelProblems(doc.circuit(0));
     expect(problems.some((p) => p.label === "X" && p.message.includes("bit sizes"))).toBe(true);
     expect(problems.some((p) => p.label === "X" && p.message.includes("net side"))).toBe(true);
+  });
+
+  it("flags a generated net that touches ordinary copper", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "bad-net",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              { id: "c", type: "wiring.constant", pos: [0, 0] },
+              {
+                id: "t",
+                type: "wiring.tunnel",
+                pos: [5, 0],
+                attrs: { label: "BUS" },
+              },
+            ],
+            wires: [
+              {
+                a: { comp: "c", pin: "out" },
+                b: { comp: "t", pin: "net" },
+                points: [
+                  [3, 1],
+                  [5, 1],
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(
+      tunnelProblems(doc.circuit(0)).some((p) => p.message.includes("touches ordinary pin")),
+    ).toBe(true);
   });
 });

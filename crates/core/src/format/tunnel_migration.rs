@@ -1070,6 +1070,92 @@ mod tests {
     }
 
     #[test]
+    fn a_group_endpoint_joining_a_plain_parent_keeps_connectivity() {
+        let json = header(
+            r#"{ "name":"main", "components":[
+                {"id":"a","type":"wiring.constant","pos":[0,0],"attrs":{"value":"1"}},
+                {"id":"b","type":"wiring.probe","pos":[20,0]},
+                {"id":"c","type":"wiring.constant","pos":[0,8],"attrs":{"value":"1"}}
+            ], "wires":[
+                {"a":{"comp":"a","pin":"out"},"b":{"comp":"b","pin":"in"},
+                 "points":[[5,1],[20,1]]},
+                {"a":{"comp":"c","pin":"out"},"b":{"join":{"wire":0,"segment":0}},
+                 "points":[[5,9],[12.5,1]],"name":"TAP"}
+            ]}"#,
+        );
+        let doc = load(&json);
+        let nl = crate::netlist::build(&doc).expect("migrated netlist must build");
+        let net = |label: &str| -> u32 {
+            nl.comps
+                .iter()
+                .find(|c| c.def_id == label)
+                .and_then(|c| c.pins.first())
+                .map(|p| p.net.idx() as u32)
+                .unwrap()
+        };
+        assert_eq!(net("a"), net("b"), "the plain parent net stays connected");
+        assert_eq!(
+            net("c"),
+            net("b"),
+            "the tunnel's join endpoint still reaches the parent net"
+        );
+        assert_eq!(nl.net_ids_of_label("TAP").len(), 1);
+    }
+
+    #[test]
+    fn migration_is_deterministic_and_idempotent() {
+        let json = header(
+            r#"{ "name":"main", "components":[
+                {"id":"c0","type":"wiring.constant","pos":[0,0],"attrs":{"value":"1"}},
+                {"id":"c1","type":"wiring.probe","pos":[6,0]},
+                {"id":"c2","type":"wiring.constant","pos":[0,4],"attrs":{"value":"1"}},
+                {"id":"c3","type":"wiring.probe","pos":[6,4]},
+                {"id":"c4","type":"wiring.constant","pos":[0,8],"attrs":{"value":"1"}}
+            ], "wires":[
+                {"a":{"comp":"c0","pin":"out"},"b":{"comp":"c1","pin":"in"},
+                 "points":[[3,1],[6,1]],"name":"Wire"},
+                {"a":{"comp":"c2","pin":"out"},"b":{"comp":"c3","pin":"in"},
+                 "points":[[3,5],[6,5]],"name":"wire"},
+                {"a":{"comp":"c4","pin":"out"},"b":{"free":[6,9]},
+                 "points":[[3,9],[6,9]],"name":"free one"}
+            ]}"#,
+        );
+        let a = load(&json);
+        let b = load(&json);
+        assert_eq!(a, b, "the same bytes migrate to the same document");
+        let text = super::super::canonical_text(&a);
+        let reloaded =
+            super::super::load_document(text.as_bytes()).expect("canonical v13 must load");
+        assert_eq!(
+            a, reloaded,
+            "a migrated document round-trips without changing"
+        );
+    }
+
+    #[test]
+    fn v13_labels_are_uppercased_and_empty_labels_are_allowed() {
+        let json = r#"{
+            "format":"circuitsim-plus-plus","version":13,"name":"t",
+            "settings":{"clockHz":1,"delayTable":"mips-r2000-2um-v1"},
+            "circuits":[{"name":"main","components":[
+                {"id":"t1","type":"wiring.tunnel","pos":[0,0],
+                 "attrs":{"label":"  bus  ","bitsize":1}},
+                {"id":"t2","type":"wiring.tunnel","pos":[4,0],"attrs":{}},
+                {"id":"t3","type":"wiring.tunnel","pos":[8,0],
+                 "attrs":{"label":"   "}}
+            ],"wires":[]}]
+        }"#;
+        let doc = super::super::load_document(json.as_bytes()).expect("v13 must load");
+        let labels: Vec<Option<&str>> = doc.circuits[0]
+            .components
+            .iter()
+            .filter(|c| c.type_ == "wiring.tunnel")
+            .map(|c| c.attrs.get("label").and_then(Json::as_str))
+            .collect();
+        assert_eq!(labels, vec![Some("BUS"), None, None]);
+    }
+
+    #[test]
     fn a_v13_wire_name_is_rejected() {
         let json = r#"{
             "format":"circuitsim-plus-plus","version":13,"name":"t",
