@@ -1,0 +1,161 @@
+import { describe, expect, it } from "vitest";
+import { CircuitDocument } from "../model/document";
+import { deriveNets } from "../model/nets";
+import { isPinEndpoint } from "../model/csx";
+import { tunnelProblems } from "./tunnels";
+
+function netOf(doc: CircuitDocument, comp: string, pin: string): number | undefined {
+  return deriveNets(doc.circuit(0)).pinToNet.get(`${comp}:${pin}`);
+}
+
+describe("Turn Tunnel Group Plain", () => {
+  it("collapses a pin-attached group into ordinary wires and preserves connectivity", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const load = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    const t1 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [6, 0],
+      attrs: { label: "A" },
+    });
+    const t2 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [14, 0],
+      attrs: { label: "A" },
+    });
+    doc.addWire(0, {
+      a: { comp: src, pin: "out" },
+      b: { comp: t1, pin: "local" },
+      points: [
+        [5, 1],
+        [6, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: t2, pin: "local" },
+      b: { comp: load, pin: "in" },
+      points: [
+        [16, 1],
+        [20, 1],
+      ],
+    });
+    expect(netOf(doc, src, "out")).toBe(netOf(doc, load, "in"));
+
+    const before = doc.circuit(0).wires.length;
+    doc.turnTunnelGroupPlain(0, "A");
+    const c = doc.circuit(0);
+    expect(c.components.some((x) => x.type === "wiring.tunnel")).toBe(false);
+    expect(c.wires.length).toBeLessThan(before);
+    expect(netOf(doc, src, "out")).toBe(netOf(doc, load, "in"));
+    expect(c.wires.every((w) => w.name === undefined)).toBe(true);
+
+    doc.undo();
+    expect(doc.circuit(0).components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(2);
+  });
+
+  it("rebuilds a join-attached local lead without leaving join–join wires", () => {
+    const doc = CircuitDocument.create();
+    const a = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const b = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    const c = doc.addComponent(0, { type: "wiring.constant", pos: [0, 8] });
+    // A plain parent net, with the tunnel's local lead tapped onto it.
+    doc.addWire(0, {
+      a: { comp: a, pin: "out" },
+      b: { comp: b, pin: "in" },
+      points: [
+        [5, 1],
+        [20, 1],
+      ],
+    });
+    const t1 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [8, 0],
+      attrs: { label: "BUS" },
+    });
+    const t2 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [14, 8],
+      attrs: { label: "BUS" },
+    });
+    doc.addWire(0, {
+      a: { comp: t1, pin: "local" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [8, 1],
+        [12.5, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: c, pin: "out" },
+      b: { comp: t2, pin: "local" },
+      points: [
+        [5, 9],
+        [14, 9],
+      ],
+    });
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, b, "in"));
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, c, "out"));
+
+    const before = doc.circuit(0).wires.length;
+    doc.turnTunnelGroupPlain(0, "BUS");
+    const plain = doc.circuit(0);
+    expect(plain.components.some((x) => x.type === "wiring.tunnel")).toBe(false);
+    expect(plain.wires.length).toBeLessThan(before);
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, b, "in"));
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, c, "out"));
+    for (const w of plain.wires) {
+      expect(isPinEndpoint(w.a) || isPinEndpoint(w.b) || "free" in w.a || "free" in w.b).toBe(true);
+    }
+  });
+});
+
+describe("tunnelProblems", () => {
+  it("flags an empty label and an unpaired group", () => {
+    const doc = CircuitDocument.create();
+    const empty = doc.addComponent(0, { type: "wiring.tunnel", pos: [0, 0] });
+    const one = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [4, 0],
+      attrs: { label: "ONE" },
+    });
+    const problems = tunnelProblems(doc.circuit(0));
+    expect(problems.some((p) => p.compIds.includes(empty))).toBe(true);
+    expect(problems.some((p) => p.compIds.includes(one) && p.message.includes("unpaired"))).toBe(
+      true,
+    );
+  });
+
+  it("flags a disconnected group and mixed widths", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "bad-tunnels",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              {
+                id: "t1",
+                type: "wiring.tunnel",
+                pos: [0, 0],
+                attrs: { label: "X", bitsize: 1 },
+              },
+              {
+                id: "t2",
+                type: "wiring.tunnel",
+                pos: [8, 0],
+                attrs: { label: "X", bitsize: 8 },
+              },
+            ],
+            wires: [],
+          },
+        ],
+      }),
+    );
+    const problems = tunnelProblems(doc.circuit(0));
+    expect(problems.some((p) => p.label === "X" && p.message.includes("bit sizes"))).toBe(true);
+    expect(problems.some((p) => p.label === "X" && p.message.includes("net side"))).toBe(true);
+  });
+});

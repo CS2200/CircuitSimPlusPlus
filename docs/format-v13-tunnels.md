@@ -8,11 +8,11 @@ Implementation status:
 
 - **Done:** v13 schema, `wiring.tunnel`, netlist short, v12 migration, generated
   links and hidden rendering, tunnel placement (including auto-attach), label
-  editing, group relinking, Rename All in Group, copy/paste, and clock/reset
-  defaults.
-- **Next:** the full **Turn Tunnel Group Plain** graph rebuild and the blinking
-  invalid-group treatment. The format and generated topology are already in
-  place for both.
+  editing, group relinking, Rename All in Group, **Turn Tunnel Group Plain**,
+  invalid-group blinking, copy/paste, and clock/reset defaults.
+- **Remaining polish:** visually richer generated-route fallbacks, an inline
+  label editor at the port (the Inspector field works today), and optional
+  subdued styling for auto control ports.
 
 ## 1. Why the format changes
 
@@ -456,9 +456,8 @@ A port or group is invalid when:
 
 Show:
 
-- a blinking tag/badge on the port;
-- an Inspector note explaining which condition failed;
-- a hover explanation on the canvas.
+- a blinking hard ring and `!` badge on the port (steady while animation is off);
+- an Inspector note explaining which condition failed.
 
 **Turn Tunnel Group Plain** is the standard repair: it removes the tunnel
 abstraction and leaves ordinary copper. When a malformed `net`-side component spans
@@ -483,6 +482,13 @@ two labels, the repair acts on the entire connected component, not on one label.
 The result is the group's physical network as plain wires, not necessarily the
 original named-wire shape or the generated star. This is intentional: the user asked
 to make the group plain.
+
+The editor's implementation rebuilds the affected copper component as a plain
+**pin-anchored star**: it collects every pin/free terminal on the group's generated
+network, local leads, and joined parent wires, removes those wires and the tunnel
+ports, and connects the terminals with ordinary wires rooted at a real pin. That is
+always representable under the no-join–join rule and preserves the net the tunnel
+created; geometry may change.
 
 On a properly up-to-spec net this is always possible, because every valid wire tree is
 anchored by pins or free ends. For an invalid or incomplete group, the editor removes

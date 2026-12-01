@@ -163,4 +163,16 @@ test("tunnel ports group by label and generated links are structural", async ({ 
     ),
   ).toBe(true);
   expect(c.wires.every((w) => w.name === undefined)).toBe(true);
+
+  // Turn the group plain: ports disappear, copper stays, one undo restores.
+  await page.getByRole("button", { name: "Turn group plain" }).click();
+  const plain = (await docData()) as unknown as {
+    circuits: { components: { type: string }[]; wires: unknown[] }[];
+  };
+  expect(plain.circuits[0].components.some((x) => x.type === "wiring.tunnel")).toBe(false);
+  await page.keyboard.press("Control+z");
+  const restored = (await docData()) as unknown as {
+    circuits: { components: { type: string }[] }[];
+  };
+  expect(restored.circuits[0].components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(2);
 });

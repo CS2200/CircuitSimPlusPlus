@@ -20,6 +20,7 @@ import {
   regenerateAllTunnelGroups,
   regenerateTunnelGroup,
   tunnelLabel,
+  turnTunnelGroupPlain as plainTunnelGroup,
   type PinPos,
 } from "../editor/tunnels";
 
@@ -815,6 +816,19 @@ export class CircuitDocument {
     next = regenerateTunnelGroup(next, oldLabel, geom);
     if (newLabel !== "") next = regenerateTunnelGroup(next, newLabel, geom);
     this.exec("rename tunnel group", coalesceKey, this.replaceCircuit(circuitIdx, next));
+  }
+
+  /**
+   * **Turn Tunnel Group Plain**: remove every port in one group and rebuild its
+   * affected copper as ordinary wires. One undo step.
+   */
+  turnTunnelGroupPlain(circuitIdx: number, rawLabel: string, coalesceKey?: string): void {
+    const label = normalizeTunnelLabel(rawLabel);
+    if (label === "") return;
+    const c = this.circuit(circuitIdx);
+    const next = plainTunnelGroup(c, label, this.tunnelPinGeometry());
+    if (next === c) return;
+    this.exec("turn tunnel group plain", coalesceKey, this.replaceCircuit(circuitIdx, next));
   }
 
   /**

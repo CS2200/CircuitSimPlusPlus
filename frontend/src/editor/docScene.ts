@@ -24,7 +24,7 @@ import { breakpointCondition } from "../lib/breakpoint";
 import { hexWidthFor, maskFor } from "../lib/rleHex";
 import { MemoryImage } from "../lib/memoryImage";
 import { compLayout, type CompLayout } from "./layout";
-import { generatedWireSet, tunnelLabel, tunnelLabels } from "./tunnels";
+import { generatedWireSet, tunnelLabel, tunnelLabels, tunnelProblems } from "./tunnels";
 import {
   showsBodyCaption,
   compSize,
@@ -1075,6 +1075,8 @@ export class DocScene {
   /** Generated tunnel net-side wires, hidden unless their group is inspected. */
   private generatedWires = new Set<number>();
   private generatedByLabel = new Map<string, Set<number>>();
+  /** Tunnel ports/groups with an editor-invalid state, blinking on the canvas. */
+  private tunnelInvalid = new Set<string>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
   private danglingPins: Vec2[] = [];
   /** Diagnostics the canvas draws and hover explains (computed in `sync`). */
@@ -1114,6 +1116,10 @@ export class DocScene {
     this.generatedWires = new Set<number>();
     for (const wires of this.generatedByLabel.values()) {
       for (const i of wires) this.generatedWires.add(i);
+    }
+    this.tunnelInvalid = new Set<string>();
+    for (const problem of tunnelProblems(c)) {
+      for (const id of problem.compIds) this.tunnelInvalid.add(id);
     }
     this.tagWidths.clear();
     this.layouts = new Map(c.components.map((x) => [x.id, compLayout(x, this.circuits)]));
@@ -1391,8 +1397,9 @@ export class DocScene {
    */
   hasWarning(): boolean {
     // An open wire end is a diagnostic but not an animation: the X already
-    // marks it, while a mismatch or a dangling pin keeps the canvas animating.
-    return this.warnings.some((w) => w.kind !== "open-wire");
+    // marks it, while a mismatch, a dangling pin, or an invalid tunnel group
+    // keeps the canvas animating.
+    return this.tunnelInvalid.size > 0 || this.warnings.some((w) => w.kind !== "open-wire");
   }
 
   /** Every diagnostic on this sheet, for badges, hover, and the status bar. */
@@ -2486,6 +2493,36 @@ export class DocScene {
       const t = overlay.now;
       if (t === undefined || Math.floor(t / 260) % 2 === 0) {
         renderer.drawDots(this.danglingPins, PIN_R * 1.35, theme.wire.x);
+      }
+    }
+
+    // Invalid tunnel ports/groups blink like an unconnected pin: a hard ring
+    // plus a small "!" badge. Steady when the canvas is not animating.
+    if (this.tunnelInvalid.size > 0) {
+      const t = overlay.now;
+      if (t === undefined || Math.floor(t / 300) % 2 === 0) {
+        for (const id of this.tunnelInvalid) {
+          const layout = this.layouts.get(id);
+          if (layout === undefined) continue;
+          const r = layout.rect;
+          renderer.drawPath(roundRectPath(r.x - 0.12, r.y - 0.12, r.w + 0.24, r.h + 0.24, 0.4), {
+            stroke: theme.wire.x,
+            lineWidth: 0.16,
+          });
+          const bx = r.x + r.w + 0.15;
+          const by = r.y - 0.15;
+          renderer.drawPath(circlePath(bx, by, 0.38), {
+            fill: theme.wire.x,
+            stroke: theme.panel,
+            lineWidth: 0.07,
+          });
+          renderer.drawText(bx, by, "!", {
+            color: theme.bg,
+            size: 0.75,
+            align: "center",
+            weight: 700,
+          });
+        }
       }
     }
 

@@ -33,7 +33,7 @@ import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
 import { WaveIcon } from "./icons";
-import { tunnelLabel } from "../editor/tunnels";
+import { tunnelLabel, tunnelProblems } from "../editor/tunnels";
 
 /**
  * Inspector panel (frontend/UI_OVERHAUL.md §3): the component editor,
@@ -354,6 +354,11 @@ export default function InspectorPanel({
     return f;
   });
 
+  const tunnelIssues =
+    comp.type === "wiring.tunnel"
+      ? tunnelProblems(doc.circuit(circuitIdx)).filter((p) => p.compIds.includes(comp.id))
+      : [];
+
   const unnamed = ADDRESSABLE.has(comp.type) && (comp.name ?? "") === "";
   /**
    * A `wiring.pin` MUST be named — a sheet's named pins are its subcircuit
@@ -545,6 +550,12 @@ export default function InspectorPanel({
         </Fragment>
       ))}
 
+      {tunnelIssues.map((problem) => (
+        <p key={problem.message} className="inspector-note" data-note="tunnel-invalid">
+          ⚠ {problem.message}
+        </p>
+      ))}
+
       {comp.type === "wiring.tunnel" && tunnelLabel(comp) !== "" && (
         <div className="inspector-buttons inspector-buttons-full">
           <button
@@ -559,6 +570,16 @@ export default function InspectorPanel({
             }}
           >
             Rename all in group…
+          </button>
+          <button
+            className="secondary"
+            title="Remove this tunnel group and keep its copper as ordinary wires"
+            onClick={() => {
+              doc.turnTunnelGroupPlain(circuitIdx, tunnelLabel(comp));
+              onEdit();
+            }}
+          >
+            Turn group plain
           </button>
         </div>
       )}

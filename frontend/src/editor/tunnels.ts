@@ -7,9 +7,15 @@
  * is generated. There is no wire marker.
  */
 import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire } from "../model/csx";
-import { isJoinEndpoint, isPinEndpoint } from "../model/csx";
+import { isFreeEndpoint, isJoinEndpoint, isPinEndpoint } from "../model/csx";
 
 export type PinPos = (comp: CsxComponent, pin: string) => { pos: [number, number] } | null;
+
+export interface TunnelProblem {
+  label: string;
+  compIds: string[];
+  message: string;
+}
 
 /** Trim and upper-case a user-entered tunnel label. Empty means ungrouped. */
 export function normalizeTunnelLabel(raw: unknown): string {
@@ -81,6 +87,173 @@ export function generatedWireSet(circuit: CsxCircuit, label: string): Set<number
     });
   }
   return out;
+}
+
+/** Any wire endpoint attached to `compId.pin`? */
+function wireTouchesPin(circuit: CsxCircuit, compId: string, pin: string): boolean {
+  return circuit.wires.some((w) =>
+    [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === compId && e.pin === pin),
+  );
+}
+
+/** Does the port's local lead reach a real circuit connection (not just a free end)? */
+function localPinConnected(circuit: CsxCircuit, compId: string): boolean {
+  return circuit.wires.some((w) => {
+    const ends = [w.a, w.b];
+    const local = ends.findIndex((e) => isPinEndpoint(e) && e.comp === compId && e.pin === "local");
+    if (local < 0) return false;
+    const other = w[local === 0 ? "b" : "a"];
+    return isPinEndpoint(other) || isJoinEndpoint(other);
+  });
+}
+
+/** How many of the group's `net` pins are reachable through wires/joins. */
+function connectedNetPins(circuit: CsxCircuit, ports: readonly CsxComponent[]): number {
+  const wanted = new Set(ports.map((p) => `${p.id}:net`));
+  const seenWires = new Set<number>();
+  const seenPins = new Set<string>();
+  const queue: number[] = [];
+  circuit.wires.forEach((w, i) => {
+    for (const ep of [w.a, w.b]) {
+      if (isPinEndpoint(ep) && wanted.has(`${ep.comp}:${ep.pin}`)) {
+        queue.push(i);
+        seenPins.add(`${ep.comp}:${ep.pin}`);
+        break;
+      }
+    }
+  });
+  while (queue.length > 0) {
+    const i = queue.pop()!;
+    if (seenWires.has(i)) continue;
+    seenWires.add(i);
+    const wire = circuit.wires[i];
+    if (wire === undefined) continue;
+    for (const ep of [wire.a, wire.b]) {
+      if (isPinEndpoint(ep) && wanted.has(`${ep.comp}:${ep.pin}`)) {
+        seenPins.add(`${ep.comp}:${ep.pin}`);
+      } else if (isJoinEndpoint(ep)) {
+        queue.push(ep.join.wire);
+      }
+    }
+    // A wire joined BY another affected wire is reachable too.
+    circuit.wires.forEach((child, j) => {
+      if (seenWires.has(j)) return;
+      if ([child.a, child.b].some((ep) => isJoinEndpoint(ep) && ep.join.wire === i)) {
+        queue.push(j);
+      }
+    });
+  }
+  return seenPins.size;
+}
+
+/** Editor-invalid tunnel-group states. Load-valid; the canvas blinks them. */
+export function tunnelProblems(circuit: CsxCircuit): TunnelProblem[] {
+  const problems: TunnelProblem[] = [];
+  const groups = new Map<string, CsxComponent[]>();
+  for (const comp of circuit.components) {
+    if (comp.type !== "wiring.tunnel") continue;
+    const label = tunnelLabel(comp);
+    if (label === "") {
+      problems.push({
+        label,
+        compIds: [comp.id],
+        message: "Tunnel has no label — it is not connected to any group.",
+      });
+      if (wireTouchesPin(circuit, comp.id, "net")) {
+        problems.push({
+          label,
+          compIds: [comp.id],
+          message: "An ungrouped tunnel must not have wiring on its net pin.",
+        });
+      }
+      if (!localPinConnected(circuit, comp.id)) {
+        problems.push({
+          label,
+          compIds: [comp.id],
+          message: "Tunnel is not wired to the circuit on its local pin.",
+        });
+      }
+      continue;
+    }
+    const list = groups.get(label) ?? [];
+    list.push(comp);
+    groups.set(label, list);
+  }
+
+  for (const [label, ports] of groups) {
+    const compIds = ports.map((p) => p.id);
+    if (ports.length < 2) {
+      problems.push({
+        label,
+        compIds,
+        message: `Tunnel group ${label} is unpaired — it needs at least two ports.`,
+      });
+    }
+    const widths = new Set(
+      ports.map((p) => {
+        const bits = p.attrs?.bitsize;
+        return typeof bits === "number" && Number.isFinite(bits) ? bits : 1;
+      }),
+    );
+    if (widths.size > 1) {
+      problems.push({
+        label,
+        compIds,
+        message: `Tunnel group ${label} mixes bit sizes; every port must be the same width.`,
+      });
+    }
+    for (const port of ports) {
+      if (!localPinConnected(circuit, port.id)) {
+        problems.push({
+          label,
+          compIds: [port.id],
+          message: `Tunnel port ${port.id} is not wired to the circuit on its local pin.`,
+        });
+      }
+    }
+    if (ports.length > 1 && connectedNetPins(circuit, ports) < ports.length) {
+      problems.push({
+        label,
+        compIds,
+        message: `Tunnel group ${label} is not connected on its net side.`,
+      });
+    }
+    for (const wi of generatedWireSet(circuit, label)) {
+      const wire = circuit.wires[wi];
+      if (wire === undefined) continue;
+      for (const ep of [wire.a, wire.b]) {
+        if (!isPinEndpoint(ep)) continue;
+        const comp = circuit.components.find((c) => c.id === ep.comp);
+        if (comp === undefined) continue;
+        if (comp.type !== "wiring.tunnel") {
+          problems.push({
+            label,
+            compIds,
+            message: `Tunnel group ${label}'s generated net touches ordinary pin ${ep.comp}.${ep.pin}.`,
+          });
+        } else if (ep.pin === "local") {
+          problems.push({
+            label,
+            compIds,
+            message: `Tunnel group ${label}'s generated net touches a local pin.`,
+          });
+        } else if (tunnelLabel(comp) !== label) {
+          problems.push({
+            label,
+            compIds,
+            message: `Tunnel group ${label}'s generated net touches another tunnel group.`,
+          });
+        }
+      }
+    }
+  }
+  const seen = new Set<string>();
+  return problems.filter((p) => {
+    const key = `${p.label}|${p.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Remove wires and every dependent join, remapping survivors' join targets. */
@@ -210,4 +383,141 @@ export function regenerateAllTunnelGroups(
     next = regenerateTunnelGroup(next, label, geom);
   }
   return next;
+}
+
+interface PlainTerminal {
+  at: [number, number];
+  pin?: { comp: string; pin: string };
+}
+
+function endpointPoint(
+  circuit: CsxCircuit,
+  wire: CsxWire,
+  end: number,
+  geom: PinPos | undefined,
+): [number, number] {
+  const ep = end === 0 ? wire.a : wire.b;
+  const p = end === 0 ? wire.points[0] : wire.points[wire.points.length - 1];
+  if (p !== undefined) return p;
+  if (isFreeEndpoint(ep)) return ep.free;
+  if (isPinEndpoint(ep)) {
+    const comp = circuit.components.find((c) => c.id === ep.comp);
+    if (comp !== undefined) {
+      const at = geom?.(comp, ep.pin)?.pos;
+      if (at !== undefined) return at;
+      return [comp.pos[0], comp.pos[1]];
+    }
+  }
+  return [0, 0];
+}
+
+/**
+ * **Turn Tunnel Group Plain**: remove every port in one group and rebuild the
+ * group's whole affected copper component as ordinary wires.
+ *
+ * The affected component is the group's generated wiring plus every local lead
+ * and every wire joined to them, in either direction. All pin/free terminals
+ * that were on that component are then connected in a plain star anchored at a
+ * real pin. That is always representable under the no-join–join rule, and it
+ * preserves the electrical net the tunnel group created. Geometry may change.
+ */
+export function turnTunnelGroupPlain(
+  circuit: CsxCircuit,
+  label: string,
+  geom: PinPos | undefined,
+): CsxCircuit {
+  const normalized = normalizeTunnelLabel(label);
+  const ports = tunnelPorts(circuit, normalized);
+  if (ports.length === 0) return circuit;
+  const portIds = new Set(ports.map((p) => p.id));
+
+  const affected = new Set<number>(generatedWireSet(circuit, normalized));
+  circuit.wires.forEach((wire, i) => {
+    for (const ep of [wire.a, wire.b]) {
+      if (isPinEndpoint(ep) && portIds.has(ep.comp)) affected.add(i);
+    }
+  });
+  let grew = true;
+  while (grew) {
+    grew = false;
+    circuit.wires.forEach((wire, i) => {
+      if (affected.has(i)) {
+        for (const ep of [wire.a, wire.b]) {
+          if (!isJoinEndpoint(ep) || affected.has(ep.join.wire)) continue;
+          affected.add(ep.join.wire);
+          grew = true;
+        }
+      } else {
+        for (const ep of [wire.a, wire.b]) {
+          if (!isJoinEndpoint(ep) || !affected.has(ep.join.wire)) continue;
+          affected.add(i);
+          grew = true;
+          break;
+        }
+      }
+    });
+  }
+
+  const terminals = new Map<string, PlainTerminal>();
+  for (const i of affected) {
+    const wire = circuit.wires[i];
+    if (wire === undefined) continue;
+    ([0, 1] as const).forEach((end) => {
+      const ep = end === 0 ? wire.a : wire.b;
+      const at = endpointPoint(circuit, wire, end, geom);
+      if (isPinEndpoint(ep)) {
+        if (portIds.has(ep.comp)) return;
+        const key = `p:${ep.comp}:${ep.pin}`;
+        if (!terminals.has(key)) terminals.set(key, { at, pin: { comp: ep.comp, pin: ep.pin } });
+      } else if (isFreeEndpoint(ep)) {
+        const key = `f:${Math.round(at[0] * 1000)}:${Math.round(at[1] * 1000)}`;
+        if (!terminals.has(key)) terminals.set(key, { at });
+      }
+    });
+  }
+
+  const color =
+    (typeof ports[0]?.attrs?.color === "string" && ports[0].attrs.color !== ""
+      ? ports[0].attrs.color
+      : undefined) ??
+    (() => {
+      for (const i of affected) {
+        const c = circuit.wires[i]?.color;
+        if (c !== undefined) return c;
+      }
+      return undefined;
+    })();
+
+  const remaining = removeWiresAndCascade(circuit.wires, affected);
+  const components = circuit.components.filter((c) => !portIds.has(c.id));
+  const pins = [...terminals.values()].filter((t) => t.pin !== undefined);
+  // Prefer a real part's pin over another tunnel port's pin as the star's root.
+  const root =
+    pins.find((t) => {
+      const comp = circuit.components.find((c) => c.id === t.pin!.comp);
+      return comp !== undefined && comp.type !== "wiring.tunnel";
+    }) ?? pins[0];
+  if (root === undefined || root.pin === undefined) {
+    return { ...circuit, components, wires: remaining };
+  }
+  const wires = [...remaining];
+  for (const terminal of terminals.values()) {
+    if (
+      terminal.pin !== undefined &&
+      terminal.pin.comp === root.pin.comp &&
+      terminal.pin.pin === root.pin.pin
+    ) {
+      continue;
+    }
+    wires.push({
+      a: { comp: root.pin.comp, pin: root.pin.pin },
+      b:
+        terminal.pin !== undefined
+          ? { comp: terminal.pin.comp, pin: terminal.pin.pin }
+          : { free: terminal.at },
+      points: safePath(root.at, terminal.at),
+      ...(color !== undefined && { color }),
+    });
+  }
+  return { ...circuit, components, wires };
 }

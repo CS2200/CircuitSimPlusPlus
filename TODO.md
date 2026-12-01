@@ -9,9 +9,3 @@
   short "how to" entries for palette parts, wiring/tunnels, subcircuits, simulation,
   autosave/recovery, and keyboard shortcuts. The lack of a single reference is part
   of why tunnel and copy/paste behaviour kept surprising people.
-- [ ] **Turn Tunnel Group Plain** for v13: rebuild the group's full copper component
-  (including join-attached local leads) as ordinary wires, one undo step. The format
-  and generated topology are in place; the graph rebuild is not.
-- [ ] Blinking invalid-group treatment for v13 tunnels (empty label, unpaired port,
-  disconnected net side, mixed `bitsize`, net-side wire reaching user copper). The
-  model detects the states; the canvas badge is still pending.

@@ -56,6 +56,51 @@ describe("clockLevelOf", () => {
   });
 });
 
+describe("invalid tunnel groups", () => {
+  it("keeps the canvas animating for an unlabelled tunnel port", () => {
+    const doc = CircuitDocument.create();
+    doc.addComponent(0, { type: "wiring.tunnel", pos: [0, 0] });
+    const scene = new DocScene();
+    scene.sync(doc, 0);
+    expect(scene.hasWarning()).toBe(true);
+  });
+
+  it("does not warn for a complete, wired group", () => {
+    const doc = CircuitDocument.create();
+    const a = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const b = doc.addComponent(0, { type: "wiring.probe", pos: [10, 0] });
+    const t1 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [4, 0],
+      attrs: { label: "A" },
+    });
+    const t2 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [7, 0],
+      attrs: { label: "A" },
+    });
+    doc.addWire(0, {
+      a: { comp: a, pin: "out" },
+      b: { comp: t1, pin: "local" },
+      points: [
+        [3, 1],
+        [4, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: t2, pin: "local" },
+      b: { comp: b, pin: "in" },
+      points: [
+        [9, 1],
+        [10, 1],
+      ],
+    });
+    const scene = new DocScene();
+    scene.sync(doc, 0);
+    expect(scene.hasWarning()).toBe(false);
+  });
+});
+
 describe("danglingPins", () => {
   const gate = [
     { name: "in0", kind: "in" as const },
