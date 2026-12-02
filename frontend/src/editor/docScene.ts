@@ -1328,6 +1328,30 @@ export class DocScene {
     return best === null ? null : { pin: best.pin, pos: best.pos };
   }
 
+  /**
+   * Diagnostic helper: every visible pin within `radius` of a point, nearest
+   * first. Used by the tunnel drop trace to show why a drop did or did not
+   * match a pin.
+   */
+  pinsNear(
+    world: Vec2,
+    radius: number,
+    excludeCompId?: string,
+  ): { compId: string; pin: string; pos: Vec2; d: number }[] {
+    const out: { compId: string; pin: string; pos: Vec2; d: number }[] = [];
+    for (const [id, layout] of this.layouts) {
+      if (id === excludeCompId) continue;
+      const comp = this.compsById.get(id);
+      for (const p of layout.pins) {
+        if (comp !== undefined && !pinShown(comp, p.name)) continue;
+        const d = Math.hypot(world.x - p.x, world.y - p.y);
+        if (d <= radius) out.push({ compId: id, pin: p.name, pos: { x: p.x, y: p.y }, d });
+      }
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out;
+  }
+
   /** Nearest wire segment within tolerance (junction placement + selection). */
   pickWire(world: Vec2, tol = PICK_TOL): WireHit | null {
     const candidates = this.wireIndex.queryRect(inflateRect(pointRect(world), tol));
