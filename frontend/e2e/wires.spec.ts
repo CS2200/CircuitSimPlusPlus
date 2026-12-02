@@ -121,11 +121,15 @@ test("placing a tunnel does not auto-wire from the placement click", async ({ pa
 
   const d = await doc(page);
   const c = d.circuits[0] as unknown as {
-    components: { type: string }[];
+    components: { type: string; pos: [number, number] }[];
     wires: unknown[];
   };
-  expect(c.components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(1);
+  const tunnels = c.components.filter((x) => x.type === "wiring.tunnel");
+  expect(tunnels).toHaveLength(1);
   expect(c.wires).toHaveLength(0);
+  // The tag's point (local pin) is anchored at the clicked grid point, not the
+  // body centre; otherwise a 3x2 tag appears two cells off from the pointer.
+  expect([tunnels[0].pos[0] + 3, tunnels[0].pos[1] + 1]).toEqual([5, 2]);
 });
 
 test("tunnel ports group by label and generated links are structural", async ({ page }) => {

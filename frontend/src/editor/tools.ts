@@ -12,7 +12,7 @@ import {
 } from "./clockDefaults";
 import type { Rect, Vec2 } from "../render/geom";
 import type { PointerInfo } from "../components/CanvasHost";
-import { nextRotation, prevRotation } from "./layout";
+import { compLayout, nextRotation, prevRotation } from "./layout";
 import type { DocScene, Hit, SceneOverlay, SceneWarning, WireHit } from "./docScene";
 import { tunnelLabel, generatedWireSet, tunnelLabels } from "./tunnels";
 import { cleanPolyline, dirVector, perpendicularDirs, routeLeg, type LegEnd } from "./route";
@@ -209,9 +209,25 @@ const RELEASE_PIN_TOL = 1;
  * whole grid units because `.csx` positions are integers.
  */
 function placementBodyPos(
-  p: { type: string; pos: Vec2; attrs?: Record<string, unknown> },
+  p: { type: string; pos: Vec2; attrs?: Record<string, unknown>; rot?: CsxComponent["rot"] },
   circuits: readonly CsxCircuit[],
 ): Vec2 {
+  if (p.type === "wiring.tunnel") {
+    const probe: CsxComponent = {
+      id: "$placing",
+      type: p.type,
+      pos: [0, 0],
+      rot: p.rot ?? "E",
+      ...(p.attrs !== undefined && { attrs: p.attrs }),
+    };
+    const local = compLayout(probe, circuits).pins.find((pin) => pin.name === "local");
+    if (local !== undefined) {
+      return {
+        x: Math.round(p.pos.x) - Math.round(local.x),
+        y: Math.round(p.pos.y) - Math.round(local.y),
+      };
+    }
+  }
   const { w, h } = compSize({ type: p.type, attrs: p.attrs ?? {} }, circuits);
   return { x: Math.round(p.pos.x - w / 2), y: Math.round(p.pos.y - h / 2) };
 }

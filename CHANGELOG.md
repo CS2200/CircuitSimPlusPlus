@@ -67,9 +67,11 @@ stand in for a changelog.
   CircuitSim's larger pennant/tag label, its hidden `net` pin is never a manual
   target or marker, its local side follows the component rotation, and the
   Inspector shows only the group **Label** (no redundant component Name).
-  Placing a tunnel does not auto-create a wire from the click. Every
-  unlabelled/unpaired tunnel blinks, not just the first, and invalid groups
-  explain themselves in the Inspector; **Rename All in Group** and **Turn
+  Placing a tunnel does not auto-create a wire from the click, and the tag's
+  point anchors at the clicked grid intersection instead of the body centre.
+  Every unlabelled/unpaired tunnel blinks, not just the first, and invalid
+  groups explain themselves in the Inspector; **Rename All in Group** and
+  **Turn
   Tunnel Group Plain** are one click away. Selecting several parts of one type
   now gives a shared Inspector that edits the common properties across the
   whole selection; mixed values are dimmed. Clock/reset defaults now create
