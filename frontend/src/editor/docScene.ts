@@ -126,6 +126,52 @@ function tintRoleOf(comp: CsxComponent): TintRole | null {
  * input pin a plain square. Shared by the placed body and the placement ghost
  * so the preview matches exactly what lands.
  */
+/**
+ * A splitter's bus rail and taps in world space, following its rotation.
+ *
+ * The rail runs parallel to the pin row/column, offset 0.7 units from the edge
+ * the `bus` pin sits on. Every split pin gets a straight tap to the rail; the
+ * bus pin gets its own tap. `rot` is the component rotation (E/S/W/N).
+ */
+export function splitterPaths(
+  layout: CompLayout,
+  rot: NonNullable<CsxComponent["rot"]> = "E",
+): { rail: PathCmd[]; taps: PathCmd[] } {
+  const bus = layout.pins.find((p) => p.name === "bus");
+  const fanouts = layout.pins.filter((p) => p.name !== "bus");
+  const taps: PathCmd[] = [];
+  if (rot === "N" || rot === "S") {
+    const railY = rot === "S" ? layout.rect.y + 0.7 : layout.rect.y + layout.rect.h - 0.7;
+    const xs = [...fanouts.map((p) => p.x), bus?.x ?? layout.rect.x + layout.rect.w / 2];
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    for (const p of layout.pins) {
+      taps.push({ t: "M", x: p.x, y: railY }, { t: "L", x: p.x, y: p.y });
+    }
+    return {
+      rail: [
+        { t: "M", x: minX, y: railY },
+        { t: "L", x: maxX, y: railY },
+      ],
+      taps,
+    };
+  }
+  const railX = rot === "E" ? layout.rect.x + 0.7 : layout.rect.x + layout.rect.w - 0.7;
+  const ys = [...fanouts.map((p) => p.y), bus?.y ?? layout.rect.y + layout.rect.h / 2];
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  for (const p of layout.pins) {
+    taps.push({ t: "M", x: railX, y: p.y }, { t: "L", x: p.x, y: p.y });
+  }
+  return {
+    rail: [
+      { t: "M", x: railX, y: minY },
+      { t: "L", x: railX, y: maxY },
+    ],
+    taps,
+  };
+}
+
 function pinBodyPath(r: Rect, isOutput: boolean): PathCmd[] {
   // Every box body has soft corners (§97): a sharp rectangle is what made the
   // parts read as "just boxes". The radius tracks the smaller side so a thin
@@ -1879,25 +1925,7 @@ export class DocScene {
       // A splitter is a bus rail with a tap per split pin (UI_OVERHAUL §46):
       // there is no box body — the old rectangle read as a mux.
       if (comp.type === "wiring.splitter") {
-        const railX = layout.rect.x + 0.7;
-        // The rail spans only the first→last fanout tap (UI decision) — it must
-        // not overhang past the outermost splits.
-        const fanouts = layout.pins.filter((p) => p.name !== "bus");
-        const firstY = fanouts.length > 0 ? Math.min(...fanouts.map((p) => p.y)) : layout.rect.y;
-        const lastY =
-          fanouts.length > 0 ? Math.max(...fanouts.map((p) => p.y)) : layout.rect.y + layout.rect.h;
-        const rail: PathCmd[] = [
-          { t: "M", x: railX, y: firstY },
-          { t: "L", x: railX, y: lastY },
-        ];
-        const taps: PathCmd[] = [];
-        for (const p of layout.pins) {
-          if (p.name === "bus") {
-            rail.push({ t: "M", x: p.x, y: p.y }, { t: "L", x: railX, y: p.y });
-          } else {
-            taps.push({ t: "M", x: railX, y: p.y }, { t: "L", x: p.x, y: p.y });
-          }
-        }
+        const { rail, taps } = splitterPaths(layout, comp.rot ?? "E");
         renderer.drawPath(rail, { stroke: theme.textDim, lineWidth: 0.22 });
         renderer.drawPath(taps, { stroke: theme.textDim, lineWidth: 0.14 });
         if (selected) {
@@ -2760,17 +2788,7 @@ export class DocScene {
         // Match the placed body: the probe's silhouette is its hexagon, a memory
         // part is a chip, and the splitter is a bus rail (UI_OVERHAUL §50).
         if (ghost.type === "wiring.splitter") {
-          const railX = layout.rect.x + 0.7;
-          const rail: PathCmd[] = [
-            { t: "M", x: railX, y: layout.rect.y + 0.25 },
-            { t: "L", x: railX, y: layout.rect.y + layout.rect.h - 0.25 },
-          ];
-          const taps: PathCmd[] = [];
-          for (const p of layout.pins) {
-            if (p.name === "bus")
-              rail.push({ t: "M", x: p.x, y: p.y }, { t: "L", x: railX, y: p.y });
-            else taps.push({ t: "M", x: railX, y: p.y }, { t: "L", x: p.x, y: p.y });
-          }
+          const { rail, taps } = splitterPaths(layout, rot);
           renderer.drawPath(rail, { ...stroke, lineWidth: 0.22 });
           renderer.drawPath(taps, { ...stroke, lineWidth: 0.14 });
         } else {

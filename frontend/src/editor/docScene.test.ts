@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CsxWire } from "../model/csx";
 import { CircuitDocument } from "../model/document";
+import { compLayout } from "./layout";
 import type { WireValue } from "../ipc/types";
 import {
   clockLevelOf,
@@ -11,6 +12,7 @@ import {
   memPreviewWord,
   pickWireLabelAt,
   readableOn,
+  splitterPaths,
   tunnelTagSites,
   valueCardLines,
   valueTextAtWidth,
@@ -98,6 +100,39 @@ describe("invalid tunnel groups", () => {
     const scene = new DocScene();
     scene.sync(doc, 0);
     expect(scene.hasWarning()).toBe(false);
+  });
+});
+
+describe("splitter rail follows rotation", () => {
+  it("draws a vertical rail east and a horizontal rail south, with every pin tapped", () => {
+    const attrs = { busBits: 4, splits: { a: [0], b: [1], c: [2] } };
+    const east = compLayout({ id: "s", type: "wiring.splitter", pos: [0, 0], rot: "E", attrs });
+    const e = splitterPaths(east, "E");
+    const e0 = e.rail[0] as { x: number; y: number };
+    const e1 = e.rail[1] as { x: number; y: number };
+    expect(e0.x).toBe(e1.x);
+    expect(e0.y).not.toBe(e1.y);
+    for (const p of east.pins) {
+      expect(
+        e.taps.some(
+          (cmd) => cmd.t === "L" && Math.abs(cmd.x - p.x) < 1e-9 && Math.abs(cmd.y - p.y) < 1e-9,
+        ),
+      ).toBe(true);
+    }
+
+    const south = compLayout({ id: "s", type: "wiring.splitter", pos: [0, 0], rot: "S", attrs });
+    const s = splitterPaths(south, "S");
+    const s0 = s.rail[0] as { x: number; y: number };
+    const s1 = s.rail[1] as { x: number; y: number };
+    expect(s0.y).toBe(s1.y);
+    expect(s0.x).not.toBe(s1.x);
+    for (const p of south.pins) {
+      expect(
+        s.taps.some(
+          (cmd) => cmd.t === "L" && Math.abs(cmd.x - p.x) < 1e-9 && Math.abs(cmd.y - p.y) < 1e-9,
+        ),
+      ).toBe(true);
+    }
   });
 });
 

@@ -50,6 +50,9 @@ stand in for a changelog.
   press-drag on any wire now starts a branch, even after the wire is selected;
   double-press-drag slides the segment. The momentary reset and button parts can
   be dragged to a new spot instead of only pulsing in place.
+- **North/south splitters draw their bus rail correctly.** The rail and taps now
+  follow the splitter's rotation instead of staying in the east-west drawing, so
+  a rotated splitter no longer looks like a row of disconnected pins.
 
 ### Changed
 
