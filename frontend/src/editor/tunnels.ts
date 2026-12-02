@@ -297,7 +297,7 @@ export function stripTunnelGroupWires(circuit: CsxCircuit, label: string): CsxCi
 
 function fallbackPinPos(comp: CsxComponent, pin: string): [number, number] {
   const [x, y] = comp.pos;
-  return pin === "net" ? [x + 2, y + 1] : [x, y + 1];
+  return pin === "net" ? [x, y + 1] : [x + 2, y + 1];
 }
 
 /** A non-degenerate two-point path: a detour when both ends coincide. */

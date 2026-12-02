@@ -450,7 +450,7 @@ export class ToolMachine {
         const wireProbe = pinProbe === null ? this.scene.pickWire(world) : null;
         const target = pinProbe?.pos ?? wireProbe?.point;
         if (target !== undefined) {
-          const local = { x: Math.round(body.x), y: Math.round(body.y + 1) };
+          const local = { x: Math.round(body.x + 2), y: Math.round(body.y + 1) };
           if (local.x === Math.round(target.x) && local.y === Math.round(target.y)) {
             body = { x: body.x - 1, y: body.y };
           }
@@ -477,7 +477,7 @@ export class ToolMachine {
       // the placement click; otherwise it is placed floating (and blinks until
       // named/wired). One undo step with the placement.
       if (p.type === "wiring.tunnel") {
-        const from = { x: body.x, y: body.y + 1 };
+        const from = { x: body.x + 2, y: body.y + 1 };
         const pin = this.scene.pickPin(world);
         const wire = pin === null ? this.scene.pickWire(world) : null;
         if (pin !== null) {

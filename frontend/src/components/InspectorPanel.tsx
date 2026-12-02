@@ -453,8 +453,10 @@ export default function InspectorPanel({
       )}
 
       {/* A text annotation is just its text: no Name / Rotation / Label-side
-       * rows — only the Text / Color / Font fields (UI_OVERHAUL §40/§42). */}
-      {comp.type !== "misc.text" && (
+       * rows — only the Text / Color / Font fields (UI_OVERHAUL §40/§42). A
+       * tunnel has one identity field (its group label), so the component
+       * Name and label-side rows would be redundant. */}
+      {comp.type !== "misc.text" && comp.type !== "wiring.tunnel" && (
         <label className="inspector-row">
           <span>Name</span>
           <input
@@ -517,7 +519,7 @@ export default function InspectorPanel({
         </div>
       )}
 
-      {comp.type !== "misc.text" && (
+      {comp.type !== "misc.text" && comp.type !== "wiring.tunnel" && (
         <div className="inspector-row">
           <span>Label side</span>
           <Select

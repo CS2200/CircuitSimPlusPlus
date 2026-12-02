@@ -7,7 +7,14 @@ import {
   gateInputCount,
   type PinSpec,
 } from "../editor/catalog";
-import { probePath, chipPath, bubblePaths, gateShape } from "../editor/shapes";
+import {
+  probePath,
+  chipPath,
+  bubblePaths,
+  gateShape,
+  tunnelTagPath,
+  tunnelTagTextAt,
+} from "../editor/shapes";
 import type { PathCmd } from "../render/renderer";
 
 /**
@@ -92,6 +99,7 @@ export default function CompIcon({
 }) {
   const { w, h } = compSize({ type, attrs }, []);
   const pins = compPins({ type, attrs }, []);
+  const pinsVisible = type === "wiring.tunnel" ? pins.filter((p) => p.name !== "net") : pins;
   const pad = 0.75;
   const vbW = w + 2 * pad;
   const vbH = h + 2 * pad;
@@ -190,6 +198,28 @@ export default function CompIcon({
               ),
             )}
           </>
+        ) : type === "wiring.tunnel" ? (
+          <>
+            <path
+              d={d(tunnelTagPath({ x: w, y: h / 2 }, "E", 1.5, 0.9))}
+              fill="currentColor"
+              fillOpacity={0.08}
+            />
+            <text
+              x={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 1.5, 0.9).x}
+              y={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 1.5, 0.9).y}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={0.42}
+              fontFamily="ui-monospace, monospace"
+              fontWeight={600}
+              fill="currentColor"
+              stroke="none"
+              opacity={0.9}
+            >
+              TUN
+            </text>
+          </>
         ) : (
           <>
             <rect
@@ -254,7 +284,7 @@ export default function CompIcon({
         )}
 
         {/* pins: outward stubs + terminal dots (canvas look) */}
-        {pins.map((p, i) => {
+        {pinsVisible.map((p, i) => {
           const { x2, y2 } = pinStub(p, w, h);
           return (
             <g key={i}>

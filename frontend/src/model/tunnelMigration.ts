@@ -116,11 +116,11 @@ function portPos(at: Point, offsetX: number): [number, number] {
 }
 
 function localPin(pos: [number, number]): Point {
-  return { x: pos[0], y: pos[1] + 1 };
+  return { x: pos[0] + 2, y: pos[1] + 1 };
 }
 
 function netPin(pos: [number, number]): Point {
-  return { x: pos[0] + 2, y: pos[1] + 1 };
+  return { x: pos[0], y: pos[1] + 1 };
 }
 
 /** Convert every v12 named wire in `data` to v13 tunnel ports. */
@@ -491,12 +491,12 @@ function planPorts(
             if (pg === undefined) return;
             let child = crossPorts.get(`${keyBase}|${gi}`);
             if (child === undefined) {
-              child = addPort(gi, at, 0, wire.color, { kind: "direct" });
+              child = addPort(gi, at, -2, wire.color, { kind: "direct" });
               crossPorts.set(`${keyBase}|${gi}`, child);
             }
             let parentPort = crossPorts.get(`${keyBase}|${pg}`);
             if (parentPort === undefined) {
-              parentPort = addPort(pg, at, 2, groups[pg].color, { kind: "direct" });
+              parentPort = addPort(pg, at, 0, groups[pg].color, { kind: "direct" });
               crossPorts.set(`${keyBase}|${pg}`, parentPort);
             }
             if (
@@ -543,7 +543,7 @@ function planPorts(
       const key = `${parent}|${ep.join.segment}|${pointKey(at)}`;
       let pi = tapPorts.get(key);
       if (pi === undefined) {
-        pi = addPort(gi, at, 0, wire.color, { kind: "direct" });
+        pi = addPort(gi, at, -2, wire.color, { kind: "direct" });
         tapPorts.set(key, pi);
       }
       plan.tapEndpoint.set(edgeKey(wi, end), pi);

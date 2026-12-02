@@ -684,8 +684,8 @@ const REGISTRY: Record<string, CompSpec> = {
     width: () => 2,
     height: () => 2,
     pins: (attrs) => [
-      { name: "local", dx: 0, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
-      { name: "net", dx: 2, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
+      { name: "local", dx: 2, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
+      { name: "net", dx: 0, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
     ],
     caption: () => "TUN",
     label: "TUNNEL",

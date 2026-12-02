@@ -2097,20 +2097,24 @@ export class DocScene {
         // Input pins are square, output pins are rounded (UI_OVERHAUL §21); the
         // probe gets its own pointed-hexagon body (§36).
         const outPin = comp.type === "wiring.pin" && comp.attrs?.isOutput === true;
+        const tunnelLocal =
+          comp.type === "wiring.tunnel" ? layout.pins.find((p) => p.name === "local") : undefined;
         // The probe's pointed hexagon points along its pin, so it must rotate
         // with the part (built in the local EAST frame, centred on the body,
         // then rotated — same as the gate shapes). RAM/ROM chips are symmetric.
         const bodyPath =
-          comp.type === "wiring.probe"
-            ? rotatePath(
-                probePath(cx - local.w / 2, cy - local.h / 2, local.w, local.h),
-                cx,
-                cy,
-                rot,
-              )
-            : comp.type === "mem.ram" || comp.type === "mem.rom"
-              ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
-              : pinBodyPath(layout.rect, outPin);
+          tunnelLocal !== undefined
+            ? tunnelTagPath({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 1.5, 0.9)
+            : comp.type === "wiring.probe"
+              ? rotatePath(
+                  probePath(cx - local.w / 2, cy - local.h / 2, local.w, local.h),
+                  cx,
+                  cy,
+                  rot,
+                )
+              : comp.type === "mem.ram" || comp.type === "mem.rom"
+                ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
+                : pinBodyPath(layout.rect, outPin);
         renderer.drawBody(bodyPath, look);
         // A pin says which way it points (§99): IN / OUT across the top, in its
         // family colour, so an interface reads at a glance — the value sits below.
@@ -2130,9 +2134,17 @@ export class DocScene {
         // replaces the mark, so a named part stays recognizable
         // (UI_OVERHAUL §17).
         let caption = spec.caption(comp.attrs ?? {});
-        if (comp.type === "wiring.tunnel") {
+        if (tunnelLocal !== undefined) {
           const label = tunnelLabel(comp);
-          caption = label === "" ? "TUN" : label;
+          const mark = label === "" ? "TUN" : label;
+          const textAt = tunnelTagTextAt({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 1.5, 0.9);
+          renderer.drawText(textAt.x, textAt.y, mark, {
+            color: label === "" ? theme.textDim : theme.text,
+            size: fitTextSize(mark, 1.5, 0.9, 0.9),
+            align: "center",
+            weight: 600,
+          });
+          caption = "";
         }
         // Live values (UI_OVERHAUL §21): constants always show their configured
         // value; clocks, pins, probes, registers, RAM/ROM and I/O show the value
@@ -2420,7 +2432,7 @@ export class DocScene {
             font: VALUE_FONT,
             weight: 600,
           });
-        } else {
+        } else if (caption !== "") {
           renderer.drawText(
             cx,
             textY,
@@ -2761,12 +2773,18 @@ export class DocScene {
           // Match the placed body exactly — an output pin's stadium included
           // (UI_OVERHAUL §55).
           const outPin = ghost.type === "wiring.pin" && ghost.attrs?.isOutput === true;
+          const ghostLocal =
+            ghost.type === "wiring.tunnel"
+              ? layout.pins.find((p) => p.name === "local")
+              : undefined;
           const body =
-            ghost.type === "wiring.probe"
-              ? probePath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
-              : ghost.type === "mem.ram" || ghost.type === "mem.rom"
-                ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
-                : pinBodyPath(layout.rect, outPin);
+            ghostLocal !== undefined
+              ? tunnelTagPath({ x: ghostLocal.x, y: ghostLocal.y }, rot, 1.5, 0.9)
+              : ghost.type === "wiring.probe"
+                ? probePath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
+                : ghost.type === "mem.ram" || ghost.type === "mem.rom"
+                  ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
+                  : pinBodyPath(layout.rect, outPin);
           renderer.drawPath(body, {
             ...stroke,
             fill: "rgba(91,141,239,0.10)",
@@ -2775,7 +2793,7 @@ export class DocScene {
       }
       renderer.flush();
       renderer.drawDots(
-        layout.pins.map((p) => ({ x: p.x, y: p.y })),
+        layout.pins.filter((p) => pinShown(ghost, p.name)).map((p) => ({ x: p.x, y: p.y })),
         PIN_R,
         theme.accent,
       );
