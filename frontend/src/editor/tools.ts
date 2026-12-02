@@ -1017,11 +1017,69 @@ export class ToolMachine {
         this.selection.set(found.components, found.wires);
       }
     }
+    const wasComponentDrag = this.drag.kind === "dragging";
     this.drag = { kind: "idle" };
+    if (dragged && wasComponentDrag) this.attachMovedTunnels();
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
     if (dragged && fromWire !== null) this.deselectWires();
     this.changed();
+  }
+
+  /**
+   * A tunnel dropped with its local point near a pin or wire adopts that
+   * connection: moving the tag onto the target is the deliberate gesture (unlike
+   * a plain placement, which stays floating). Only an unwired local pin is
+   * attached, and the move + lead coalesce into one undo step.
+   */
+  private attachMovedTunnels(): void {
+    const c = this.doc.circuit(this.circuitIdx());
+    const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
+    const lead = (a: Vec2, b: Vec2): [number, number][] =>
+      Math.hypot(b.x - a.x, b.y - a.y) > 1e-6
+        ? [
+            [a.x, a.y],
+            [b.x, b.y],
+          ]
+        : [
+            [a.x, a.y],
+            [a.x + 1, a.y],
+            [b.x, b.y],
+          ];
+    for (const id of this.selection.components) {
+      const comp = c.components.find((x) => x.id === id);
+      if (comp === undefined || comp.type !== "wiring.tunnel") continue;
+      const local = this.scene.pinPosition(comp.id, "local");
+      if (local === null) continue;
+      const wired = c.wires.some((w) =>
+        [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === comp.id && e.pin === "local"),
+      );
+      if (wired) continue;
+      const pin = this.scene.pickPinExcept(local, comp.id, 1.1);
+      if (pin !== null) {
+        this.doc.addWire(
+          this.circuitIdx(),
+          {
+            a: { comp: comp.id, pin: "local" },
+            b: { comp: pin.compId, pin: pin.pin },
+            points: lead(local, pin.pos),
+          },
+          key,
+        );
+        continue;
+      }
+      const wire = this.scene.pickWire(local, 1.1);
+      if (wire === null) continue;
+      this.doc.addWire(
+        this.circuitIdx(),
+        {
+          a: { comp: comp.id, pin: "local" },
+          b: { join: { wire: wire.wireIdx, segment: wire.segment } },
+          points: lead(local, wire.point),
+        },
+        key,
+      );
+    }
   }
 
   /** Clear the wire selection but keep selected components (UI_OVERHAUL §55). */

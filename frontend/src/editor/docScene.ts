@@ -1295,6 +1295,25 @@ export class DocScene {
       : { kind: "pin", compId: best.compId, pin: best.pin, pos: best.pos };
   }
 
+  /** Like [`pickPin`], ignoring one component (e.g. the dragged tunnel itself). */
+  pickPinExcept(world: Vec2, excludeCompId: string, tol = PIN_TOL): PinHit | null {
+    let best: { d: number; compId: string; pin: string; pos: Vec2 } | null = null;
+    for (const [id, layout] of this.layouts) {
+      if (id === excludeCompId) continue;
+      const comp = this.compsById.get(id);
+      for (const p of layout.pins) {
+        if (comp !== undefined && !pinShown(comp, p.name)) continue;
+        const d = Math.hypot(world.x - p.x, world.y - p.y);
+        if (d <= tol && (best === null || d < best.d)) {
+          best = { d, compId: id, pin: p.name, pos: { x: p.x, y: p.y } };
+        }
+      }
+    }
+    return best === null
+      ? null
+      : { kind: "pin", compId: best.compId, pin: best.pin, pos: best.pos };
+  }
+
   /** Nearest pin of ONE component (drop-on-part wiring, UI_OVERHAUL §13). */
   nearestPinOf(compId: string, world: Vec2): { pin: string; pos: Vec2 } | null {
     const layout = this.layouts.get(compId);

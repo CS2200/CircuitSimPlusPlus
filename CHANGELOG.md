@@ -69,7 +69,10 @@ stand in for a changelog.
   Inspector shows only the group **Label** (no redundant component Name).
   Placing a tunnel does not auto-create a wire from the click, and the tag's
   point anchors at the clicked grid intersection instead of the body centre.
-  Every unlabelled/unpaired tunnel blinks, not just the first, and invalid
+  Moving an unwired tunnel onto a pin or wire and releasing it creates the
+  local lead (in the same undo step as the move), so drag-to-connect works
+  without making placement itself auto-wire. Every unlabelled/unpaired tunnel
+  blinks, not just the first, and invalid
   groups explain themselves in the Inspector; **Rename All in Group** and
   **Turn
   Tunnel Group Plain** are one click away. Selecting several parts of one type

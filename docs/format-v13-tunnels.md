@@ -413,6 +413,11 @@ Pasting a clocked part uses the same path.
 - Placing a tunnel creates a floating port; it does **not** auto-create a local
   wire from the placement click or the previously selected pin. The student
   wires the `local` pin deliberately in a separate gesture.
+- Moving an unwired tunnel so its local point lands near a pin or wire and
+  releasing it creates the local lead to that target, as one undo step with the
+  move. A plain placement stays floating; the explicit move is the gesture.
+- The tag's point is anchored at the clicked grid intersection (rather than the
+  body centre), so placing it is predictable.
 - The new port starts with an **empty label**, so it is ungrouped and blinks like an
   unconnected pin until named.
 - After placement, open the label editor:
