@@ -308,6 +308,31 @@ test("Gates: BUFFER places the tri-state buffer (with an enable pin)", async ({ 
   await expect(page.locator(".inspector-id")).toBeVisible();
 });
 
+test("multi-selecting same-type parts edits their shared properties", async ({ page }) => {
+  await page.goto("/");
+  const AND = page.getByRole("button", { name: "AND", exact: true });
+  await AND.click();
+  const a = await world(page, 0, 0);
+  await page.mouse.click(a.x, a.y);
+  await page.keyboard.press("Escape");
+  await AND.click();
+  const b = await world(page, 10, 0);
+  await page.mouse.click(b.x, b.y);
+  await page.keyboard.press("Escape");
+
+  await page.mouse.click(a.x, a.y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(b.x, b.y);
+  await page.keyboard.up("Shift");
+  await expect(page.locator(".inspector-type")).toHaveText("2 selected");
+  await page.locator('.bitsize-grid[aria-label="Bit size"] [data-value="8"]').click();
+
+  const d = await doc(page);
+  const gates = d.circuits[0].components.filter((c) => c.type === "gate.and");
+  expect(gates).toHaveLength(2);
+  expect(gates.every((g) => g.attrs?.bitsize === 8)).toBe(true);
+});
+
 test("the bottom zoom slider drives the camera", async ({ page }) => {
   await page.goto("/");
   await page.waitForFunction(

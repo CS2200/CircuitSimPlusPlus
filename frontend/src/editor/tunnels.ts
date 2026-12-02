@@ -247,13 +247,19 @@ export function tunnelProblems(circuit: CsxCircuit): TunnelProblem[] {
       }
     }
   }
-  const seen = new Set<string>();
-  return problems.filter((p) => {
-    const key = `${p.label}|${p.message}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const merged = new Map<string, TunnelProblem>();
+  for (const problem of problems) {
+    const key = `${problem.label}|${problem.message}`;
+    const existing = merged.get(key);
+    if (existing === undefined) {
+      merged.set(key, { ...problem, compIds: [...problem.compIds] });
+    } else {
+      for (const id of problem.compIds) {
+        if (!existing.compIds.includes(id)) existing.compIds.push(id);
+      }
+    }
+  }
+  return [...merged.values()];
 }
 
 /** Remove wires and every dependent join, remapping survivors' join targets. */

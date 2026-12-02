@@ -197,6 +197,7 @@ describe("tunnelProblems", () => {
   it("flags an empty label and an unpaired group", () => {
     const doc = CircuitDocument.create();
     const empty = doc.addComponent(0, { type: "wiring.tunnel", pos: [0, 0] });
+    const empty2 = doc.addComponent(0, { type: "wiring.tunnel", pos: [2, 0] });
     const one = doc.addComponent(0, {
       type: "wiring.tunnel",
       pos: [4, 0],
@@ -204,6 +205,7 @@ describe("tunnelProblems", () => {
     });
     const problems = tunnelProblems(doc.circuit(0));
     expect(problems.some((p) => p.compIds.includes(empty))).toBe(true);
+    expect(problems.some((p) => p.compIds.includes(empty2))).toBe(true);
     expect(problems.some((p) => p.compIds.includes(one) && p.message.includes("unpaired"))).toBe(
       true,
     );

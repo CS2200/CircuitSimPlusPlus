@@ -88,6 +88,7 @@ function pathLength(points: readonly [number, number][]): number {
 export default function InspectorPanel({
   doc,
   compId,
+  selectedCompIds = [],
   selectionCount,
   circuitIdx = 0,
   circuits = [],
@@ -105,6 +106,8 @@ export default function InspectorPanel({
   doc: CircuitDocument;
   /** The single selected component, or null when there is no single selection. */
   compId: string | null;
+  /** Every selected component id (drives same-type multi-edit). */
+  selectedCompIds?: readonly string[];
   /** Total selected components (drives the multi-select empty state). */
   selectionCount: number;
   /** Sheet the component lives on (subcircuits are separate sheets). */
@@ -136,6 +139,17 @@ export default function InspectorPanel({
     compId === null || circuit === undefined
       ? undefined
       : circuit.components.find((x) => x.id === compId);
+  const selectedComponents =
+    circuit === undefined
+      ? []
+      : selectedCompIds
+          .map((id) => circuit.components.find((x) => x.id === id))
+          .filter((x): x is CsxComponent => x !== undefined);
+  const multiType =
+    selectedComponents.length > 1 &&
+    selectedComponents.every((c) => c.type === selectedComponents[0].type)
+      ? selectedComponents[0].type
+      : null;
 
   // Focused-field draft text; committed on blur/Enter, dropped on selection
   // change. The reset keeps drafts that belong to the CURRENT component: the
@@ -248,6 +262,101 @@ export default function InspectorPanel({
             </button>
           </div>
         )}
+      </div>
+    );
+  }
+
+  if (multiType !== null) {
+    const first = selectedComponents[0];
+    const multiKey = `multi:${circuitIdx}:${selectedComponents.map((c) => c.id).join(",")}`;
+    const fields = editableAttrs(multiType);
+    const sharedAttrs: Record<string, unknown> = {};
+    for (const field of fields) {
+      const values = selectedComponents.map((c) => (c.attrs ?? {})[field.key]);
+      if (values.every((v) => JSON.stringify(v) === JSON.stringify(values[0]))) {
+        if (values[0] !== undefined) sharedAttrs[field.key] = values[0];
+      }
+    }
+    const synthetic: CsxComponent = {
+      id: "$multi",
+      type: multiType,
+      pos: [0, 0],
+      attrs: sharedAttrs,
+    };
+    const sameRot = selectedComponents.every((c) => (c.rot ?? "E") === (first.rot ?? "E"));
+    const applyAttr = (key: string, value: unknown) => {
+      for (const c of selectedComponents) {
+        const attrs = { ...(c.attrs ?? {}) };
+        if (value === null || value === undefined) delete attrs[key];
+        else attrs[key] = value;
+        doc.updateComponent(circuitIdx, c.id, { attrs }, multiKey);
+      }
+      onEdit();
+    };
+    const applyAttrs = (patch: Record<string, unknown>) => {
+      for (const c of selectedComponents) {
+        doc.updateComponent(
+          circuitIdx,
+          c.id,
+          { attrs: withoutNulls({ ...(c.attrs ?? {}), ...patch }) },
+          multiKey,
+        );
+      }
+      onEdit();
+    };
+    const applyRot = (rot: Rotation) => {
+      for (const c of selectedComponents) {
+        doc.updateComponent(circuitIdx, c.id, { rot }, multiKey);
+      }
+      onEdit();
+    };
+    return (
+      <div className="inspector">
+        <div className="inspector-head">
+          <span className="inspector-glyph" aria-hidden="true">
+            <CompIcon type={multiType} attrs={sharedAttrs} height={18} />
+          </span>
+          <span className="inspector-id">{typeDisplayName(multiType)}</span>
+          <span className="inspector-type">{selectedComponents.length} selected</span>
+        </div>
+        <p className="inspector-note" data-note="multi-edit">
+          Editing a field applies it to all {selectedComponents.length} selected parts. Fields with
+          different values are blank.
+        </p>
+        {multiType !== "misc.text" && (
+          <div className="inspector-row">
+            <span>Rotation</span>
+            <Select
+              label="Rotation"
+              value={sameRot ? (first.rot ?? "E") : ""}
+              options={[
+                ...(sameRot ? [] : [{ value: "", label: "Mixed" }]),
+                { value: "E", label: "East" },
+                { value: "S", label: "South" },
+                { value: "W", label: "West" },
+                { value: "N", label: "North" },
+              ]}
+              onChange={(rot) => {
+                if (rot !== "") applyRot(rot as Rotation);
+              }}
+            />
+          </div>
+        )}
+        {fields.map((f) => (
+          <Fragment key={f.key}>
+            <FieldRow
+              field={f}
+              comp={synthetic}
+              draft={draft}
+              onDraft={setDraft}
+              onCommitAttr={(key, value) => applyAttr(key, value)}
+              onCommitAttrs={applyAttrs}
+              focusKey={null}
+              onFocusHandled={onFocusHandled}
+            />
+            {f.hint !== undefined && <p className="settings-hint inspector-hint">{f.hint}</p>}
+          </Fragment>
+        ))}
       </div>
     );
   }

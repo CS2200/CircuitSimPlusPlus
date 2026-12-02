@@ -2614,9 +2614,10 @@ export default function App() {
               <InspectorPanel
                 // Remount per selection so the panel's per-part editing state
                 // resets (React's recommended reset mechanism — see the panel).
-                key={`${sheet}:${inspectorCompId ?? ""}:${inspectorWireIdx ?? ""}`}
+                key={`${sheet}:${inspectorCompId ?? selectedComps.join(",")}:${inspectorWireIdx ?? ""}`}
                 doc={doc}
                 compId={inspectorCompId}
+                selectedCompIds={selectedComps}
                 criticalPathNs={criticalPathNs}
                 selectionCount={selectedComps.length}
                 circuitIdx={sheet}
