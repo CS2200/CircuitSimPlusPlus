@@ -12,6 +12,7 @@ import {
   memAddrBits,
   negateList,
   parseNegateList,
+  PALETTE,
   typeDisplayName,
   type AttrField,
 } from "./catalog";
@@ -460,6 +461,15 @@ describe("showsBodyCaption (§17 rule 3 / §83)", () => {
       expect(gateShape(type, 0, 0, 3, 2)).not.toBeNull();
       expect(compSpec(type).caption({})).not.toBe("");
     }
+  });
+});
+
+describe("palette ordering and labels", () => {
+  it("puts TUNNEL first in Wiring and names the fixed sources VCC/GND", () => {
+    const wiring = PALETTE.find((g) => g.group === "Wiring");
+    expect(wiring?.items[0]).toMatchObject({ type: "wiring.tunnel", label: "TUNNEL" });
+    expect(wiring?.items.find((i) => i.type === "wiring.power")?.label).toBe("VCC");
+    expect(wiring?.items.find((i) => i.type === "wiring.ground")?.label).toBe("GND");
   });
 });
 

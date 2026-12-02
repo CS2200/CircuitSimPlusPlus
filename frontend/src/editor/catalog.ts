@@ -642,8 +642,8 @@ const REGISTRY: Record<string, CompSpec> = {
 
   // Power / ground (UI_OVERHAUL §71): fixed 1-bit sources drawn like a constant —
   // the caption IS the value, and there is nothing to configure.
-  "wiring.power": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "1"),
-  "wiring.ground": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "0"),
+  "wiring.power": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "VCC"),
+  "wiring.ground": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "GND"),
   // A constant's body IS its value (UI_OVERHAUL §56): the box is sized to the
   // readout it will draw, so a wide word is shown whole rather than cut with an
   // ellipsis, and the `out` pin rides the box's right edge — a pin that sits on
@@ -922,8 +922,8 @@ const TYPE_NAMES: Readonly<Record<string, string>> = {
   "wiring.clock": "Clock",
   "wiring.reset": "Reset",
   "wiring.probe": "Probe",
-  "wiring.power": "Power",
-  "wiring.ground": "Ground",
+  "wiring.power": "VCC",
+  "wiring.ground": "GND",
   "wiring.transistor": "Transistor",
   "wiring.splitter": "Splitter",
   "wiring.tunnel": "Tunnel",
@@ -995,14 +995,14 @@ export const PALETTE: { group: string; items: PaletteItem[] }[] = [
     // CLK/RST live in I/O and the probe in Debugging (§108): they are the CPU's
     // external inputs and a watcher, not wiring plumbing.
     items: [
+      { type: "wiring.tunnel", label: "TUNNEL" },
       { type: "wiring.pin", label: "INPUT" },
       { type: "wiring.pin", label: "OUTPUT", attrs: { isOutput: true }, rot: "W" },
       { type: "wiring.constant" },
       { type: "wiring.splitter" },
-      { type: "wiring.power" },
-      { type: "wiring.ground" },
+      { type: "wiring.power", label: "VCC" },
+      { type: "wiring.ground", label: "GND" },
       { type: "wiring.transistor" },
-      { type: "wiring.tunnel", label: "TUNNEL" },
     ],
   },
   {
