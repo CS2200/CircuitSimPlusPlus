@@ -681,10 +681,10 @@ const REGISTRY: Record<string, CompSpec> = {
   // student's circuit, `net` is the hidden generated-network side. The label is
   // its group identity; empty means ungrouped.
   "wiring.tunnel": {
-    width: () => 2,
+    width: () => 3,
     height: () => 2,
     pins: (attrs) => [
-      { name: "local", dx: 2, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
+      { name: "local", dx: 3, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
       { name: "net", dx: 0, dy: 1, kind: "inout", bitsize: bitsOf(attrs ?? {}) },
     ],
     caption: () => "TUN",

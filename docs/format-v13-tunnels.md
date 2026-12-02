@@ -7,8 +7,7 @@ and migration in more detail.
 Implementation status:
 
 - **Done:** v13 schema, `wiring.tunnel`, netlist short, v12 migration, generated
-  links and hidden rendering, tunnel placement (including auto-attach), label
-  editing, group relinking, Rename All in Group, **Turn Tunnel Group Plain**,
+  links and hidden rendering, tunnel placement, label editing, group relinking, Rename All in Group, **Turn Tunnel Group Plain**,
   invalid-group blinking, copy/paste, and clock/reset defaults.
 - **Remaining polish:** visually richer generated-route fallbacks, an inline
   label editor at the port (the Inspector field works today), and optional
@@ -411,9 +410,9 @@ Pasting a clocked part uses the same path.
 ### Placement
 
 - Add **TUNNEL** to the Wiring palette.
-- If a pin or wire is selected, placing the tunnel attaches its `local` pin to that
-  point with a local lead in the same undo step.
-- If nothing is selected, place a floating tunnel port.
+- Placing a tunnel creates a floating port; it does **not** auto-create a local
+  wire from the placement click or the previously selected pin. The student
+  wires the `local` pin deliberately in a separate gesture.
 - The new port starts with an **empty label**, so it is ungrouped and blinks like an
   unconnected pin until named.
 - After placement, open the label editor:

@@ -15,13 +15,13 @@ describe("tunnel port geometry", () => {
   it("faces the rotation direction with local on the leading edge and net hidden", () => {
     const east: CsxComponent = { id: "t", type: "wiring.tunnel", pos: [0, 0], rot: "E" };
     const e = compLayout(east).pins;
-    expect(e.find((p) => p.name === "local")).toMatchObject({ x: 2, y: 1, facing: "E" });
+    expect(e.find((p) => p.name === "local")).toMatchObject({ x: 3, y: 1, facing: "E" });
     expect(e.find((p) => p.name === "net")).toMatchObject({ x: 0, y: 1, facing: "W" });
     expect(pinShown(east, "net")).toBe(false);
 
     const south: CsxComponent = { ...east, rot: "S" };
     const s = compLayout(south).pins;
-    expect(s.find((p) => p.name === "local")).toMatchObject({ x: 1, y: 2, facing: "S" });
+    expect(s.find((p) => p.name === "local")).toMatchObject({ x: 1, y: 3, facing: "S" });
     expect(s.find((p) => p.name === "net")).toMatchObject({ x: 1, y: 0, facing: "N" });
   });
 });

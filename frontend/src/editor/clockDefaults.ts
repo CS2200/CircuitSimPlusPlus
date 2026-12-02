@@ -252,7 +252,7 @@ export function applyClockDefaults(
           a: { comp: id, pin: "local" },
           b: { comp: source.id, pin: sourcePin },
           points: [
-            [pos[0] + 2, pos[1] + 1],
+            [pos[0] + 3, pos[1] + 1],
             [sourceAt.x, sourceAt.y],
           ],
         },
@@ -261,7 +261,7 @@ export function applyClockDefaults(
     }
     if (label === "") continue;
 
-    const portPos: [number, number] = [Math.round(partAt.x) - 1, Math.round(partAt.y) - 1];
+    const portPos: [number, number] = [Math.round(partAt.x) - 2, Math.round(partAt.y) - 1];
     const portId = doc.addComponent(
       circuitIdx,
       { type: "wiring.tunnel", pos: portPos },
@@ -273,7 +273,7 @@ export function applyClockDefaults(
         a: { comp: portId, pin: "local" },
         b: { comp: compId, pin: pin.name },
         points: [
-          [portPos[0] + 2, portPos[1] + 1],
+          [portPos[0] + 3, portPos[1] + 1],
           [partAt.x, partAt.y],
         ],
       },

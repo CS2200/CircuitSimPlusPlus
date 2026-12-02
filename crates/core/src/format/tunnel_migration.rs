@@ -669,7 +669,7 @@ fn plan_ports(
                         let key = (gi, ci, p.pin.clone());
                         if let std::collections::btree_map::Entry::Vacant(e) = pin_ports.entry(key)
                         {
-                            let pos = port_pos(at, -1);
+                            let pos = port_pos(at, -2);
                             e.insert(plan.ports.len());
                             plan.ports.push(PortPlan {
                                 group: gi,
@@ -697,7 +697,7 @@ fn plan_ports(
                                 if let Some(&pi) = cross_ports.get(&(key.0, key.1, key.2, gi)) {
                                     pi
                                 } else {
-                                    let pos = port_pos(at, -2);
+                                    let pos = port_pos(at, -3);
                                     let pi = plan.ports.len();
                                     plan.ports.push(PortPlan {
                                         group: gi,
@@ -714,7 +714,7 @@ fn plan_ports(
                                 if let Some(&pi) = cross_ports.get(&(key.0, key.1, key.2, pg)) {
                                     pi
                                 } else {
-                                    let pos = port_pos(at, 0);
+                                    let pos = port_pos(at, -1);
                                     let pi = plan.ports.len();
                                     plan.ports.push(PortPlan {
                                         group: pg,
@@ -743,7 +743,7 @@ fn plan_ports(
                             if let std::collections::btree_map::Entry::Vacant(e) =
                                 join_ports.entry(key)
                             {
-                                let pos = port_pos(mid, -1);
+                                let pos = port_pos(mid, -2);
                                 e.insert(plan.ports.len());
                                 plan.ports.push(PortPlan {
                                     group: gi,
@@ -787,7 +787,7 @@ fn plan_ports(
             let pi = if let Some(&pi) = tap_ports.get(&key) {
                 pi
             } else {
-                let pos = port_pos(at, -2);
+                let pos = port_pos(at, -3);
                 let pi = plan.ports.len();
                 plan.ports.push(PortPlan {
                     group: gi,
@@ -813,7 +813,7 @@ fn port_pos(at: Point, offset_x: i32) -> [i32; 2] {
 
 fn local_pin(pos: [i32; 2]) -> Point {
     Point {
-        x: f64::from(pos[0]) + 2.0,
+        x: f64::from(pos[0]) + 3.0,
         y: f64::from(pos[1]) + 1.0,
     }
 }

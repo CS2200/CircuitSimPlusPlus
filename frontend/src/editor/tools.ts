@@ -442,20 +442,7 @@ export class ToolMachine {
 
     if (this.placing !== null) {
       const p = this.placing;
-      let body = placementBodyPos(p, this.doc.circuits);
-      // A tunnel auto-attaches at the click. If that would put its local pin
-      // exactly on the target, step the body left so the local lead has length.
-      if (p.type === "wiring.tunnel") {
-        const pinProbe = this.scene.pickPin(world);
-        const wireProbe = pinProbe === null ? this.scene.pickWire(world) : null;
-        const target = pinProbe?.pos ?? wireProbe?.point;
-        if (target !== undefined) {
-          const local = { x: Math.round(body.x + 2), y: Math.round(body.y + 1) };
-          if (local.x === Math.round(target.x) && local.y === Math.round(target.y)) {
-            body = { x: body.x - 1, y: body.y };
-          }
-        }
-      }
+      const body = placementBodyPos(p, this.doc.circuits);
       // One undo step for the placement *and* the wiring it causes (§4.3's one-clock
       // rule; `applyClockDefaults` explains the convention).
       // Unique per placement: a coalesce key groups *this* placement with the wiring it
@@ -473,41 +460,6 @@ export class ToolMachine {
         placeKey,
       );
       applyClockDefaults(this.doc, this.circuitIdx(), placed, placeKey);
-      // A tunnel port auto-attaches its `local` side to the pin or wire under
-      // the placement click; otherwise it is placed floating (and blinks until
-      // named/wired). One undo step with the placement.
-      if (p.type === "wiring.tunnel") {
-        const from = { x: body.x + 2, y: body.y + 1 };
-        const pin = this.scene.pickPin(world);
-        const wire = pin === null ? this.scene.pickWire(world) : null;
-        if (pin !== null) {
-          this.doc.addWire(
-            this.circuitIdx(),
-            {
-              a: { comp: placed, pin: "local" },
-              b: { comp: pin.compId, pin: pin.pin },
-              points: [
-                [from.x, from.y],
-                [pin.pos.x, pin.pos.y],
-              ],
-            },
-            placeKey,
-          );
-        } else if (wire !== null) {
-          this.doc.addWire(
-            this.circuitIdx(),
-            {
-              a: { comp: placed, pin: "local" },
-              b: { join: { wire: wire.wireIdx, segment: wire.segment } },
-              points: [
-                [from.x, from.y],
-                [wire.point.x, wire.point.y],
-              ],
-            },
-            placeKey,
-          );
-        }
-      }
       // Select what was just placed: the natural follow-up is to rotate, edit
       // or wire it, and R/arrows/Delete act on the selection (UI_OVERHAUL §23).
       this.selection.set([placed], []);

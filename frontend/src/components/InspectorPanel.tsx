@@ -271,10 +271,13 @@ export default function InspectorPanel({
     const multiKey = `multi:${circuitIdx}:${selectedComponents.map((c) => c.id).join(",")}`;
     const fields = editableAttrs(multiType);
     const sharedAttrs: Record<string, unknown> = {};
+    const mixedKeys = new Set<string>();
     for (const field of fields) {
       const values = selectedComponents.map((c) => (c.attrs ?? {})[field.key]);
       if (values.every((v) => JSON.stringify(v) === JSON.stringify(values[0]))) {
         if (values[0] !== undefined) sharedAttrs[field.key] = values[0];
+      } else {
+        mixedKeys.add(field.key);
       }
     }
     const synthetic: CsxComponent = {
@@ -321,7 +324,7 @@ export default function InspectorPanel({
         </div>
         <p className="inspector-note" data-note="multi-edit">
           Editing a field applies it to all {selectedComponents.length} selected parts. Fields with
-          different values are blank.
+          different values are blank and dimmed.
         </p>
         {multiType !== "misc.text" && (
           <div className="inspector-row">
@@ -344,16 +347,26 @@ export default function InspectorPanel({
         )}
         {fields.map((f) => (
           <Fragment key={f.key}>
-            <FieldRow
-              field={f}
-              comp={synthetic}
-              draft={draft}
-              onDraft={setDraft}
-              onCommitAttr={(key, value) => applyAttr(key, value)}
-              onCommitAttrs={applyAttrs}
-              focusKey={null}
-              onFocusHandled={onFocusHandled}
-            />
+            <div
+              className={mixedKeys.has(f.key) ? "inspector-mixed" : undefined}
+              data-mixed={mixedKeys.has(f.key) ? "true" : undefined}
+              title={
+                mixedKeys.has(f.key)
+                  ? "Different values across the selection; editing applies the new value to all."
+                  : undefined
+              }
+            >
+              <FieldRow
+                field={f}
+                comp={synthetic}
+                draft={draft}
+                onDraft={setDraft}
+                onCommitAttr={(key, value) => applyAttr(key, value)}
+                onCommitAttrs={applyAttrs}
+                focusKey={null}
+                onFocusHandled={onFocusHandled}
+              />
+            </div>
             {f.hint !== undefined && <p className="settings-hint inspector-hint">{f.hint}</p>}
           </Fragment>
         ))}

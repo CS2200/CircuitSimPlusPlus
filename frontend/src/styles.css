@@ -2904,6 +2904,15 @@ input[type="number"] {
   font-weight: 400;
 }
 
+/* Multi-selection field with different values: muted until you edit it. */
+.inspector-mixed {
+  opacity: 0.55;
+}
+
+.inspector-mixed:focus-within {
+  opacity: 1;
+}
+
 .inspector-link {
   padding: 0;
   background: none;

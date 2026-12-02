@@ -321,11 +321,14 @@ test("multi-selecting same-type parts edits their shared properties", async ({ p
   await page.keyboard.press("Escape");
 
   await page.mouse.click(a.x, a.y);
+  await page.locator('.bitsize-grid[aria-label="Bit size"] [data-value="8"]').click();
   await page.keyboard.down("Shift");
   await page.mouse.click(b.x, b.y);
   await page.keyboard.up("Shift");
   await expect(page.locator(".inspector-type")).toHaveText("2 selected");
+  await expect(page.locator('.inspector-mixed[data-mixed="true"]')).toBeVisible();
   await page.locator('.bitsize-grid[aria-label="Bit size"] [data-value="8"]').click();
+  await expect(page.locator('.inspector-mixed[data-mixed="true"]')).toHaveCount(0);
 
   const d = await doc(page);
   const gates = d.circuits[0].components.filter((c) => c.type === "gate.and");

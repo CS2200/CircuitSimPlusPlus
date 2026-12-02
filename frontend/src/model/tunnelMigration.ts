@@ -116,7 +116,7 @@ function portPos(at: Point, offsetX: number): [number, number] {
 }
 
 function localPin(pos: [number, number]): Point {
-  return { x: pos[0] + 2, y: pos[1] + 1 };
+  return { x: pos[0] + 3, y: pos[1] + 1 };
 }
 
 function netPin(pos: [number, number]): Point {
@@ -475,7 +475,7 @@ function planPorts(
           if (ci < 0) return;
           const key = `${gi}|${ci}|${ep.pin}`;
           if (pinPorts.has(key)) return;
-          const pi = addPort(gi, at, -1, wire.color, {
+          const pi = addPort(gi, at, -2, wire.color, {
             kind: "pin",
             comp: ep.comp,
             pin: ep.pin,
@@ -491,12 +491,12 @@ function planPorts(
             if (pg === undefined) return;
             let child = crossPorts.get(`${keyBase}|${gi}`);
             if (child === undefined) {
-              child = addPort(gi, at, -2, wire.color, { kind: "direct" });
+              child = addPort(gi, at, -3, wire.color, { kind: "direct" });
               crossPorts.set(`${keyBase}|${gi}`, child);
             }
             let parentPort = crossPorts.get(`${keyBase}|${pg}`);
             if (parentPort === undefined) {
-              parentPort = addPort(pg, at, 0, groups[pg].color, { kind: "direct" });
+              parentPort = addPort(pg, at, -1, groups[pg].color, { kind: "direct" });
               crossPorts.set(`${keyBase}|${pg}`, parentPort);
             }
             if (
@@ -516,7 +516,7 @@ function planPorts(
             const key = `${gi}|${keyBase}`;
             if (joinPorts.has(key)) return;
             const mid = segmentMidpoint(oldWires, parent, ep.join.segment) ?? at;
-            const pi = addPort(gi, mid, -1, wire.color, {
+            const pi = addPort(gi, mid, -2, wire.color, {
               kind: "join",
               parentWire: parent,
               segment: ep.join.segment,
@@ -543,7 +543,7 @@ function planPorts(
       const key = `${parent}|${ep.join.segment}|${pointKey(at)}`;
       let pi = tapPorts.get(key);
       if (pi === undefined) {
-        pi = addPort(gi, at, -2, wire.color, { kind: "direct" });
+        pi = addPort(gi, at, -3, wire.color, { kind: "direct" });
         tapPorts.set(key, pi);
       }
       plan.tapEndpoint.set(edgeKey(wi, end), pi);

@@ -201,13 +201,13 @@ export default function CompIcon({
         ) : type === "wiring.tunnel" ? (
           <>
             <path
-              d={d(tunnelTagPath({ x: w, y: h / 2 }, "E", 1.5, 0.9))}
+              d={d(tunnelTagPath({ x: w, y: h / 2 }, "E", 2.2, 1.1))}
               fill="currentColor"
               fillOpacity={0.08}
             />
             <text
-              x={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 1.5, 0.9).x}
-              y={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 1.5, 0.9).y}
+              x={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 2.2, 1.1).x}
+              y={tunnelTagTextAt({ x: w, y: h / 2 }, "E", 2.2, 1.1).y}
               textAnchor="middle"
               dominantBaseline="central"
               fontSize={0.42}

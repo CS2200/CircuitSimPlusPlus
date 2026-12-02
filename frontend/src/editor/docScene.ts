@@ -2104,7 +2104,7 @@ export class DocScene {
         // then rotated — same as the gate shapes). RAM/ROM chips are symmetric.
         const bodyPath =
           tunnelLocal !== undefined
-            ? tunnelTagPath({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 1.5, 0.9)
+            ? tunnelTagPath({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 2.2, 1.1)
             : comp.type === "wiring.probe"
               ? rotatePath(
                   probePath(cx - local.w / 2, cy - local.h / 2, local.w, local.h),
@@ -2137,10 +2137,10 @@ export class DocScene {
         if (tunnelLocal !== undefined) {
           const label = tunnelLabel(comp);
           const mark = label === "" ? "TUN" : label;
-          const textAt = tunnelTagTextAt({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 1.5, 0.9);
+          const textAt = tunnelTagTextAt({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 2.2, 1.1);
           renderer.drawText(textAt.x, textAt.y, mark, {
             color: label === "" ? theme.textDim : theme.text,
-            size: fitTextSize(mark, 1.5, 0.9, 0.9),
+            size: fitTextSize(mark, 2.2, 1.1, 0.9),
             align: "center",
             weight: 600,
           });
@@ -2779,7 +2779,7 @@ export class DocScene {
               : undefined;
           const body =
             ghostLocal !== undefined
-              ? tunnelTagPath({ x: ghostLocal.x, y: ghostLocal.y }, rot, 1.5, 0.9)
+              ? tunnelTagPath({ x: ghostLocal.x, y: ghostLocal.y }, rot, 2.2, 1.1)
               : ghost.type === "wiring.probe"
                 ? probePath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
                 : ghost.type === "mem.ram" || ghost.type === "mem.rom"

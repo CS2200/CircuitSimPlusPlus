@@ -109,6 +109,25 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
 });
 
+test("placing a tunnel does not auto-wire from the placement click", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 5, 1.5); // right on AND.out
+  await page.keyboard.press("Escape");
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { type: string }[];
+    wires: unknown[];
+  };
+  expect(c.components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(1);
+  expect(c.wires).toHaveLength(0);
+});
+
 test("tunnel ports group by label and generated links are structural", async ({ page }) => {
   await page.goto("/");
   // Place two tunnel ports from the Wiring palette.

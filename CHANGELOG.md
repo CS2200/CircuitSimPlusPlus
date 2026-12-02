@@ -58,15 +58,16 @@ stand in for a changelog.
   suffix-split rather than merged, and unpaired/free-ended cases stay plain
   copper. The Wiring palette gains **TUNNEL**; its `local` side is user copper,
   its `net` side is generated group wiring, and the generated links are hidden
-  unless the group is selected. The port draws as CircuitSim's pennant/tag
-  label, its hidden `net` pin is never a manual target or marker, its local
-  side follows the component rotation, and the Inspector shows only the group
-  **Label** (no redundant component Name). Every unlabelled/unpaired tunnel
-  blinks, not just the first, and invalid groups explain themselves in the
-  Inspector; **Rename All in Group** and **Turn Tunnel Group Plain** are one
-  click away. Selecting several parts of one type now gives a shared Inspector
-  that edits the common properties across the whole selection. Clock/reset
-  defaults now create tunnel groups instead of named wires.
+  unless the group is selected. The port draws as CircuitSim's larger
+  pennant/tag label, its hidden `net` pin is never a manual target or marker,
+  its local side follows the component rotation, and the Inspector shows only
+  the group **Label** (no redundant component Name). Placing a tunnel does not
+  auto-create a wire from the click. Every unlabelled/unpaired tunnel blinks,
+  not just the first, and invalid groups explain themselves in the Inspector;
+  **Rename All in Group** and **Turn Tunnel Group Plain** are one click away.
+  Selecting several parts of one type now gives a shared Inspector that edits
+  the common properties across the whole selection; mixed values are dimmed.
+  Clock/reset defaults now create tunnel groups instead of named wires.
   `docs/format-v2.md` is the normative v13 schema.
 
 ## [0.4.2] - 2026-11-13
