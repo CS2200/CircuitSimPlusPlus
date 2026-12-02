@@ -1375,10 +1375,35 @@ export class DocScene {
   }
 
   /** Topmost component body under the point (for dragging/selecting). */
+  /**
+   * The visible hit bounds of a component. A tunnel's tag extends past its
+   * nominal body rect, so dragging it by the visible pennant must still pick it.
+   */
+  private componentBounds(comp: CsxComponent): Rect {
+    const layout = this.layouts.get(comp.id);
+    if (layout === undefined) return { x: 0, y: 0, w: 0, h: 0 };
+    let r = layout.rect;
+    if (comp.type === "wiring.tunnel") {
+      const local = layout.pins.find((p) => p.name === "local");
+      if (local !== undefined) {
+        const tag = tunnelTagBox({ x: local.x, y: local.y }, comp.rot ?? "E", 2.2, 1.1);
+        const x = Math.min(r.x, tag.x);
+        const y = Math.min(r.y, tag.y);
+        r = {
+          x,
+          y,
+          w: Math.max(r.x + r.w, tag.x + tag.w) - x,
+          h: Math.max(r.y + r.h, tag.y + tag.h) - y,
+        };
+      }
+    }
+    return r;
+  }
+
   pickComponent(world: Vec2): CompHit | null {
     for (let i = this.components.length - 1; i >= 0; i--) {
       const comp = this.components[i];
-      const rect = this.layouts.get(comp.id)!.rect;
+      const rect = this.componentBounds(comp);
       if (
         world.x >= rect.x &&
         world.x <= rect.x + rect.w &&
@@ -1440,7 +1465,7 @@ export class DocScene {
   /** Everything intersecting a world rect (box select). */
   pickRect(rect: Rect): { components: string[]; wires: number[] } {
     const components = this.components
-      .filter((x) => rectIntersects(this.layouts.get(x.id)!.rect, rect))
+      .filter((x) => rectIntersects(this.componentBounds(x), rect))
       .map((x) => x.id);
     const wires = this.wireIndex
       .queryRect(rect)

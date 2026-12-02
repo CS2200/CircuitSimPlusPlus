@@ -71,7 +71,10 @@ stand in for a changelog.
   point anchors at the clicked grid intersection instead of the body centre.
   Moving an unwired tunnel onto a pin or wire and releasing it creates the
   local lead (in the same undo step as the move), so drag-to-connect works
-  without making placement itself auto-wire. Every unlabelled/unpaired tunnel
+  without making placement itself auto-wire. The target is read from the
+  release point as well as the tag point, and the visible pennant is part of
+  the drag hit area, so inputs and outputs on every gate behave the same.
+  Every unlabelled/unpaired tunnel
   blinks, not just the first, and invalid
   groups explain themselves in the Inspector; **Rename All in Group** and
   **Turn

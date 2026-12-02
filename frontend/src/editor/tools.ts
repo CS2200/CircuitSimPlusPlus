@@ -1019,7 +1019,7 @@ export class ToolMachine {
     }
     const wasComponentDrag = this.drag.kind === "dragging";
     this.drag = { kind: "idle" };
-    if (dragged && wasComponentDrag) this.attachMovedTunnels();
+    if (dragged && wasComponentDrag) this.attachMovedTunnels(world);
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
     if (dragged && fromWire !== null) this.deselectWires();
@@ -1032,7 +1032,7 @@ export class ToolMachine {
    * a plain placement, which stays floating). Only an unwired local pin is
    * attached, and the move + lead coalesce into one undo step.
    */
-  private attachMovedTunnels(): void {
+  private attachMovedTunnels(release?: Vec2): void {
     const c = this.doc.circuit(this.circuitIdx());
     const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
     const lead = (a: Vec2, b: Vec2): [number, number][] =>
@@ -1055,7 +1055,9 @@ export class ToolMachine {
         [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === comp.id && e.pin === "local"),
       );
       if (wired) continue;
-      const pin = this.scene.pickPinExcept(local, comp.id, 1.1);
+      const pin =
+        (release === undefined ? null : this.scene.pickPinExcept(release, comp.id, 1.2)) ??
+        this.scene.pickPinExcept(local, comp.id, 1.1);
       if (pin !== null) {
         this.doc.addWire(
           this.circuitIdx(),
@@ -1068,7 +1070,9 @@ export class ToolMachine {
         );
         continue;
       }
-      const wire = this.scene.pickWire(local, 1.1);
+      const wire =
+        (release === undefined ? null : this.scene.pickWire(release, 1.2)) ??
+        this.scene.pickWire(local, 1.1);
       if (wire === null) continue;
       this.doc.addWire(
         this.circuitIdx(),
