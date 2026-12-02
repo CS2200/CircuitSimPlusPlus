@@ -1064,8 +1064,8 @@ export class DocScene {
   private wirePaths: PathCmd[][] = [];
   /** Components by id, for the pin-visibility gate (§93) during hit tests. */
   private compsById = new Map<string, CsxComponent>();
-  /** Junction dot positions per wire (at its own join endpoints). */
-  private junctionDots: Vec2[] = [];
+  /** Junction dot positions, tagged with the wire whose join endpoint it marks. */
+  private junctionDots: { at: Vec2; wire: number }[] = [];
   /** Free (dangling) wire ends to mark with an "X" — electrically open stops. */
   private freeEnds: Vec2[] = [];
   private wireIndex = new UniformGrid(CELL);
@@ -1136,13 +1136,14 @@ export class DocScene {
     this.wirePaths = c.wires.map((w, i) => wirePath(w.points.map(p2v), WIRE_RADIUS, hops[i]));
     this.junctionDots = [];
     this.freeEnds = [];
-    for (const w of c.wires) {
-      if (isJoinEndpoint(w.b)) this.junctionDots.push(p2v(w.points[w.points.length - 1]));
-      if (isJoinEndpoint(w.a)) this.junctionDots.push(p2v(w.points[0]));
+    c.wires.forEach((w, i) => {
+      if (isJoinEndpoint(w.b))
+        this.junctionDots.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
+      if (isJoinEndpoint(w.a)) this.junctionDots.push({ at: p2v(w.points[0]), wire: i });
       // A free end is a hanging stop, not a junction: mark it distinctly (an X).
       if (isFreeEndpoint(w.b)) this.freeEnds.push(p2v(w.points[w.points.length - 1]));
       if (isFreeEndpoint(w.a)) this.freeEnds.push(p2v(w.points[0]));
-    }
+    });
     this.nets = deriveNets(c);
     this.wireBits = c.wires.map((_, i) => {
       const netId = this.nets.wireToNet.get(i);
@@ -2533,8 +2534,16 @@ export class DocScene {
       }
     }
 
-    // Junction dots.
-    renderer.drawDots(this.junctionDots, PIN_R * 1.1, theme.wire.disconnected);
+    // Junction dots. Generated tunnel joins are part of the hidden net-side
+    // wiring: their dot must hide with the wire, otherwise the hub leaks back
+    // onto the sheet as a lone square.
+    renderer.drawDots(
+      this.junctionDots
+        .filter((d) => !this.generatedWires.has(d.wire) || revealedGenerated.has(d.wire))
+        .map((d) => d.at),
+      PIN_R * 1.1,
+      theme.wire.disconnected,
+    );
 
     // Free (dangling) wire ends: a small X marks an electrically open stop, so a
     // hanging wire is never mistaken for a connected one.
