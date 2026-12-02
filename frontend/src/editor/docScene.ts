@@ -1683,17 +1683,12 @@ export class DocScene {
       const nm = this.wires[i]?.name ?? "";
       if (nm !== "") litNames.add(nm);
     }
-    // v13 generated net-side wiring is hidden unless its group is selected or
-    // hovered. The tunnel ports' local leads remain ordinary visible copper.
+    // v13 generated net-side wiring is hidden unless its group is explicitly
+    // selected (or a generated wire is revealed through the wire-info card).
+    // Hovering a port must not leak the hidden hub back onto the sheet.
     const revealedGenerated = new Set<number>(selection.wires);
     if (overlay.wireInfo !== null) revealedGenerated.add(overlay.wireInfo.wireIdx);
-    const hoverCompId =
-      overlay.hoverHit?.kind === "component" || overlay.hoverHit?.kind === "pin"
-        ? overlay.hoverHit.compId
-        : null;
-    const groupIds = [...selection.components];
-    if (hoverCompId !== null) groupIds.push(hoverCompId);
-    for (const id of groupIds) {
+    for (const id of selection.components) {
       const comp = this.compsById.get(id);
       if (comp === undefined) continue;
       const label = tunnelLabel(comp);

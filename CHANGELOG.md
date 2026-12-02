@@ -58,7 +58,8 @@ stand in for a changelog.
   suffix-split rather than merged, and unpaired/free-ended cases stay plain
   copper. The Wiring palette gains **TUNNEL** at its top; its `local` side is
   user copper, its `net` side is generated group wiring, and the generated
-  links are hidden unless the group is selected. The 1/0 fixed sources are
+  links are hidden unless the group is explicitly selected (hovering a port
+  does not reveal the hub). The 1/0 fixed sources are
   labeled **VCC**/**GND** in the palette and on the body. The port draws as
   CircuitSim's larger pennant/tag label, its hidden `net` pin is never a manual
   target or marker, its local side follows the component rotation, and the
