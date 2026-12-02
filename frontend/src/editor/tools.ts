@@ -176,6 +176,15 @@ function sameVec(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
 }
 
+/** True when two endpoints name the same pin or the same wire junction. */
+function sameEndpoint(a: CsxEndpoint, b: CsxEndpoint): boolean {
+  if (isPinEndpoint(a) && isPinEndpoint(b)) return a.comp === b.comp && a.pin === b.pin;
+  if (isJoinEndpoint(a) && isJoinEndpoint(b)) {
+    return a.join.wire === b.join.wire && a.join.segment === b.join.segment;
+  }
+  return false;
+}
+
 /** True when `a` is at least as close to `p` as `b` is (hit-test tie-break). */
 function nearer(a: Vec2, b: Vec2, p: Vec2): boolean {
   return Math.hypot(p.x - a.x, p.y - a.y) <= Math.hypot(p.x - b.x, p.y - b.y);
@@ -1018,8 +1027,10 @@ export class ToolMachine {
       }
     }
     const wasComponentDrag = this.drag.kind === "dragging";
+    const movedComponent =
+      this.drag.kind === "dragging" && (this.drag.applied.x !== 0 || this.drag.applied.y !== 0);
     this.drag = { kind: "idle" };
-    if (dragged && wasComponentDrag) this.attachMovedTunnels(world);
+    if (movedComponent || (dragged && wasComponentDrag)) this.attachMovedTunnels(world);
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
     if (dragged && fromWire !== null) this.deselectWires();
@@ -1029,44 +1040,55 @@ export class ToolMachine {
   /**
    * A tunnel dropped with its local point near a pin or wire adopts that
    * connection: moving the tag onto the target is the deliberate gesture (unlike
-   * a plain placement, which stays floating). Only an unwired local pin is
-   * attached, and the move + lead coalesce into one undo step.
+   * a plain placement, which stays floating). An unwired local pin grows a new
+   * lead; a tunnel that already carries one has that lead's far end re-targeted,
+   * so a "prepared" (already wired) tunnel can be re-used on another pin too.
+   * The move and the connection coalesce into one undo step.
    */
   private attachMovedTunnels(release?: Vec2): void {
     const c = this.doc.circuit(this.circuitIdx());
     const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
-    const lead = (a: Vec2, b: Vec2): [number, number][] =>
-      Math.hypot(b.x - a.x, b.y - a.y) > 1e-6
-        ? [
-            [a.x, a.y],
-            [b.x, b.y],
-          ]
-        : [
-            [a.x, a.y],
-            [a.x + 1, a.y],
-            [b.x, b.y],
-          ];
+    const lead = (a: Vec2, b: Vec2): [number, number][] => {
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
+        return [
+          [a.x, a.y],
+          [a.x + 1, a.y],
+          [b.x, b.y],
+        ];
+      }
+      if (a.x === b.x || a.y === b.y) {
+        return [
+          [a.x, a.y],
+          [b.x, b.y],
+        ];
+      }
+      // Orthogonal detour (wires never run diagonally).
+      return [
+        [a.x, a.y],
+        [b.x, a.y],
+        [b.x, b.y],
+      ];
+    };
     for (const id of this.selection.components) {
       const comp = c.components.find((x) => x.id === id);
       if (comp === undefined || comp.type !== "wiring.tunnel") continue;
       const local = this.scene.pinPosition(comp.id, "local");
       if (local === null) continue;
-      const wired = c.wires.some((w) =>
+      const localWire = c.wires.findIndex((w) =>
         [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === comp.id && e.pin === "local"),
       );
-      if (wired) continue;
       const pin =
         (release === undefined ? null : this.scene.pickPinExcept(release, comp.id, 1.2)) ??
         this.scene.pickPinExcept(local, comp.id, 1.1);
       if (pin !== null) {
-        this.doc.addWire(
-          this.circuitIdx(),
-          {
-            a: { comp: comp.id, pin: "local" },
-            b: { comp: pin.compId, pin: pin.pin },
-            points: lead(local, pin.pos),
-          },
+        this.attachTunnelLead(
+          comp.id,
+          local,
+          localWire,
+          { comp: pin.compId, pin: pin.pin },
+          pin.pos,
           key,
+          lead,
         );
         continue;
       }
@@ -1074,16 +1096,50 @@ export class ToolMachine {
         (release === undefined ? null : this.scene.pickWire(release, 1.2)) ??
         this.scene.pickWire(local, 1.1);
       if (wire === null) continue;
-      this.doc.addWire(
-        this.circuitIdx(),
-        {
-          a: { comp: comp.id, pin: "local" },
-          b: { join: { wire: wire.wireIdx, segment: wire.segment } },
-          points: lead(local, wire.point),
-        },
+      this.attachTunnelLead(
+        comp.id,
+        local,
+        localWire,
+        { join: { wire: wire.wireIdx, segment: wire.segment } },
+        wire.point,
         key,
+        lead,
       );
     }
+  }
+
+  /**
+   * Give a tunnel's local pin a lead to `target`. When the port already has a
+   * local wire, the wire's far end is moved instead of adding a second lead, so
+   * dragging a prepared port never leaves the old connection behind.
+   */
+  private attachTunnelLead(
+    compId: string,
+    local: Vec2,
+    wireIdx: number,
+    target: CsxEndpoint,
+    targetPos: Vec2,
+    key: string,
+    lead: (a: Vec2, b: Vec2) => [number, number][],
+  ): void {
+    const points = lead(local, targetPos);
+    if (wireIdx >= 0) {
+      const wire = this.doc.circuit(this.circuitIdx()).wires[wireIdx];
+      if (wire === undefined) return;
+      const end: "a" | "b" =
+        isPinEndpoint(wire.a) && wire.a.comp === compId && wire.a.pin === "local" ? "b" : "a";
+      const far = end === "a" ? wire.a : wire.b;
+      if (sameEndpoint(far, target)) return;
+      // `points` runs local → target; the wire's own order may be the reverse.
+      const oriented = end === "b" ? points : [...points].reverse();
+      this.doc.retargetWireEnd(this.circuitIdx(), wireIdx, end, target, oriented, key);
+      return;
+    }
+    this.doc.addWire(
+      this.circuitIdx(),
+      { a: { comp: compId, pin: "local" }, b: target, points },
+      key,
+    );
   }
 
   /** Clear the wire selection but keep selected components (UI_OVERHAUL §55). */

@@ -1015,6 +1015,39 @@ export class CircuitDocument {
   }
 
   /**
+   * Move ONE end of an existing wire to a different pin/wire/free point. This
+   * is the "reconnect a dropped port" operation: a tunnel already carrying a
+   * local lead keeps its route's other end, which now adopts the newly dropped
+   * target. The caller supplies the new polyline so the editor's router can
+   * decide the shape; junction dependents follow the moved segment.
+   */
+  retargetWireEnd(
+    circuitIdx: number,
+    wireIdx: number,
+    end: "a" | "b",
+    next: CsxEndpoint,
+    points: readonly [number, number][],
+    coalesceKey?: string,
+  ): void {
+    const c = this.circuit(circuitIdx);
+    const w = c.wires[wireIdx];
+    if (w === undefined) throw new RangeError(`no wire at index ${wireIdx}`);
+    if (points.length < 2) throw new Error("a wire needs at least 2 points");
+    const target: CsxWire = {
+      ...w,
+      [end]: next,
+      points: points.map((p) => [p[0], p[1]] as [number, number]),
+    };
+    // A hand-drawn route belongs to the old endpoint; the new one gets a clean
+    // route and no stale midpoints.
+    delete target.midpoints;
+    validateWire(c, target);
+    let wires = c.wires.map((x, i) => (i === wireIdx ? target : x));
+    wires = reprojectJunctionDependents(wires, wireIdx);
+    this.exec("connect wire", coalesceKey, this.replaceCircuit(circuitIdx, { ...c, wires }));
+  }
+
+  /**
    * Replace a wire's polyline (bend/segment drags; consecutive edits of the
    * same wire coalesce into one undo step). Junction dependents follow:
    * their terminal points are re-projected onto the (clamped) target

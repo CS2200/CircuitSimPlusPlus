@@ -71,7 +71,9 @@ stand in for a changelog.
   point anchors at the clicked grid intersection instead of the body centre.
   Moving an unwired tunnel onto a pin or wire and releasing it creates the
   local lead (in the same undo step as the move), so drag-to-connect works
-  without making placement itself auto-wire. The target is read from the
+  without making placement itself auto-wire. Moving a tunnel that already has
+  a lead retargets that lead, and even a short sub-grid-cell nudge counts as
+  a move. The target is read from the
   release point as well as the tag point, and the visible pennant is part of
   the drag hit area, so inputs and outputs on every gate behave the same.
   Every unlabelled/unpaired tunnel

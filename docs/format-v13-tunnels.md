@@ -416,6 +416,11 @@ Pasting a clocked part uses the same path.
 - Moving an unwired tunnel so its local point lands near a pin or wire and
   releasing it creates the local lead to that target, as one undo step with the
   move. A plain placement stays floating; the explicit move is the gesture.
+- Moving a tunnel that **already has a local lead** re-targets that lead's far
+  end to the pin/wire it is dropped on (instead of adding a second lead), so a
+  prepared port can be re-used anywhere.
+- Any real component movement counts as a move, including a short sub-grid-cell
+  nudge; the drop target is read from both the release point and the tag point.
 - The tag's point is anchored at the clicked grid intersection (rather than the
   body centre), so placing it is predictable.
 - The new port starts with an **empty label**, so it is ungrouped and blinks like an

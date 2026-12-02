@@ -196,6 +196,84 @@ test("dragging a tunnel onto an OR input uses the release point", async ({ page 
   expect(c.wires[0].b).toMatchObject({ comp: or?.id, pin: "in0" });
 });
 
+test("a short nudge of a tunnel onto an output pin connects it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 6, 2); // tag point one cell right of AND.out
+  await page.keyboard.press("Escape");
+
+  // A sub-grid-cell drag still moves the part, so it must still connect.
+  const from = await world(page, 4.5, 2);
+  const to = await world(page, 5, 1.5);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string }[];
+    wires: { a: { comp?: string; pin?: string }; b: { comp?: string; pin?: string } }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const tunnel = c.components.find((x) => x.type === "wiring.tunnel");
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: tunnel?.id, pin: "local" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "out" });
+});
+
+test("dragging a tunnel that already has a lead re-targets that lead", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "NOT", exact: true }).click();
+  await clickWorld(page, 11.5, 1);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 15, 5);
+  await page.keyboard.press("Escape");
+
+  // Prepare the port: wire its local point to NOT.in.
+  const a = await world(page, 15, 5);
+  const b = await world(page, 10, 1);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 10 });
+  await page.mouse.up();
+
+  // Now drag it onto AND.out: the existing lead follows the port.
+  const from = await world(page, 13.5, 5);
+  const to = await world(page, 5, 1.5);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string }[];
+    wires: { a: { comp?: string; pin?: string }; b: { comp?: string; pin?: string } }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const not = c.components.find((x) => x.type === "gate.not");
+  const tunnel = c.components.find((x) => x.type === "wiring.tunnel");
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: tunnel?.id, pin: "local" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "out" });
+  expect(
+    c.wires.some(
+      (w) =>
+        (w.b.comp === not?.id && w.b.pin === "in") || (w.a.comp === not?.id && w.a.pin === "in"),
+    ),
+  ).toBe(false);
+});
+
 test("placing a tunnel does not auto-wire from the placement click", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();

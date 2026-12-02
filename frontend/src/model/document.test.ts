@@ -670,6 +670,44 @@ describe("wire ops", () => {
     ).toThrow("missing wire 99");
   });
 
+  it("retargets one wire end and keeps the other", () => {
+    const doc = CircuitDocument.create();
+    const c = 0;
+    const and = doc.addComponent(c, { type: "gate.and", pos: [0, 0] });
+    const not = doc.addComponent(c, { type: "gate.not", pos: [10, 0] });
+    const tunnel = doc.addComponent(c, { type: "wiring.tunnel", pos: [15, 5] });
+    doc.addWire(c, {
+      a: { comp: tunnel, pin: "local" },
+      b: { comp: not, pin: "in" },
+      points: [
+        [18, 6],
+        [10, 1],
+      ],
+    });
+    doc.retargetWireEnd(
+      c,
+      0,
+      "b",
+      { comp: and, pin: "out" },
+      [
+        [18, 6],
+        [5, 2],
+        [5, 1.5],
+      ],
+      "move:tunnel",
+    );
+    const w = doc.circuit(c).wires[0];
+    expect(w.a).toEqual({ comp: tunnel, pin: "local" });
+    expect(w.b).toEqual({ comp: and, pin: "out" });
+    expect(w.points).toEqual([
+      [18, 6],
+      [5, 2],
+      [5, 1.5],
+    ]);
+    doc.undo();
+    expect(doc.circuit(c).wires[0].b).toEqual({ comp: not, pin: "in" });
+  });
+
   it("removeWires cascades through junction chains", () => {
     const { doc, c, w0 } = fixture();
     doc.removeWires(c, new Set([w0]));
