@@ -17,6 +17,7 @@ import type { DocScene, Hit, SceneOverlay, SceneWarning, WireHit } from "./docSc
 import { tunnelLabel, generatedWireSet, tunnelLabels } from "./tunnels";
 import { cleanPolyline, dirVector, perpendicularDirs, routeLeg, type LegEnd } from "./route";
 import { nextValueCardMode, VALUE_CARD_MODES, type ValueCardMode } from "../lib/radix";
+import { traceToTerminal } from "../lib/debugTrace";
 
 /** Always-on trace for tunnel drop gestures (temporary field diagnostics). */
 const TUNNEL_DEBUG = true;
@@ -24,8 +25,7 @@ const TUNNEL_DEBUG = true;
 function tunnelDebug(event: string, data: Record<string, unknown>): void {
   if (!TUNNEL_DEBUG) return;
   const line = { event, at: new Date().toISOString(), ...data };
-  // eslint-disable-next-line no-console
-  console.info("[tunnel-drop]", line);
+  traceToTerminal("tunnel-drop", line);
   const w = globalThis as unknown as { __tunnelDebug?: Record<string, unknown>[] };
   const log = (w.__tunnelDebug ??= []);
   log.push(line);
@@ -359,7 +359,9 @@ export class ToolMachine {
     private readonly selection: SelectionModel,
     private readonly circuitIdx: () => number,
     private readonly onChange: () => void,
-  ) {}
+  ) {
+    traceToTerminal("tool-machine-ready", { build: "tunnel-drop-trace-v1" });
+  }
 
   // ---- external triggers ----
 
@@ -448,6 +450,11 @@ export class ToolMachine {
   // ---- pointer input ----
 
   down(world: Vec2, info: PointerInfo): void {
+    this.downInner(world, info);
+    traceToTerminal("pointer-down", this.pointerTrace(world, info));
+  }
+
+  private downInner(world: Vec2, info: PointerInfo): void {
     if (info.button === 2) {
       // Idle right-click on a subcircuit instance opens its definition.
       // Otherwise right-click is the universal cancel — and, with nothing in
@@ -948,6 +955,18 @@ export class ToolMachine {
   }
 
   up(info: PointerInfo, world?: Vec2): void {
+    traceToTerminal("pointer-up", {
+      at: world === undefined ? null : { x: world.x, y: world.y },
+      before: world === undefined ? null : this.pointerTrace(world, info),
+    });
+    this.upInner(info, world);
+    traceToTerminal("pointer-up-done", {
+      wiring: this.wiring?.from ?? null,
+      drag: this.drag.kind,
+    });
+  }
+
+  private upInner(info: PointerInfo, world?: Vec2): void {
     if (info.button !== 0) return;
     if (this.pressButton !== null) {
       // Release the momentary button. If it never became a drag, the same
@@ -1244,6 +1263,35 @@ export class ToolMachine {
                   .map((p) => ({ ...p, type: typeOf(p.compId) })),
         };
       }),
+    };
+  }
+
+  /** A compact snapshot of what a pointer event sees (field diagnostics). */
+  private pointerTrace(world: Vec2, info: PointerInfo): Record<string, unknown> {
+    const c = this.doc.circuit(this.circuitIdx());
+    const pin = this.scene.pickPin(world);
+    const wire = this.scene.pickWire(world);
+    const comp = this.scene.pickComponent(world);
+    const compDef = comp === null ? undefined : c.components.find((x) => x.id === comp.compId);
+    const drag = this.drag as { start?: Vec2; applied?: Vec2 };
+    return {
+      world: { x: world.x, y: world.y },
+      button: info.button,
+      shift: info.shiftKey,
+      ctrl: info.ctrlKey,
+      pin,
+      wire:
+        wire === null
+          ? null
+          : { wireIdx: wire.wireIdx, segment: wire.segment, point: wire.point, label: wire.label },
+      component: comp === null ? null : { id: comp.compId, type: compDef?.type, pos: compDef?.pos },
+      wiringFrom: this.wiring?.from ?? null,
+      placing: this.placing === null ? null : this.placing.type,
+      dragKind: this.drag.kind,
+      dragStart: drag.start ?? null,
+      dragApplied: drag.applied ?? null,
+      selectedComponents: [...this.selection.components],
+      selectedWires: [...this.selection.wires],
     };
   }
 

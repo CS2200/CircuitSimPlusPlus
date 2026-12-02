@@ -102,13 +102,19 @@ fn load_circuit(
     Ok(result)
 }
 
+/// TEMPORARY field diagnostics: print a frontend trace line to the terminal.
+/// Used while chasing a tunnel-drop bug; remove once the gesture is fixed.
+#[tauri::command]
+fn debug_trace(message: String) {
+    eprintln!("[frontend] {message}");
+}
+
 /// Write an exported canvas image (`data:image/png;base64,…`) to `path`.
 ///
 /// The canvas lives in the webview, so the bytes arrive as a data URL; the
 /// shell owns the filesystem, exactly like `save_circuit` (§U6).
 #[tauri::command]
-fn save_image(path: String, data_url: String) -> Result<(), String> {
-    use base64::Engine as _;
+fn save_image(path: String, data_url: String) -> Result<(), String> {    use base64::Engine as _;
     let encoded = data_url
         .split_once(',')
         .map(|(_, b)| b)
@@ -526,6 +532,7 @@ pub fn run() {
             load_circuit,
             save_circuit,
             save_image,
+            debug_trace,
             sim_play,
             sim_pause,
             sim_set_pause_on_unknown,
