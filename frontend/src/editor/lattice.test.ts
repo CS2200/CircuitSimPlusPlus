@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { compPins } from "./catalog";
+import { compLayout } from "./layout";
 import { CircuitDocument } from "../model/document";
+import type { CsxComponent } from "../model/csx";
 
 /**
  * Pins are the connection points, so every pin offset must sit on the shared
@@ -60,6 +62,10 @@ const ATTRS: Record<string, unknown>[] = [
   { inputBits: 4 },
   { inputBits: 8 },
   { bitsize: 8 },
+  { bitsize: 16 },
+  { bitsize: 32 },
+  { bitsize: 32, radix: "bin" },
+  { bitsize: 32, radix: "dec" },
   { splits: 4 },
   { select: 1 },
   { select: 2 },
@@ -82,6 +88,36 @@ describe("pin geometry — connection lattice", () => {
         for (const p of pins) {
           if (!onLattice(p.dx) || !onLattice(p.dy)) {
             bad.push(`${type} ${JSON.stringify(attrs)} ${p.name} = (${p.dx}, ${p.dy})`);
+          }
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("every part's pins stay on the 0.5 grid in every rotation", () => {
+    const bad: string[] = [];
+    for (const type of TYPES) {
+      for (const attrs of ATTRS) {
+        let pins;
+        try {
+          pins = compPins({ type, attrs }, []);
+        } catch {
+          continue; // attrs not valid for this type — skip that combination
+        }
+        if (pins.length === 0) continue;
+        for (const rot of ["E", "S", "W", "N"] as const) {
+          const comp: CsxComponent = {
+            id: "c",
+            type,
+            pos: [0, 0],
+            rot,
+            ...(Object.keys(attrs).length > 0 && { attrs }),
+          };
+          for (const p of compLayout(comp).pins) {
+            if (!onLattice(p.x) || !onLattice(p.y)) {
+              bad.push(`${type} ${JSON.stringify(attrs)} ${rot} ${p.name} = (${p.x}, ${p.y})`);
+            }
           }
         }
       }

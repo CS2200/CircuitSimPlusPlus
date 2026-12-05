@@ -1125,6 +1125,7 @@ describe("normalizePinEnds (healing a file written against older symbol sizes)",
         return { pos: [20, 1] as [number, number], facing: "W" as const };
       }
       if (comp.type !== "wiring.constant" || pin !== "out") return null;
+      // 7.8 is the pre-fix 0.05 readout width of a 32-bit hex constant.
       return { pos: [7.8, 1] as [number, number], facing: "E" as const };
     };
     return doc;

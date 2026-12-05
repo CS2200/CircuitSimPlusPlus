@@ -243,6 +243,13 @@ function boxSpec(
  * The readout is drawn at size 1 in a box `w` wide, of which `fitValueLine`
  * gives the text `0.86 × w`; a character is 0.62 units, so the digits need
  * `0.72 × chars` and the rest is air, so text never touches the edge.
+ *
+ * The width is rounded UP to a whole grid unit. The pin rides the body's right
+ * edge, so a fractional width puts it off the connection lattice; worse, a
+ * width like 3.5 has its centre at 1.75, and a 90° rotation moves the pin to a
+ * quarter coordinate (and the old 0.05 tick could put it at 4.9/7.8). Whole-unit
+ * bodies keep every pin on the 0.5 lattice in all four rotations; the extra
+ * space is symmetric air around the centred readout.
  */
 export function readoutWidth(bits: number, radix: unknown): number {
   const b = Math.min(32, Math.max(1, bits));
@@ -251,7 +258,7 @@ export function readoutWidth(bits: number, radix: unknown): number {
   const chars =
     radix === "bin" ? 2 + b : radix === "dec" ? Math.ceil(b * Math.log10(2)) : 2 + hexWidthFor(b);
   const w = chars * 0.72 + 0.6;
-  return Math.max(3, Math.round(w * 20) / 20); // to a tidy 0.05
+  return Math.max(3, Math.ceil(w));
 }
 
 /** A pin's body width: its value's readout, whole units, never under 3 (§99). */

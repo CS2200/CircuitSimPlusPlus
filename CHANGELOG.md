@@ -14,6 +14,13 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Component pins stay on the connection lattice.** A value readout used to
+  size a constant/probe body to 0.05 grid units, so a wide constant's `out` pin
+  could sit at x = 4.9/7.8 (and a rotated fractional body could put it at a
+  quarter). Bodies now round up to whole grid units, so every pin is on the 0.5
+  lattice in all four rotations. Existing files re-anchor stale wire ends on
+  load (`normalizePinEnds`). The extra space is symmetric padding around the
+  centred readout; the pin stays on the body edge.
 - **Toasts stop piling up.** Repeated saves (Ctrl+S) stacked `Saved …`
   notifications until they covered the right edge of the window. The stack now
   keeps the newest five and drops the oldest as new ones arrive.

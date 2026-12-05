@@ -129,11 +129,14 @@ describe("properties coverage (UI_OVERHAUL §18)", () => {
     expect(w("wiring.constant", { bitsize: 1 })).toBe(3);
     expect(w("wiring.constant", { bitsize: 4 })).toBe(3);
     // 8 bits is one hex digit more, so the box grows a little — this is the
-    // mismatch the screenshot showed, two widths drawn identically.
-    expect(w("wiring.constant", { bitsize: 8 })).toBe(3.5);
-    expect(w("wiring.constant", { bitsize: 32 })).toBe(7.8); // 0x00000000
-    expect(w("wiring.constant", { bitsize: 32, radix: "bin" })).toBe(25.1); // 32 bits
-    expect(w("wiring.constant", { bitsize: 32, radix: "dec" })).toBe(7.8); // 10 digits
+    // mismatch the screenshot showed, two widths drawn identically. Widths are
+    // whole grid units so the pin (on the right edge) stays on the 0.5 lattice
+    // in every rotation.
+    expect(w("wiring.constant", { bitsize: 8 })).toBe(4);
+    expect(w("wiring.constant", { bitsize: 16 })).toBe(5);
+    expect(w("wiring.constant", { bitsize: 32 })).toBe(8); // 0x00000000
+    expect(w("wiring.constant", { bitsize: 32, radix: "bin" })).toBe(26); // 32 bits
+    expect(w("wiring.constant", { bitsize: 32, radix: "dec" })).toBe(8); // 10 digits
     expect(w("wiring.probe", { bitsize: 32 })).toBe(w("wiring.constant", { bitsize: 32 }));
   });
 
