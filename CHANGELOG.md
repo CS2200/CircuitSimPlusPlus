@@ -14,6 +14,12 @@ stand in for a changelog.
 
 ### Fixed
 
+- **A tunnel tag reads as attached.** The short port lead was drawn in the
+  net's state colour, so an unknown net (or a fresh, unwired group) put a red
+  “X” pill right where the tag should look connected; a redundant local-pin
+  marker also blunted the pennant's point. The structural stem now uses the
+  tag's neutral outline colour, the local marker is hidden, and leads longer
+  than one grid unit remain ordinary state-coloured copper.
 - **Component pins stay on the connection lattice.** A value readout used to
   size a constant/probe body to 0.05 grid units, so a wide constant's `out` pin
   could sit at x = 4.9/7.8 (and a rotated fractional body could put it at a

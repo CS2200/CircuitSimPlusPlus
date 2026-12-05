@@ -425,7 +425,10 @@ Pasting a clocked part uses the same path.
   (a half cell on odd-height gates). A tunnel dropped there is therefore always
   half a cell away; the canvas draws the port's local lead **above the parts and
   pin markers** so that short connection is visible rather than hidden under the
-  target's body.
+  target's body. That structural stem is drawn in the tag's neutral outline
+  colour (not the net's X/high/low state), and the redundant local pin marker is
+  hidden so the pennant's point stays sharp. A lead longer than one grid unit is
+  ordinary copper and keeps its state colour.
 - The tag's point is anchored at the clicked grid intersection (rather than the
   body centre), so placing it is predictable.
 - The new port starts with an **empty label**, so it is ungrouped and blinks like an

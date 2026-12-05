@@ -1126,7 +1126,7 @@ export class DocScene {
    * 0.5-cell connection to a half-grid pin (gate outputs sit at h/2) is visible
    * instead of disappearing under the target's body.
    */
-  private tunnelLeads: { wire: number; a: Vec2; b: Vec2 }[] = [];
+  private tunnelLeads: { wire: number; comp: string; a: Vec2; b: Vec2 }[] = [];
   /** Tunnel ports/groups with an editor-invalid state, blinking on the canvas. */
   private tunnelInvalid = new Set<string>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
@@ -1204,14 +1204,24 @@ export class DocScene {
           w.a.pin === "local" &&
           this.compsById.get(w.a.comp)?.type === "wiring.tunnel"
         ) {
-          this.tunnelLeads.push({ wire: i, a: p2v(w.points[0]), b: p2v(w.points[1]) });
+          this.tunnelLeads.push({
+            wire: i,
+            comp: w.a.comp,
+            a: p2v(w.points[0]),
+            b: p2v(w.points[1]),
+          });
         }
         if (
           isPinEndpoint(w.b) &&
           w.b.pin === "local" &&
           this.compsById.get(w.b.comp)?.type === "wiring.tunnel"
         ) {
-          this.tunnelLeads.push({ wire: i, a: p2v(w.points[n - 1]), b: p2v(w.points[n - 2]) });
+          this.tunnelLeads.push({
+            wire: i,
+            comp: w.b.comp,
+            a: p2v(w.points[n - 1]),
+            b: p2v(w.points[n - 2]),
+          });
         }
       }
     });
@@ -1956,6 +1966,10 @@ export class DocScene {
       // (UI_OVERHAUL §50).
       for (const p of layout.pins) {
         if (!pinShown(comp, p.name)) continue; // §93: hidden clk/rst pins
+        // A tunnel's tag POINT is its terminal; a pin marker there would blunt
+        // the pennant and hide the very place that connects. The lead pass
+        // below draws the stem instead.
+        if (comp.type === "wiring.tunnel" && p.name === "local") continue;
         const dot = { x: p.x, y: p.y };
         if (p.kind === "out") outDots.push(dot);
         else if (p.kind === "in") inDots.push(dot);
@@ -2597,14 +2611,18 @@ export class DocScene {
     if (this.tunnelLeads.length > 0) {
       for (const lead of this.tunnelLeads) {
         if (samePoint(lead.a, lead.b)) continue;
-        const simVal = sim?.valueForWire(lead.wire);
-        const stroke =
-          simVal !== undefined
-            ? theme.wire[wireValueState(simVal)]
-            : mixHex(theme.bg, theme.bus[0], 0.9);
+        // Only the structural gap at the port is re-styled; once the lead is a
+        // real run it is ordinary copper and keeps its state colour.
+        if (Math.hypot(lead.b.x - lead.a.x, lead.b.y - lead.a.y) > 1.25) continue;
+        // The stem is part of the PORT, not a signal run: draw it in the tag's
+        // own neutral outline colour. State-colouring a half-cell structural
+        // lead made an unknown net (or a fresh, unwired group) look like a red
+        // X-marked break exactly where the tag should read as attached.
+        const selected = selection.hasComponent(lead.comp);
+        const stroke = selected ? theme.accent : mixHex(theme.bg, theme.textDim, 0.7);
         renderer.drawPath(polylinePath([lead.a, lead.b]), {
           stroke,
-          lineWidth: Math.max(WIRE_W * 1.6, wireWidthForBits(this.wireBits[lead.wire] ?? 1)),
+          lineWidth: WIRE_W,
         });
       }
       renderer.flush();
