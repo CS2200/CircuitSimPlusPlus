@@ -1353,6 +1353,30 @@ export class DocScene {
       : { kind: "pin", compId: best.compId, pin: best.pin, pos: best.pos };
   }
 
+  /**
+   * Every visible pin within `tol` of a point (nearest excluded component). Used
+   * by auto-connect: two parts placed pin-to-pin can have several coincident
+   * pairs, so this returns all of them, not just the nearest.
+   */
+  pinsAt(
+    world: Vec2,
+    tol: number,
+    excludeCompId?: string,
+  ): { compId: string; pin: string; pos: Vec2 }[] {
+    const out: { compId: string; pin: string; pos: Vec2 }[] = [];
+    for (const [id, layout] of this.layouts) {
+      if (id === excludeCompId) continue;
+      const comp = this.compsById.get(id);
+      for (const p of layout.pins) {
+        if (comp !== undefined && !pinShown(comp, p.name)) continue;
+        if (Math.hypot(world.x - p.x, world.y - p.y) <= tol) {
+          out.push({ compId: id, pin: p.name, pos: { x: p.x, y: p.y } });
+        }
+      }
+    }
+    return out;
+  }
+
   /** Nearest pin of ONE component (drop-on-part wiring, UI_OVERHAUL §13). */
   nearestPinOf(compId: string, world: Vec2): { pin: string; pos: Vec2 } | null {
     const layout = this.layouts.get(compId);

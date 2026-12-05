@@ -423,9 +423,9 @@ Pasting a clocked part uses the same path.
   nudge; the drop target is read from both the release point and the tag point.
 - Component positions and **every registry pin** are whole grid units, so a
   tunnel can be positioned with its point exactly on a pin. A wire whose two pin
-  ends coincide still needs a non-degenerate polyline (the route invariant), so
-  it gets a half-cell spur that points **into the tag body**; the component
-  paints over it and the tag point itself is the visible contact. The stem is
+  ends coincide is the canonical structural short: a two-point wire at that one
+  coordinate (the netlist unions its endpoints, the canvas draws no copper), so
+  the tag point itself is the visible contact. The stem is
   only drawn for a short non-coincident lead, in the tag's neutral outline
   colour (not the net's X/high/low state), and the redundant local pin marker is
   hidden so the pennant's point stays sharp. A lead longer than one grid unit is

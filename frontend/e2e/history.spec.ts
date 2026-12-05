@@ -26,13 +26,16 @@ async function doc(page: Page): Promise<CsxDoc> {
   );
 }
 
-/** Place one AND gate at the canvas center (dirty-ifies the document). */
-async function placeAndGate(page: Page): Promise<void> {
+/**
+ * Place one AND gate (dirty-ifies the document). `offsetPx` moves the second
+ * copy sideways so two versions differ by a PART, not by auto-connected pins.
+ */
+async function placeAndGate(page: Page, offsetPx = 0): Promise<void> {
   await page.locator('[data-group="Gates"]').click();
   await page.getByRole("button", { name: "AND", exact: true }).click();
   const box = await page.locator("canvas.circuit-canvas").boundingBox();
   if (box === null) throw new Error("canvas not visible");
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.click(box.x + box.width / 2 + offsetPx, box.y + box.height / 2);
   await page.keyboard.press("Escape");
 }
 
@@ -76,7 +79,7 @@ test("version history: previews switch with the selection, and Restore applies o
 
   await placeAndGate(page);
   await saveAs(page); // version 1 — one component
-  await placeAndGate(page);
+  await placeAndGate(page, 200);
   await saveAs(page); // version 2 — two components
 
   const drawer = await openHistory(page);
@@ -138,7 +141,7 @@ test("the history view owns the viewport, marks a version's changes and copies t
   await page.goto("/");
   await placeAndGate(page);
   await saveAs(page); // version 1 — one gate
-  await placeAndGate(page);
+  await placeAndGate(page, 200);
   await saveAs(page); // version 2 — two gates
 
   // Drop a gate, so the newest SAVED version has a part the open document does

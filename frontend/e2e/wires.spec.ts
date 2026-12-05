@@ -315,6 +315,125 @@ test("a tunnel dropped with its point on an output pin touches it exactly", asyn
   expect(c.wires[0].points.at(-1)).toEqual([5, 2]);
 });
 
+test("placing a constant whose output lands on a gate input connects it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+
+  // Default constant is 3x2: body (-3,0) puts `out` exactly on AND.in0 (0,1).
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /const/i }).click();
+  await clickWorld(page, -1.5, 1);
+  await page.keyboard.press("Escape");
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string }[];
+    wires: { a: { comp?: string; pin?: string }; b: { comp?: string; pin?: string } }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const konst = c.components.find((x) => x.type === "wiring.constant");
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: konst?.id, pin: "out" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "in0" });
+});
+
+test("dragging a constant from the palette onto a gate input connects it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+
+  await page.locator('[data-group="Wiring"]').hover();
+  const item = page.locator(".palette-item", { hasText: /const/i });
+  const canvas = page.locator("canvas.circuit-canvas");
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("canvas not visible");
+  // Drop center (-1.5,1) puts the 3x2 body at (-3,0): `out` lands on AND.in0.
+  const target = await world(page, -1.5, 1);
+  await item.dragTo(canvas, {
+    targetPosition: { x: target.x - box.x, y: target.y - box.y },
+  });
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string }[];
+    wires: { a: { comp?: string; pin?: string }; b: { comp?: string; pin?: string } }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const konst = c.components.find((x) => x.type === "wiring.constant");
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: konst?.id, pin: "out" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "in0" });
+});
+
+test("lining up two splitters connects every coincident pin pair", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-group="Wiring"]').hover();
+  // Left splitter at body (0,0); right one starts at (9,0) and is rotated West.
+  await page.locator(".palette-item", { hasText: /split/i }).click();
+  await clickWorld(page, 1, 3);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /split/i }).click();
+  await clickWorld(page, 10, 3);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("r");
+  await page.keyboard.press("r");
+
+  // Drag the right splitter left so its taps meet the left splitter's taps.
+  const from = await world(page, 10, 3);
+  const to = await world(page, 3, 3);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string; pos: [number, number]; rot: string }[];
+    wires: unknown[];
+  };
+  const splitters = c.components.filter((x) => x.type === "wiring.splitter");
+  expect(splitters).toHaveLength(2);
+  expect(splitters.map((x) => x.pos)).toContainEqual([2, 0]);
+  // Both splitters have four taps; West mirrors the right one, so all four
+  // rows coincide and each pair gets a lead.
+  expect(c.wires).toHaveLength(4);
+});
+
+test("dragging a constant so its output meets a gate input connects it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /const/i }).click();
+  await clickWorld(page, 10, 8); // body (9,7), out (12,8)
+  await page.keyboard.press("Escape");
+
+  // Move the body to (-3,2): out lands on AND.in1 (0,3), the lower input.
+  const from = await world(page, 10, 8);
+  const to = await world(page, -2, 3);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 15 });
+  await page.mouse.up();
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string; pos: [number, number] }[];
+    wires: { a: { comp?: string; pin?: string }; b: { comp?: string; pin?: string } }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const konst = c.components.find((x) => x.type === "wiring.constant");
+  expect(konst?.pos).toEqual([-3, 2]);
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: konst?.id, pin: "out" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "in1" });
+});
+
 test("placing a tunnel does not auto-wire from the placement click", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();

@@ -3,7 +3,7 @@ import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire, Rotation } from ".
 import { isJoinEndpoint, isPinEndpoint } from "../model/csx";
 import type { SelectionModel } from "../model/selection";
 import { snap, snapPoint } from "../render/camera";
-import { compPins, compSize, gateInputCount, negateList } from "./catalog";
+import { compPins, compSize, gateInputCount, negateList, pinShown } from "./catalog";
 import {
   applyClockDefaults,
   applyPasteDefaults,
@@ -176,18 +176,67 @@ function sameVec(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
 }
 
-/** Unit direction from a tunnel tag's point INTO its body (for a hidden spur). */
-function tagBodyDirection(rot: Rotation): Vec2 {
-  switch (rot) {
-    case "E":
-      return { x: -1, y: 0 };
-    case "W":
-      return { x: 1, y: 0 };
-    case "S":
-      return { x: 0, y: -1 };
-    case "N":
-      return { x: 0, y: 1 };
+/** How close a dropped pin must be to another pin/wire to auto-connect. */
+const AUTO_CONNECT_TOL = 0.1;
+
+/** A non-degenerate lead from `a` to `b`; a coincident pair stays a 2-point short. */
+function structuralLead(a: Vec2, b: Vec2): [number, number][] {
+  if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
+    // Two coincident pins ARE the connection. A two-point wire at one coordinate
+    // is the canonical short: the netlist unions its endpoints, the renderer
+    // draws nothing, and the pins visibly touch. (The route check allows this
+    // one structural zero-length case.)
+    return [
+      [a.x, a.y],
+      [b.x, b.y],
+    ];
   }
+  if (a.x === b.x || a.y === b.y) {
+    return [
+      [a.x, a.y],
+      [b.x, b.y],
+    ];
+  }
+  // Orthogonal detour (wires never run diagonally).
+  return [
+    [a.x, a.y],
+    [b.x, a.y],
+    [b.x, b.y],
+  ];
+}
+
+function samePinEnd(a: CsxEndpoint, b: CsxEndpoint): boolean {
+  return isPinEndpoint(a) && isPinEndpoint(b) && a.comp === b.comp && a.pin === b.pin;
+}
+
+/** Stable key for one endpoint in a planned connection. */
+function endpointKey(e: CsxEndpoint): string {
+  if (isPinEndpoint(e)) return `p:${e.comp}:${e.pin}`;
+  if (isJoinEndpoint(e)) return `j:${e.join.wire}:${e.join.segment}`;
+  return `f:${e.free[0]}:${e.free[1]}`;
+}
+
+function pairKey(a: CsxEndpoint, b: CsxEndpoint): string {
+  return [endpointKey(a), endpointKey(b)].sort().join("|");
+}
+
+/** Does an existing wire directly join these two pins? */
+function wireConnectsPins(c: CsxCircuit, a: CsxEndpoint, b: CsxEndpoint): boolean {
+  return c.wires.some(
+    (w) => (samePinEnd(w.a, a) && samePinEnd(w.b, b)) || (samePinEnd(w.a, b) && samePinEnd(w.b, a)),
+  );
+}
+
+/** Is this pin already an endpoint of, or branched onto, the given wire? */
+function pinOnWire(c: CsxCircuit, pin: CsxEndpoint, wireIdx: number): boolean {
+  const target = c.wires[wireIdx];
+  if (target === undefined) return true;
+  if (samePinEnd(target.a, pin) || samePinEnd(target.b, pin)) return true;
+  return c.wires.some(
+    (w) =>
+      [w.a, w.b].some((e) => samePinEnd(e, pin)) &&
+      [w.a, w.b].some((e) => isJoinEndpoint(e) && e.join.wire === wireIdx),
+  );
 }
 
 /** True when two endpoints name the same pin or the same wire junction. */
@@ -499,6 +548,9 @@ export class ToolMachine {
         placeKey,
       );
       applyClockDefaults(this.doc, this.circuitIdx(), placed, placeKey);
+      // A part placed on a pin/wire connects the same way a dragged one does.
+      // (Tunnels are excluded: a placed port stays floating by design.)
+      this.autoConnectPlaced(placed, placeKey);
       // Select what was just placed: the natural follow-up is to rotate, edit
       // or wire it, and R/arrows/Delete act on the selection (UI_OVERHAUL §23).
       this.selection.set([placed], []);
@@ -1044,7 +1096,15 @@ export class ToolMachine {
     const movedComponent =
       this.drag.kind === "dragging" && (this.drag.applied.x !== 0 || this.drag.applied.y !== 0);
     this.drag = { kind: "idle" };
-    if (movedComponent || (dragged && wasComponentDrag)) this.attachMovedTunnels(world);
+    if (movedComponent || (dragged && wasComponentDrag)) {
+      this.attachMovedTunnels(world);
+      // Any moved part that lands pin-on-pin (or pin-on-wire) connects, not
+      // just tunnels. Same undo key as the move.
+      this.autoConnectIds(
+        this.selection.components,
+        `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`,
+      );
+    }
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
     if (dragged && fromWire !== null) this.deselectWires();
@@ -1062,37 +1122,9 @@ export class ToolMachine {
   private attachMovedTunnels(release?: Vec2): void {
     const c = this.doc.circuit(this.circuitIdx());
     const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
-    const leadFor =
-      (into: Vec2) =>
-      (a: Vec2, b: Vec2): [number, number][] => {
-        // A tag point already on the target pin still needs a real polyline (the
-        // route harness rejects zero-length segments), so give the contact a small
-        // half-cell spur. It points INTO the tag body, where the component is
-        // painted over it — the tag itself is the visible contact.
-        if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
-          return [
-            [a.x, a.y],
-            [a.x + into.x * 0.5, a.y + into.y * 0.5],
-            [b.x, b.y],
-          ];
-        }
-        if (a.x === b.x || a.y === b.y) {
-          return [
-            [a.x, a.y],
-            [b.x, b.y],
-          ];
-        }
-        // Orthogonal detour (wires never run diagonally).
-        return [
-          [a.x, a.y],
-          [b.x, a.y],
-          [b.x, b.y],
-        ];
-      };
     for (const id of this.selection.components) {
       const comp = c.components.find((x) => x.id === id);
       if (comp === undefined || comp.type !== "wiring.tunnel") continue;
-      const lead = leadFor(tagBodyDirection(comp.rot ?? "E"));
       const local = this.scene.pinPosition(comp.id, "local");
       if (local === null) continue;
       const localWire = c.wires.findIndex((w) =>
@@ -1109,7 +1141,6 @@ export class ToolMachine {
           { comp: localPin.compId, pin: localPin.pin },
           localPin.pos,
           key,
-          lead,
         );
         continue;
       }
@@ -1124,7 +1155,6 @@ export class ToolMachine {
         { join: { wire: wire.wireIdx, segment: wire.segment } },
         wire.point,
         key,
-        lead,
       );
     }
   }
@@ -1141,9 +1171,8 @@ export class ToolMachine {
     target: CsxEndpoint,
     targetPos: Vec2,
     key: string,
-    lead: (a: Vec2, b: Vec2) => [number, number][],
   ): void {
-    const points = lead(local, targetPos);
+    const points = structuralLead(local, targetPos);
     if (wireIdx >= 0) {
       const wire = this.doc.circuit(this.circuitIdx()).wires[wireIdx];
       if (wire === undefined) return;
@@ -1161,6 +1190,77 @@ export class ToolMachine {
       { a: { comp: compId, pin: "local" }, b: target, points },
       key,
     );
+  }
+
+  /**
+   * Connect a component that was just placed or dropped from the palette: any
+   * of its pins that land exactly on another pin or wire grows a lead. A TUNNEL
+   * is deliberately excluded — placing a port leaves it floating; moving it is
+   * the connect gesture (see `attachMovedTunnels`).
+   */
+  autoConnectPlaced(compId: string, key?: string): void {
+    const comp = this.doc.circuit(this.circuitIdx()).components.find((x) => x.id === compId);
+    if (comp === undefined || comp.type === "wiring.tunnel") return;
+    this.autoConnectIds(new Set([compId]), key);
+  }
+
+  /**
+   * Auto-connect every coincident pin of the given components to another pin or
+   * to a wire under it. This is the "drop a part onto a pin" gesture: two
+   * splitters lined up pin-to-pin grow one lead per pair, and a constant/input
+   * dropped on a gate input grows the usual lead. Wires are added under the
+   * caller's coalesce key, so the move/placement and its leads are one undo.
+   */
+  private autoConnectIds(ids: ReadonlySet<string>, key?: string): void {
+    if (ids.size === 0) return;
+    const c = this.doc.circuit(this.circuitIdx());
+    const planned = new Set<string>();
+    const connections: { a: CsxEndpoint; b: CsxEndpoint; points: [number, number][] }[] = [];
+    const connectKey = key ?? `auto:${this.circuitIdx()}:${[...ids].sort().join(",")}`;
+    for (const id of ids) {
+      const comp = c.components.find((x) => x.id === id);
+      if (comp === undefined) continue;
+      for (const pin of compLayout(comp, this.doc.circuits).pins) {
+        if (!pinShown(comp, pin.name)) continue;
+        const a: CsxEndpoint = { comp: id, pin: pin.name };
+        const at = { x: pin.x, y: pin.y };
+        const targets = this.scene.pinsAt(at, AUTO_CONNECT_TOL, id);
+        let hitPin = false;
+        for (const target of targets) {
+          const b: CsxEndpoint = { comp: target.compId, pin: target.pin };
+          hitPin = true;
+          const pair = pairKey(a, b);
+          if (planned.has(pair) || wireConnectsPins(c, a, b)) continue;
+          // Already on the same net through other copper: a second wire would
+          // only add a loop.
+          const na = this.scene.netOfPin(id, pin.name);
+          const nb = this.scene.netOfPin(target.compId, target.pin);
+          if (na !== undefined && nb !== undefined && na === nb) continue;
+          planned.add(pair);
+          connections.push({ a, b, points: structuralLead(at, target.pos) });
+        }
+        if (hitPin) continue;
+        const wire = this.scene.pickWire(at, AUTO_CONNECT_TOL);
+        if (wire === null) continue;
+        if (pinOnWire(c, a, wire.wireIdx)) continue;
+        const b: CsxEndpoint = { join: { wire: wire.wireIdx, segment: wire.segment } };
+        const pair = pairKey(a, b);
+        if (planned.has(pair)) continue;
+        planned.add(pair);
+        connections.push({ a, b, points: structuralLead(at, wire.point) });
+      }
+    }
+    for (const connection of connections) {
+      try {
+        this.doc.addWire(
+          this.circuitIdx(),
+          { a: connection.a, b: connection.b, points: connection.points },
+          connectKey,
+        );
+      } catch {
+        // A stale join target is not worth aborting the other connections.
+      }
+    }
   }
 
   /** Clear the wire selection but keep selected components (UI_OVERHAUL §55). */

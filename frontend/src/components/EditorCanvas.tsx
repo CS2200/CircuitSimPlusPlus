@@ -440,12 +440,18 @@ export default forwardRef<
         report();
       },
       placeAt: (type, world, attrs) => {
-        doc.addComponent(sheetRef.current, {
-          type,
-          pos: [Math.round(world.x), Math.round(world.y)],
-          rot: "E",
-          ...(attrs !== undefined && { attrs }),
-        });
+        const key = `place:${nextPlaceSeq()}`;
+        const placed = doc.addComponent(
+          sheetRef.current,
+          {
+            type,
+            pos: [Math.round(world.x), Math.round(world.y)],
+            rot: "E",
+            ...(attrs !== undefined && { attrs }),
+          },
+          key,
+        );
+        tool.autoConnectPlaced(placed, key);
         bump();
       },
       cancel: () => {
@@ -549,6 +555,7 @@ export default forwardRef<
             key,
           );
           applyClockDefaults(doc, sheetRef.current, placed, key);
+          tool.autoConnectPlaced(placed, key);
           bump();
         }
       }}

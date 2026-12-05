@@ -104,6 +104,66 @@ describe("placing", () => {
   });
 });
 
+describe("auto-connect on place/move", () => {
+  it("connects a constant whose output lands on a gate input", () => {
+    const { doc, tool, and } = setup();
+    // Default constant is 3x2; at [7,10] its `out` is (10,11) = AND.in0.
+    const konst = doc.addComponent(0, { type: "wiring.constant", pos: [7, 10] });
+    tool.autoConnectPlaced(konst, "test-place");
+    const wires = doc.circuit(0).wires;
+    expect(wires).toHaveLength(1);
+    expect(wires[0].a).toEqual({ comp: konst, pin: "out" });
+    expect(wires[0].b).toEqual({ comp: and, pin: "in0" });
+    // A second pass is a no-op (the pair already has its wire).
+    tool.autoConnectPlaced(konst, "test-place");
+    expect(doc.circuit(0).wires).toHaveLength(1);
+  });
+
+  it("connects every coincident pin pair when two splitters line up", () => {
+    const { doc, tool, sync } = setup();
+    const attrs = { busBits: 2, splits: { a: [0], b: [1] } };
+    const left = doc.addComponent(0, {
+      type: "wiring.splitter",
+      pos: [0, 0],
+      rot: "E",
+      attrs,
+    });
+    sync(); // the left splitter must exist in the scene for the pin match
+    const right = doc.addComponent(0, {
+      type: "wiring.splitter",
+      pos: [2, 0],
+      rot: "W",
+      attrs,
+    });
+    tool.autoConnectPlaced(right, "split-place");
+    const wires = doc.circuit(0).wires;
+    expect(wires).toHaveLength(2);
+    const pairs = wires.map((w) => [w.a, w.b]);
+    // West rotation mirrors the taps: left.a meets right.b (and vice versa).
+    expect(pairs).toContainEqual([
+      { comp: right, pin: "a" },
+      { comp: left, pin: "b" },
+    ]);
+    expect(pairs).toContainEqual([
+      { comp: right, pin: "b" },
+      { comp: left, pin: "a" },
+    ]);
+    tool.autoConnectPlaced(right, "split-place");
+    expect(doc.circuit(0).wires).toHaveLength(2);
+  });
+
+  it("connects a constant moved onto a gate input", () => {
+    const { doc, tool, and } = setup();
+    const konst = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.moveComponents(0, new Set([konst]), { x: 7, y: 10 });
+    tool.autoConnectPlaced(konst, "test-move");
+    const wires = doc.circuit(0).wires;
+    expect(wires).toHaveLength(1);
+    expect(wires[0].a).toEqual({ comp: konst, pin: "out" });
+    expect(wires[0].b).toEqual({ comp: and, pin: "in0" });
+  });
+});
+
 describe("wiring", () => {
   it("routes pin → pin orthogonally with a facing escape + Z jog", () => {
     const { doc, tool, and, not } = setup();

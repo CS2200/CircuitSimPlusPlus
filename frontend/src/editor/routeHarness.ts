@@ -551,7 +551,16 @@ export function check(h: Harness, opts: { clear?: number } = {}): Violation[] {
         // bend". Reported so it is visible, tracked as a warning.
         push("diagonal-segment", "warn", `wire ${i} segment ${s} is not axis-aligned`, i);
       } else if (samePoint(pts[s], pts[s + 1])) {
-        push("zero-length-segment", "error", `wire ${i} segment ${s} has zero length`, i);
+        // Two coincident pins are a real connection: auto-connect stores the
+        // canonical short as a wire at one coordinate (the netlist unions its
+        // endpoints; the canvas draws nothing). Allow a wire whose EVERY point
+        // is that one coordinate when a pin anchors it; any other collapse is
+        // still an error.
+        const coincidentAttachment =
+          (isPinEndpoint(w.a) || isPinEndpoint(w.b)) && pts.every((p) => samePoint(p, pts[0]));
+        if (!coincidentAttachment) {
+          push("zero-length-segment", "error", `wire ${i} segment ${s} has zero length`, i);
+        }
       }
     }
     if (selfOverlaps(pts)) {

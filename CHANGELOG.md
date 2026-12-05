@@ -14,6 +14,12 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Dropping a part on a pin connects it.** Placing/dropping or moving a
+  non-tunnel part so one of its pins lands exactly on another pin — or on a
+  wire — now grows the lead automatically: a constant/input on a gate input, two
+  splitter banks lined up pin-for-pin (one lead per coincident pair), a register
+  output on a wire. Tunnels keep their rule (placement floats; moving onto a pin
+  connects). The leads and the move/placement are one undo step.
 - **Palette drag previews stay small.** WebKit could rasterize a dragged tile's
   SVG at its intrinsic size, which showed the TUNNEL as a giant tag while
   dragging it out of the palette. Every palette tile now gives the browser an
@@ -29,10 +35,11 @@ stand in for a changelog.
   need a nudge. Positions stay integers and existing files re-anchor stale wire
   ends on load (`normalizePinEnds`); no file-format change is required.
 - **A tunnel tag can touch its pin.** With every pin integral, the tag point can
-  sit exactly on an output/input. A coincident pin-to-pin lead gets a half-cell
-  spur that points into the tag body (hidden by the component) rather than a
-  visible stub; the local-pin marker is hidden, and a short non-coincident lead
-  uses the tag's neutral outline colour. The old red "X" stem is gone.
+  sit exactly on an output/input. A coincident pin-to-pin lead is a two-point
+  wire at that one coordinate (a structural short: the netlist unions its ends,
+  the canvas draws no copper, and the tag/pin itself is the contact); the
+  local-pin marker is hidden, and a short non-coincident lead uses the tag's
+  neutral outline colour. The old red "X" stem is gone.
 - **Toasts stop piling up.** Repeated saves (Ctrl+S) stacked `Saved …`
   notifications until they covered the right edge of the window. The stack now
   keeps the newest five and drops the oldest as new ones arrive.
