@@ -14,6 +14,10 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Palette drag previews stay small.** WebKit could rasterize a dragged tile's
+  SVG at its intrinsic size, which showed the TUNNEL as a giant tag while
+  dragging it out of the palette. Every palette tile now gives the browser an
+  explicit 28 px drag image built from the same icon.
 - **Every component pin is on a whole grid unit.** Component origins are
   integers, so a half/fractional pin could never be reached exactly by a tunnel
   (or any part). Gates now use an even height with integer input rows; muxes,

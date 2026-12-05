@@ -1890,6 +1890,25 @@ input[type="number"] {
   margin-bottom: 12px;
 }
 
+/* Explicit palette drag image (see App.tsx): a small fixed-size icon, so a
+ * WebKit drag snapshot can never balloon an SVG to its intrinsic size. */
+.palette-drag-image {
+  position: fixed;
+  top: -100px;
+  left: -100px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+}
+
+.palette-drag-image svg {
+  width: 28px;
+  height: 28px;
+}
+
 .palette-item {
   display: flex;
   align-items: center;

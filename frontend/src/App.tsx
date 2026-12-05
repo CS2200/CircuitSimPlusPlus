@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type DragEvent,
 } from "react";
 import { PULSE_MS } from "./sim/pulses";
 import AppHeader from "./components/AppHeader";
@@ -2179,6 +2180,29 @@ export default function App() {
   const docTitle = filePath === null ? "(unsaved)" : baseName(filePath);
 
   /**
+   * WebKit (the Tauri webview) snapshots a dragged tile from its SVG child and
+   * can use the SVG's intrinsic size instead of its laid-out size — reported as
+   * a "giant tunnel" when dragging the TUNNEL tile out of the palette. Give the
+   * drag an explicit small image built from the same icon; this is stable in
+   * every engine and keeps every tile's preview the same size.
+   */
+  const setPaletteDragImage = (e: DragEvent<HTMLButtonElement>): void => {
+    const icon = e.currentTarget.querySelector("svg.comp-icon");
+    if (icon === null) return;
+    const holder = document.createElement("div");
+    holder.className = "palette-drag-image";
+    holder.style.color = getComputedStyle(e.currentTarget).color;
+    const clone = icon.cloneNode(true) as SVGElement;
+    clone.setAttribute("width", "28");
+    clone.setAttribute("height", "28");
+    holder.appendChild(clone);
+    document.body.appendChild(holder);
+    e.dataTransfer?.setDragImage(holder, 14, 14);
+    // The browser snapshots the image during the event; clean up right after.
+    window.setTimeout(() => holder.remove(), 0);
+  };
+
+  /**
    * One palette tile (UI_OVERHAUL §94): the same button whether it sits in its
    * own group or in a search result, where `note` names the group it came from.
    */
@@ -2201,6 +2225,7 @@ export default function App() {
           )
         }
         onDragStart={(e) => {
+          setPaletteDragImage(e);
           e.dataTransfer.setData("text/x-csx-type", item.type);
           if (item.attrs !== undefined) {
             e.dataTransfer.setData("text/x-csx-attrs", JSON.stringify(item.attrs));
@@ -2231,6 +2256,7 @@ export default function App() {
         editorRef.current?.startPlacing("subcircuit", e.shiftKey, { circuit: c.name })
       }
       onDragStart={(e) => {
+        setPaletteDragImage(e);
         e.dataTransfer.setData("text/x-csx-type", "subcircuit");
         e.dataTransfer.setData("text/x-csx-attrs", JSON.stringify({ circuit: c.name }));
       }}
