@@ -30,6 +30,7 @@ import {
   compSize,
   compSpec,
   gateInputCount,
+  gateInputRow,
   isMultiInputGate,
   pinShown,
   typeDisplayName,
@@ -1122,11 +1123,12 @@ export class DocScene {
   private generatedWires = new Set<number>();
   private generatedByLabel = new Map<string, Set<number>>();
   /**
-   * The short lead at a tunnel's `local` pin. It is redrawn over the parts so a
-   * 0.5-cell connection to a half-grid pin (gate outputs sit at h/2) is visible
-   * instead of disappearing under the target's body.
+   * The short structural lead at a tunnel's `local` pin. A pin-to-pin lead is
+   * usually coincident now that pins are integral; the polyline's hidden spur is
+   * painted into the tag body, and this pass only restyles a short NON-coincident
+   * gap (legacy/hand-routed) so it reads as part of the tag.
    */
-  private tunnelLeads: { wire: number; comp: string; a: Vec2; b: Vec2 }[] = [];
+  private tunnelLeads: { wire: number; comp: string; a: Vec2; b: Vec2; far: Vec2 }[] = [];
   /** Tunnel ports/groups with an editor-invalid state, blinking on the canvas. */
   private tunnelInvalid = new Set<string>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
@@ -1209,6 +1211,7 @@ export class DocScene {
             comp: w.a.comp,
             a: p2v(w.points[0]),
             b: p2v(w.points[1]),
+            far: p2v(w.points[n - 1]),
           });
         }
         if (
@@ -1221,6 +1224,7 @@ export class DocScene {
             comp: w.b.comp,
             a: p2v(w.points[n - 1]),
             b: p2v(w.points[n - 2]),
+            far: p2v(w.points[0]),
           });
         }
       }
@@ -1477,7 +1481,7 @@ export class DocScene {
     const n = gateInputCount(comp.attrs ?? {});
     const zones: { input: number; pos: Vec2 }[] = [];
     for (let i = 0; i < n; i++) {
-      const p = rotPt(x + BUBBLE_R, y + ((i + 1) * local.h) / (n + 1), cx, cy, rot);
+      const p = rotPt(x + BUBBLE_R, y + gateInputRow(i, n, local.h), cx, cy, rot);
       zones.push({ input: i, pos: p });
     }
     return zones;
@@ -2611,6 +2615,9 @@ export class DocScene {
     if (this.tunnelLeads.length > 0) {
       for (const lead of this.tunnelLeads) {
         if (samePoint(lead.a, lead.b)) continue;
+        // A tag point already exactly on its pin: no stem is needed (the spur
+        // that keeps the wire polyline non-degenerate is hidden under the tag).
+        if (samePoint(lead.a, lead.far)) continue;
         // Only the structural gap at the port is re-styled; once the lead is a
         // real run it is ordinary copper and keeps its state colour.
         if (Math.hypot(lead.b.x - lead.a.x, lead.b.y - lead.a.y) > 1.25) continue;

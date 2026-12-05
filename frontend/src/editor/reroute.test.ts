@@ -62,8 +62,8 @@ describe("rerouteWire — whole-wire regenerate", () => {
     runScript(h, [click(`${and}.out`), click(`${not}.in`)]);
     runScript(h, [
       click(`${or}.out`),
-      { kind: "move", at: { x: 17, y: 11.2 } },
-      click({ x: 17, y: 11.2 }),
+      { kind: "move", at: { x: 17, y: 12 } },
+      click({ x: 17, y: 12 }),
     ]);
     const c = h.circuit();
     const branch = c.wires[1];
@@ -97,8 +97,8 @@ describe("rotation re-route — integration", () => {
     runScript(h, [click(`${and}.out`), click(`${not}.in`)]);
     runScript(h, [
       click(`${or}.out`),
-      { kind: "move", at: { x: 17, y: 11.2 } },
-      click({ x: 17, y: 11.2 }),
+      { kind: "move", at: { x: 17, y: 12 } },
+      click({ x: 17, y: 12 }),
     ]);
     // Select the OR and rotate it: its branch is re-routed from the new pin.
     const orc = h.circuit().components.find((c) => c.id === or)!;
@@ -328,7 +328,7 @@ describe("wire flip (X) — preserved across re-route", () => {
     const flipped = JSON.stringify(h.wires()[0].points);
     expect(h.wires()[0].flip).toBe(true);
     // Sanity: the flip really changed the shape (corner near the source).
-    expect(flipped).toContain("[16,11.5]");
+    expect(flipped).toContain("[16,12]");
     const r = compLayout(
       h.circuit().components.find((x) => x.id === not)!,
       h.doc.circuits,

@@ -163,7 +163,7 @@ describe("gesture zoo — wiring", () => {
     const h = zoo();
     const [and, not, or] = h.ids;
     clean(h, [click(`${and}.out`), click(`${not}.in`)]);
-    clean(h, [click(`${or}.out`), move({ x: 17, y: 11.2 }), click({ x: 17, y: 11.2 })]);
+    clean(h, [click(`${or}.out`), move({ x: 17, y: 12 }), click({ x: 17, y: 12 })]);
     expect(h.wires()[1].b).toMatchObject({ join: { wire: 0 } });
   });
 
@@ -171,7 +171,7 @@ describe("gesture zoo — wiring", () => {
     const h = zoo();
     const [and, not, or] = h.ids;
     clean(h, [click(`${and}.out`), click(`${not}.in`)]);
-    clean(h, [down({ x: 17, y: 11.3 }), move(`${or}.in0`), up(`${or}.in0`)]);
+    clean(h, [down({ x: 17, y: 12 }), move(`${or}.in0`), up(`${or}.in0`)]);
     expect(h.wires().length).toBe(2);
   });
 
@@ -187,10 +187,10 @@ describe("gesture zoo — wiring", () => {
     clean(h, [click(`${and}.out`), { kind: "flip" }, click(`${not}.in`)]);
   });
 
-  it("snaps waypoint clicks to the half grid (no phantom jog on a pin row)", () => {
+  it("snaps waypoint clicks to the integer grid (no phantom jog on a pin row)", () => {
     const h = zoo();
     const [and, not] = h.ids;
-    // and.out sits at y = 11.5; click a waypoint on that exact row.
+    // and.out sits at y = 12; a click on a half row snaps to the integer grid.
     runScript(h, [
       click(`${and}.out`),
       move({ x: 18, y: 11.5 }),
@@ -198,7 +198,7 @@ describe("gesture zoo — wiring", () => {
       click(`${not}.in`),
     ]);
     const pts = h.wires()[0].points;
-    expect(pts[1]).toEqual([18, 11.5]); // straight east off the pin — no bump
+    expect(pts[1]).toEqual([18, 12]); // straight east off the pin — no bump
   });
 
   it("Esc abandons a wire in progress", () => {
@@ -418,7 +418,7 @@ describe("gesture zoo — multi-pin parts & junction chains", () => {
     });
     const [and, not, or, buf] = h.ids;
     clean(h, [click(`${and}.out`), click(`${not}.in`)]); // wire 0
-    clean(h, [click(`${or}.out`), move({ x: 17, y: 11.2 }), click({ x: 17, y: 11.2 })]); // wire 1 → join 0
+    clean(h, [click(`${or}.out`), move({ x: 17, y: 12 }), click({ x: 17, y: 12 })]); // wire 1 → join 0
     const parentSeg = h.wires()[1].points;
     const mid = {
       x: (parentSeg[0][0] + parentSeg[1][0]) / 2,
@@ -438,7 +438,7 @@ describe("gesture zoo — multi-pin parts & junction chains", () => {
     });
     const [and, not, or] = h.ids;
     clean(h, [click(`${and}.out`), click(`${not}.in`)]);
-    clean(h, [click(`${or}.out`), move({ x: 17, y: 11.2 }), click({ x: 17, y: 11.2 })]);
+    clean(h, [click(`${or}.out`), move({ x: 17, y: 12 }), click({ x: 17, y: 12 })]);
     const c = center(h, and);
     clean(h, [down(c), move({ x: c.x - 4, y: c.y + 3 }), up({ x: c.x - 4, y: c.y + 3 })]);
     expect(errors(h)).toEqual([]);

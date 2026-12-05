@@ -1,6 +1,7 @@
 import type { PathCmd } from "../render/renderer";
 import type { Vec2 } from "../render/geom";
 import { roundedPath } from "../render/paths";
+import { gateInputRow } from "./catalog";
 
 /**
  * Distinctive gate shapes (DESIGN.md §6 visual language: "a NAND is
@@ -343,7 +344,8 @@ export function gateShape(
       const capY = y + (h - capH) / 2;
       const negated = type === "gate.nand" || type === "gate.nor" || type === "gate.xnor";
       const back = type === "gate.xor" || type === "gate.xnor";
-      const n = Math.max(2, inputs ?? Math.round(h) - 1);
+      const n = Math.max(2, inputs ?? 2);
+
       // Gates are ALWAYS extended by one grid unit (the catalog sizes them 5
       // wide): the first block is the input lead area — every input draws a stub
       // from its port to the body, and a negated input's bubble (`negate`)
@@ -366,8 +368,8 @@ export function gateShape(
           { t: "L", x: bodyX, y: y + h },
         ]);
       }
-      // The pin rule the catalog uses for `in{i}`.
-      const pinY = (i: number): number => y + ((i + 1) * h) / (n + 1);
+      // The pin rule the catalog uses for `in{i}` (integer rows).
+      const pinY = (i: number): number => y + gateInputRow(i, n, h);
       const inBubbles: Vec2[] = [];
       for (let i = 0; i < n; i++) {
         if (negate.includes(i)) {

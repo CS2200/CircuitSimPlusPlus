@@ -344,13 +344,13 @@ describe("subcircuit instance pins", () => {
   });
 
   it("box height scales with the larger side", () => {
-    expect(compSize(inst, CIRCUITS)).toEqual({ w: 8, h: 4 }); // 2+2 pins → min height
+    expect(compSize(inst, CIRCUITS)).toEqual({ w: 8, h: 6 }); // 2+2 pins → 2 × (2+1)
     const tall: CsxCircuit = {
       name: "tall",
       components: [pin("a"), pin("b"), pin("c"), pin("d"), pin("q", { isOutput: true })],
       wires: [],
     };
-    expect(compSize({ type: "subcircuit", attrs: { circuit: "tall" } }, [tall]).h).toBe(8);
+    expect(compSize({ type: "subcircuit", attrs: { circuit: "tall" } }, [tall]).h).toBe(10);
   });
 
   it("caption shows the target circuit name", () => {
@@ -414,8 +414,8 @@ describe("an instance box that carries its own size (§79)", () => {
   };
 
   it("derives the box from the pins when nothing is set", () => {
-    expect(box({ circuit: "alu" })).toEqual({ w: 8, h: 4 }); // 2 + 2 pins → minimum
-    expect(box({ circuit: "tall" }, [TALL])).toEqual({ w: 8, h: 8 }); // 4 pins → 2 × 4
+    expect(box({ circuit: "alu" })).toEqual({ w: 8, h: 6 }); // 2 + 2 pins → 2 × (2+1)
+    expect(box({ circuit: "tall" }, [TALL])).toEqual({ w: 8, h: 10 }); // 4 pins → 2 × 5
   });
 
   it("takes an explicit width and height", () => {
@@ -429,9 +429,9 @@ describe("an instance box that carries its own size (§79)", () => {
   });
 
   it("falls back to the derived box for nonsense or out-of-range values", () => {
-    expect(box({ circuit: "tall", height: 9000 }, [TALL]).h).toBe(8);
-    expect(box({ circuit: "tall", height: "big" }, [TALL]).h).toBe(8);
-    expect(box({ circuit: "tall", height: -2 }, [TALL]).h).toBe(8);
+    expect(box({ circuit: "tall", height: 9000 }, [TALL]).h).toBe(10);
+    expect(box({ circuit: "tall", height: "big" }, [TALL]).h).toBe(10);
+    expect(box({ circuit: "tall", height: -2 }, [TALL]).h).toBe(10);
   });
 
   it("moves the output pins to the new right edge", () => {

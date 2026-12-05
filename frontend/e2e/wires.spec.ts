@@ -56,8 +56,8 @@ async function placeParts(page: Page): Promise<void> {
 test("drag-wiring: releasing on the target pin commits the wire", async ({ page }) => {
   await placeParts(page);
 
-  // Press on AND.out (5,1.5), sweep to NOT.in (10,1), release there.
-  const a = await world(page, 5, 1.5);
+  // Press on AND.out (5,2), sweep to NOT.in (10,1), release there.
+  const a = await world(page, 5, 2);
   const b = await world(page, 10, 1);
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
@@ -66,12 +66,12 @@ test("drag-wiring: releasing on the target pin commits the wire", async ({ page 
 
   let d = await doc(page);
   expect(d.circuits[0].wires).toHaveLength(1);
-  expect(d.circuits[0].wires[0].points[0]).toEqual([5, 1.5]);
+  expect(d.circuits[0].wires[0].points[0]).toEqual([5, 2]);
   expect(d.circuits[0].wires[0].points.at(-1)).toEqual([10, 1]);
   const settled = JSON.stringify(d.circuits[0].wires[0].points);
 
   // Clicking the wire selects it (no re-route, no stray wire)…
-  await clickWorld(page, 7.5, 1.5);
+  await clickWorld(page, 7.5, 2);
   await expect(page.locator(".inspector-id")).toHaveText("Wire");
 
   // …and clicking a component afterwards selects THAT component instead of
@@ -90,7 +90,7 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   // Wire AND.out (5,1.5) → NOT.in (10,1); then select it on a segment interior.
   await clickWorld(page, 5, 1.5);
   await clickWorld(page, 10, 1);
-  await clickWorld(page, 7.5, 1.5);
+  await clickWorld(page, 7.5, 2);
   await expect(page.locator(".inspector-id")).toHaveText("Wire");
   // A wire has no manual width control — its width is inferred from its parts.
   await expect(page.locator('.bitsize-grid[aria-label="Width (bits)"]')).toHaveCount(0);
@@ -207,8 +207,8 @@ test("a short nudge of a tunnel onto an output pin connects it", async ({ page }
   await page.keyboard.press("Escape");
 
   // A sub-grid-cell drag still moves the part, so it must still connect.
-  const from = await world(page, 4.5, 2);
-  const to = await world(page, 5, 1.5);
+  const from = await world(page, 5.5, 1.5);
+  const to = await world(page, 5.2, 2);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 8 });
@@ -274,21 +274,21 @@ test("dragging a tunnel that already has a lead re-targets that lead", async ({ 
   ).toBe(false);
 });
 
-test("a tunnel dropped just off a half-grid output keeps its lead", async ({ page }) => {
+test("a tunnel dropped with its point on an output pin touches it exactly", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();
   await clickWorld(page, 2.5, 1.5);
   await page.keyboard.press("Escape");
   await page.locator('[data-group="Wiring"]').hover();
   await page.locator(".palette-item", { hasText: /tunnel/i }).click();
-  await clickWorld(page, 6, 2);
+  await clickWorld(page, 6, 2); // local point starts at (6,2)
   await page.keyboard.press("Escape");
-  // Face West; the port's point then sits 0.5 below the AND output pin (h/2).
-  await page.keyboard.press("r");
-  await page.keyboard.press("r");
 
-  const from = await world(page, 4.5, 2);
-  const to = await world(page, 6.5, 2);
+  // Move the body one cell left so the tag point lands exactly on AND.out (5,2).
+  // Grab away from the output pin, then let go over empty space: the tag-point
+  // match is what connects.
+  const from = await world(page, 4.5, 1);
+  const to = await world(page, 3.5, 1);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 10 });
@@ -305,16 +305,14 @@ test("a tunnel dropped just off a half-grid output keeps its lead", async ({ pag
   };
   const and = c.components.find((x) => x.type === "gate.and");
   const tunnel = c.components.find((x) => x.type === "wiring.tunnel");
-  expect(tunnel?.pos).toEqual([5, 1]);
+  expect(tunnel?.pos).toEqual([2, 1]);
   expect(c.wires).toHaveLength(1);
   expect(c.wires[0].a).toMatchObject({ comp: tunnel?.id, pin: "local" });
   expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "out" });
-  // The tag point (5,2) is half a cell from the output (5,1.5); the lead is the
-  // short segment the canvas draws over the body so the join is visible.
-  expect(c.wires[0].points).toEqual([
-    [5, 2],
-    [5, 1.5],
-  ]);
+  // Both ends of the lead are the same point — the tag point IS the pin. The
+  // non-degenerate spur that keeps the wire valid points into the tag body.
+  expect(c.wires[0].points[0]).toEqual([5, 2]);
+  expect(c.wires[0].points.at(-1)).toEqual([5, 2]);
 });
 
 test("placing a tunnel does not auto-wire from the placement click", async ({ page }) => {

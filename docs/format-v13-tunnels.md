@@ -421,11 +421,12 @@ Pasting a clocked part uses the same path.
   prepared port can be re-used anywhere.
 - Any real component movement counts as a move, including a short sub-grid-cell
   nudge; the drop target is read from both the release point and the tag point.
-- Component positions are whole grid units, but a gate's output sits at `h/2`
-  (a half cell on odd-height gates). A tunnel dropped there is therefore always
-  half a cell away; the canvas draws the port's local lead **above the parts and
-  pin markers** so that short connection is visible rather than hidden under the
-  target's body. That structural stem is drawn in the tag's neutral outline
+- Component positions and **every registry pin** are whole grid units, so a
+  tunnel can be positioned with its point exactly on a pin. A wire whose two pin
+  ends coincide still needs a non-degenerate polyline (the route invariant), so
+  it gets a half-cell spur that points **into the tag body**; the component
+  paints over it and the tag point itself is the visible contact. The stem is
+  only drawn for a short non-coincident lead, in the tag's neutral outline
   colour (not the net's X/high/low state), and the redundant local pin marker is
   hidden so the pennant's point stays sharp. A lead longer than one grid unit is
   ordinary copper and keeps its state colour.

@@ -143,18 +143,6 @@ function uintAttr(
 }
 
 /**
- * Snap a pin offset onto the **connection lattice** (0.5 grid units). Pins are
- * the connection points, so every one must land on the shared half-grid that a
- * wire edit snaps to — otherwise a pin sits at a third/fifth between grid lines
- * and a user can never click to reach it (format-v2 §4; UI: no phantom jogs).
- * A body-relative spread is rounded to the nearest half; spacing is ≥ 1 unit,
- * so rounded pins never collide.
- */
-function half(v: number): number {
-  return Math.round(v * 2) / 2;
-}
-
-/**
  * Standard n-input gate: inputs on the left, out on the right. The body grows
  * TALLER with the input count so the pins keep their spacing, but the rounded /
  * pointed OUTPUT cap stays a 2-input gate's size — only the flat input side
@@ -162,6 +150,21 @@ function half(v: number): number {
  */
 export function gateInputCount(attrs: Readonly<Record<string, unknown>>): number {
   return Math.max(2, numAttr(attrs, "inputs", 2));
+}
+
+export function gateHeight(inputs: number): number {
+  // Gates need an EVEN height so the centred `out` pin at h/2 is an integer:
+  // component positions are whole grid units, so a half-row output can never be
+  // reached exactly by a tunnel (and puts every wire end between grid lines).
+  // Adding one row (never doubling the whole symbol) keeps the proportions close
+  // to the old 2-input gate while making every pin integral.
+  const base = Math.max(3, inputs + 1);
+  return base % 2 === 0 ? base : base + 1;
+}
+
+/** Integer row of input `i` in a gate of `height` with `inputs` inputs. */
+export function gateInputRow(i: number, inputs: number, height: number): number {
+  return Math.round(((i + 1) * height) / (inputs + 1));
 }
 
 function gateSpec(caption: string, minInputs: number): CompSpec {
@@ -176,10 +179,10 @@ function gateSpec(caption: string, minInputs: number): CompSpec {
   const bodyWidth = 5;
   return {
     width: () => bodyWidth,
-    height: (attrs) => Math.max(3, numAttr(attrs, "inputs", 2) + 1),
+    height: (attrs) => gateHeight(Math.max(minInputs, numAttr(attrs, "inputs", 2))),
     pins: (attrs) => {
       const n = Math.max(minInputs, numAttr(attrs, "inputs", 2));
-      const h = Math.max(3, n + 1);
+      const h = gateHeight(n);
       const width = bitsOf(attrs); // bitwise multi-bit gates (DLS-style)
       const bubbled = negatedInputs(attrs);
       const pins: PinSpec[] = [];
@@ -187,7 +190,7 @@ function gateSpec(caption: string, minInputs: number): CompSpec {
         pins.push({
           name: `in${i}`,
           dx: 0,
-          dy: ((i + 1) * h) / (n + 1),
+          dy: gateInputRow(i, n, h),
           kind: "in",
           bitsize: width,
           bubble: bubbled.includes(i),
@@ -248,7 +251,7 @@ function boxSpec(
  * edge, so a fractional width puts it off the connection lattice; worse, a
  * width like 3.5 has its centre at 1.75, and a 90° rotation moves the pin to a
  * quarter coordinate (and the old 0.05 tick could put it at 4.9/7.8). Whole-unit
- * bodies keep every pin on the 0.5 lattice in all four rotations; the extra
+ * bodies keep every pin on whole rows in all four rotations; the extra
  * space is symmetric air around the centred readout.
  */
 export function readoutWidth(bits: number, radix: unknown): number {
@@ -298,7 +301,13 @@ function plexerSpec(
 ): CompSpec {
   const n = (attrs: Readonly<Record<string, unknown>>) =>
     2 ** numAttr(attrs, selectKey, selectDefault);
-  const h = (attrs: Readonly<Record<string, unknown>>) => Math.max(4, n(attrs) + 1);
+  const h = (attrs: Readonly<Record<string, unknown>>) => {
+    // Even height: the centred `in`/`out` pins are at h/2, and component
+    // positions are whole grid units, so an odd height would put them on a
+    // half-row no tunnel could touch.
+    const base = Math.max(4, n(attrs) + 1);
+    return base % 2 === 0 ? base : base + 1;
+  };
   return {
     width: () => 4,
     height: h,
@@ -313,7 +322,7 @@ function plexerSpec(
           pins.push({
             name: `out${i}`,
             dx: 4,
-            dy: half(((i + 1) * height) / (count + 1)),
+            dy: Math.round(((i + 1) * height) / (count + 1)),
             kind: "out",
             bitsize,
           });
@@ -324,7 +333,7 @@ function plexerSpec(
           pins.push({
             name: `in${i}`,
             dx: 0,
-            dy: half(((i + 1) * height) / (count + 1)),
+            dy: Math.round(((i + 1) * height) / (count + 1)),
             kind: "in",
             bitsize: width,
           });
@@ -374,13 +383,13 @@ function priorityDecoderSpec(): CompSpec {
         pins.push({
           name: `in${i}`,
           dx: 0,
-          dy: half(((i + 1) * h) / (count + 1)),
+          dy: Math.round(((i + 1) * h) / (count + 1)),
           kind: "in",
           bitsize: 1,
         });
       }
-      pins.push({ name: "out", dx: 4, dy: half(h / 3), kind: "out", bitsize: outBits });
-      pins.push({ name: "valid", dx: 4, dy: half((2 * h) / 3), kind: "out", bitsize: 1 });
+      pins.push({ name: "out", dx: 4, dy: Math.round(h / 3), kind: "out", bitsize: outBits });
+      pins.push({ name: "valid", dx: 4, dy: Math.round((2 * h) / 3), kind: "out", bitsize: 1 });
       // The cascade: `en_in` enters at the bottom, `en_out` leaves at the top, so
       // stacking stages routes the chain upward (CircuitSim CE's layout).
       pins.push({ name: "en_in", dx: 2, dy: h, kind: "in", bitsize: 1 });
@@ -395,15 +404,21 @@ const BUS_WIDTH = 32; // sentinel: attr-driven bus pin (boxSpec resolves via bit
 
 /** Bus plumbing: one bidirectional pin per `splits` key plus the bus itself. */
 function splitterSpec(): CompSpec {
+  const heightOf = (attrs: Readonly<Record<string, unknown>>): number => {
+    // Even height so the centred `bus` pin lands on an integer row; the taps
+    // are rounded onto integer rows as well (never between grid lines).
+    const base = Math.max(2, sortSplits(splitEntries(attrs["splits"])).length + 1);
+    return base % 2 === 0 ? base : base + 1;
+  };
   return {
     width: () => 2,
     // Rows are ordered by bus bit for the Inspector AND the drawn part, so the
     // pin order is deterministic and does not depend on the file's key order
     // (the canonical serializer sorts keys anyway).
-    height: (attrs) => Math.max(2, sortSplits(splitEntries(attrs["splits"])).length + 1),
+    height: heightOf,
     pins: (attrs) => {
       const splits = sortSplits(splitEntries(attrs["splits"]));
-      const h = Math.max(2, splits.length + 1);
+      const h = heightOf(attrs);
       // The width is the splitter's own `busBits`, not an inference from the
       // mapping: a splitter may tap only some bits of a wider bus.
       const busWidth = splitBusBits(attrs["busBits"], attrs["splits"]);
@@ -412,7 +427,7 @@ function splitterSpec(): CompSpec {
         pins.push({
           name: s.name,
           dx: 2,
-          dy: ((i + 1) * h) / (splits.length + 1),
+          dy: Math.round(((i + 1) * h) / (splits.length + 1)),
           kind: "inout",
           bitsize: Math.max(1, s.bits.length),
         });
@@ -524,7 +539,9 @@ export function subcircuitSizeLimits(
     minW: SUB_W,
     minH: Math.max(SUB_MIN_H, pins + 1),
     autoW: SUB_W,
-    autoH: Math.max(SUB_MIN_H, 2 * pins),
+    // Two rows per gap, so `(i+1)·h/(n+1)` is an integer for every port: the
+    // instance's pins must sit on whole rows (a tunnel can only reach those).
+    autoH: Math.max(SUB_MIN_H, 2 * (pins + 1)),
     max: SUB_MAX,
   };
 }
@@ -548,7 +565,7 @@ export function subcircuitPins(
     pins.push({
       name: p.name ?? "",
       dx: 0,
-      dy: half(((i + 1) * h) / (inputs.length + 1)),
+      dy: Math.round(((i + 1) * h) / (inputs.length + 1)),
       kind: "in",
       bitsize: bitsOf(p.attrs ?? {}),
     });
@@ -557,7 +574,7 @@ export function subcircuitPins(
     pins.push({
       name: p.name ?? "",
       dx: w,
-      dy: half(((i + 1) * h) / (outputs.length + 1)),
+      dy: Math.round(((i + 1) * h) / (outputs.length + 1)),
       kind: "out",
       bitsize: bitsOf(p.attrs ?? {}),
     });
@@ -595,12 +612,12 @@ const REGISTRY: Record<string, CompSpec> = {
   // a buffer with an `en` control on the BOTTOM edge (§24). Exposed as the
   // palette's BUFFER tile (UI_OVERHAUL §43).
   "wiring.controlled-buffer": boxSpec(
-    3,
-    3,
+    4,
+    4,
     [
-      { name: "in", dx: 0, dy: 1.5, kind: "in", bitsize: BUS_WIDTH },
-      { name: "en", dx: 1.5, dy: 3, kind: "in" },
-      { name: "out", dx: 3, dy: 1.5, kind: "out", bitsize: BUS_WIDTH },
+      { name: "in", dx: 0, dy: 2, kind: "in", bitsize: BUS_WIDTH },
+      { name: "en", dx: 2, dy: 4, kind: "in" },
+      { name: "out", dx: 4, dy: 2, kind: "out", bitsize: BUS_WIDTH },
     ],
     "BUF",
     { label: "BUFFER" },
@@ -636,12 +653,12 @@ const REGISTRY: Record<string, CompSpec> = {
   // A pass gate (UI_OVERHAUL §73): the controlled buffer with a `gate` control,
   // so a floating gate halts naming the pin the part actually has.
   "wiring.transistor": boxSpec(
-    3,
-    3,
+    4,
+    4,
     [
-      { name: "in", dx: 0, dy: 1.5, kind: "in", bitsize: BUS_WIDTH },
-      { name: "gate", dx: 1.5, dy: 3, kind: "in" },
-      { name: "out", dx: 3, dy: 1.5, kind: "out", bitsize: BUS_WIDTH },
+      { name: "in", dx: 0, dy: 2, kind: "in", bitsize: BUS_WIDTH },
+      { name: "gate", dx: 2, dy: 4, kind: "in" },
+      { name: "out", dx: 4, dy: 2, kind: "out", bitsize: BUS_WIDTH },
     ],
     "FET",
     { label: "TRANSISTOR" },
@@ -803,11 +820,11 @@ const REGISTRY: Record<string, CompSpec> = {
   // would take it.
   "arith.shifter": {
     width: () => 6,
-    height: () => 3,
+    height: () => 4,
     pins: (attrs) => [
-      { name: "in", dx: 0, dy: 1.5, kind: "in", bitsize: bitsOf(attrs) },
-      { name: "amt", dx: 3, dy: 3, kind: "in", bitsize: shiftAmountBits(attrs) },
-      { name: "out", dx: 6, dy: 1.5, kind: "out", bitsize: bitsOf(attrs) },
+      { name: "in", dx: 0, dy: 2, kind: "in", bitsize: bitsOf(attrs) },
+      { name: "amt", dx: 3, dy: 4, kind: "in", bitsize: shiftAmountBits(attrs) },
+      { name: "out", dx: 6, dy: 2, kind: "out", bitsize: bitsOf(attrs) },
     ],
     caption: () => "\u00ab",
     label: "SHIFT",
@@ -884,7 +901,7 @@ const REGISTRY: Record<string, CompSpec> = {
   // Wider than tall so the plunger/cap can point right, along the lead to the
   // output pin (UI decision: the button image is rotated 90° clockwise).
   "io.button": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out" }], "BTN"),
-  "io.led": boxSpec(1, 1, [{ name: "in", dx: 0.5, dy: 1, kind: "in" }], "LED"),
+  "io.led": boxSpec(2, 2, [{ name: "in", dx: 1, dy: 2, kind: "in" }], "LED"),
   // One 7-segment digit: the input is a single hex nibble (4 bits), so a
   // 4-bit constant drives it without a width mismatch. Taller than wide so the
   // digit has a display-like aspect (UI decisions).

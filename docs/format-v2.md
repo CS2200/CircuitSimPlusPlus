@@ -182,8 +182,10 @@ anything), so a partially drawn wire is harmless until it is later attached:
   `k − 1` segments (0-based); a wire with empty `points` has exactly one implied straight
   segment (`segment` must be `0`).
 - `points` is the drawn path in absolute grid coordinates, ordered from endpoint `a` to
-  endpoint `b`, attachment points included. Coordinates may be fractional: component pins can
-  sit on half-grid (or finer) positions, so drawn geometry is not integer-only. Canonical
+  endpoint `b`, attachment points included. Coordinates may be fractional (the format does not
+  require integer wire points, and a hand-placed bend or a file from another tool may be
+  sub-grid); this editor's own registry pins are whole grid units, so a direct pin lead is
+  integral. Canonical
   serialization emits whole values as JSON integers (`[[1, 2]]`, never `[[1.0, 2.0]]`), which
   keeps pre-fractional files byte-identical. Empty `points` means a straight line between the
   computed attachment points (the UI derives pin positions from `pos`/`rot`). **A pin endpoint's

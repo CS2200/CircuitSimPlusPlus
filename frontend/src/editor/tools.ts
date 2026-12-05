@@ -176,6 +176,20 @@ function sameVec(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
 }
 
+/** Unit direction from a tunnel tag's point INTO its body (for a hidden spur). */
+function tagBodyDirection(rot: Rotation): Vec2 {
+  switch (rot) {
+    case "E":
+      return { x: -1, y: 0 };
+    case "W":
+      return { x: 1, y: 0 };
+    case "S":
+      return { x: 0, y: -1 };
+    case "N":
+      return { x: 0, y: 1 };
+  }
+}
+
 /** True when two endpoints name the same pin or the same wire junction. */
 function sameEndpoint(a: CsxEndpoint, b: CsxEndpoint): boolean {
   if (isPinEndpoint(a) && isPinEndpoint(b)) return a.comp === b.comp && a.pin === b.pin;
@@ -1048,33 +1062,37 @@ export class ToolMachine {
   private attachMovedTunnels(release?: Vec2): void {
     const c = this.doc.circuit(this.circuitIdx());
     const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
-    const lead = (a: Vec2, b: Vec2): [number, number][] => {
-      // A tag point already on the target pin still needs a real polyline (the
-      // route harness rejects zero-length segments), so give the contact a small
-      // half-cell spur. The tag itself remains the visible contact.
-      if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
+    const leadFor =
+      (into: Vec2) =>
+      (a: Vec2, b: Vec2): [number, number][] => {
+        // A tag point already on the target pin still needs a real polyline (the
+        // route harness rejects zero-length segments), so give the contact a small
+        // half-cell spur. It points INTO the tag body, where the component is
+        // painted over it — the tag itself is the visible contact.
+        if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
+          return [
+            [a.x, a.y],
+            [a.x + into.x * 0.5, a.y + into.y * 0.5],
+            [b.x, b.y],
+          ];
+        }
+        if (a.x === b.x || a.y === b.y) {
+          return [
+            [a.x, a.y],
+            [b.x, b.y],
+          ];
+        }
+        // Orthogonal detour (wires never run diagonally).
         return [
           [a.x, a.y],
-          [a.x + 0.5, a.y],
+          [b.x, a.y],
           [b.x, b.y],
         ];
-      }
-      if (a.x === b.x || a.y === b.y) {
-        return [
-          [a.x, a.y],
-          [b.x, b.y],
-        ];
-      }
-      // Orthogonal detour (wires never run diagonally).
-      return [
-        [a.x, a.y],
-        [b.x, a.y],
-        [b.x, b.y],
-      ];
-    };
+      };
     for (const id of this.selection.components) {
       const comp = c.components.find((x) => x.id === id);
       if (comp === undefined || comp.type !== "wiring.tunnel") continue;
+      const lead = leadFor(tagBodyDirection(comp.rot ?? "E"));
       const local = this.scene.pinPosition(comp.id, "local");
       if (local === null) continue;
       const localWire = c.wires.findIndex((w) =>

@@ -13,7 +13,7 @@ import {
   type HarnessStep,
 } from "./routeHarness";
 
-// AND at (10,10): out pin (15,11.5) facing E. NOT at (20,10): in pin (20,11)
+// AND at (10,10): out pin (15,12) facing E. NOT at (20,10): in pin (20,11)
 // facing W. The exact geometry of the classic "wire skims the gate edge" case.
 function andNot(): Harness {
   return buildHarness({
@@ -44,8 +44,8 @@ describe("routeHarness — gesture replay", () => {
     expect(wires[0].a).toEqual({ comp: and, pin: "out" });
     expect(wires[0].b).toEqual({ comp: not, pin: "in" });
     expect(wires[0].points).toEqual([
-      [15, 11.5],
-      [19, 11.5],
+      [15, 12],
+      [19, 12],
       [19, 11],
       [20, 11],
     ]);
@@ -62,8 +62,8 @@ describe("routeHarness — gesture replay", () => {
       { kind: "click", at: `${not}.in` },
     ]);
     expect(h.wires()[0].points).toEqual([
-      [15, 11.5],
-      [17, 11.5],
+      [15, 12],
+      [17, 12],
       [17, 8],
       [19, 8],
       [19, 11],
@@ -102,8 +102,8 @@ describe("routeHarness — gesture replay", () => {
       { kind: "click", at: `${not}.in` },
     ]);
     expect(h.wires()[0].points).toEqual([
-      [15, 11.5],
-      [16, 11.5],
+      [15, 12],
+      [16, 12],
       [16, 11],
       [20, 11],
     ]);
@@ -115,12 +115,12 @@ describe("routeHarness — gesture replay", () => {
     runScript(h, [
       { kind: "click", at: `${and}.out` },
       { kind: "click", at: `${not}.in` },
-      { kind: "click", at: { x: 17.5, y: 11.5 } }, // click ON the finished wire
+      { kind: "click", at: { x: 17.5, y: 12 } }, // click ON the finished wire
     ]);
     expect(h.wires()).toHaveLength(1);
     expect(h.wires()[0].points).toEqual([
-      [15, 11.5],
-      [19, 11.5],
+      [15, 12],
+      [19, 12],
       [19, 11],
       [20, 11],
     ]);
@@ -138,8 +138,8 @@ describe("routeHarness — gesture replay", () => {
     // wire 1: start from not.out and drop onto wire 0's first segment
     runScript(h, [
       { kind: "click", at: `${not}.out` },
-      { kind: "move", at: { x: 17.5, y: 11.2 } },
-      { kind: "click", at: { x: 17.5, y: 11.2 } },
+      { kind: "move", at: { x: 17.5, y: 12 } },
+      { kind: "click", at: { x: 17.5, y: 12 } },
     ]);
     const wires = h.wires();
     expect(wires).toHaveLength(2);
@@ -165,8 +165,8 @@ describe("routeHarness — gesture replay", () => {
     ]);
     runScript(h, [
       { kind: "click", at: `${or}.out` },
-      { kind: "move", at: { x: 17, y: 11.2 } },
-      { kind: "click", at: { x: 17, y: 11.2 } }, // junction onto wire 0
+      { kind: "move", at: { x: 17, y: 12 } },
+      { kind: "click", at: { x: 17, y: 12 } }, // junction onto wire 0
     ]);
     expect(h.wires()).toHaveLength(2);
     runScript(h, [{ kind: "selectAll" }, { kind: "copy" }, { kind: "paste" }]);

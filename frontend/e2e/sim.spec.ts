@@ -187,7 +187,7 @@ test("U5: structural edits re-sync the engine live (no tick needed)", async ({ p
   await page.getByRole("button", { name: "NOT", exact: true }).click();
   await clickWorld(page, 11.5, 1);
   await page.keyboard.press("Escape");
-  await clickWorld(page, 5, 1.5); // AND.out
+  await clickWorld(page, 5, 2); // AND.out
   await clickWorld(page, 10, 1); // NOT.in
 
   // The debounced live re-sync reloads the *edited* circuit with no command:

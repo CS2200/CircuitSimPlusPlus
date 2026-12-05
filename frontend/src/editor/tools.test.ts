@@ -32,7 +32,7 @@ function setup() {
     () => {},
   );
   const sync = () => scene.sync(doc, 0);
-  // AND at [10,10]: in0 (10,11), in1 (10,12), out (15,11.5)
+  // AND at [10,10]: in0 (10,11), in1 (10,13), out (15,12)
   const and = doc.addComponent(0, { type: "gate.and", pos: [10, 10] });
   // NOT at [20,10]: in (20,11), out (23,11)
   const not = doc.addComponent(0, { type: "gate.not", pos: [20, 10] });
@@ -107,7 +107,7 @@ describe("placing", () => {
 describe("wiring", () => {
   it("routes pin → pin orthogonally with a facing escape + Z jog", () => {
     const { doc, tool, and, not } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI()); // and.out
+    tool.down({ x: 15, y: 12 }, PI()); // and.out
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI()); // not.in
     tool.up(PI());
@@ -117,8 +117,8 @@ describe("wiring", () => {
     expect(wires[0].b).toEqual({ comp: not, pin: "in" });
     // leaves the output east, jogs late, enters the input pin from the west
     expect(wires[0].points).toEqual([
-      [15, 11.5],
-      [19, 11.5],
+      [15, 12],
+      [19, 12],
       [19, 11],
       [20, 11],
     ]);
@@ -287,7 +287,7 @@ describe("wiring", () => {
 
   it("plants bends with clicks, each segment orthogonally routed", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.move({ x: 17, y: 11 });
     tool.down({ x: 17, y: 8 }, PI()); // waypoint above-right of the out pin
@@ -295,8 +295,8 @@ describe("wiring", () => {
     tool.down({ x: 20, y: 11 }, PI()); // finish on not.in
     tool.up(PI());
     expect(doc.circuit(0).wires[0].points).toEqual([
-      [15, 11.5],
-      [17, 11.5],
+      [15, 12],
+      [17, 12],
       [17, 8],
       [19, 8],
       [19, 11],
@@ -306,7 +306,7 @@ describe("wiring", () => {
 
   it("dragging pin → pin finishes the wire on release (UI_OVERHAUL §13)", () => {
     const { doc, tool, and, not } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI()); // press on and.out
+    tool.down({ x: 15, y: 12 }, PI()); // press on and.out
     tool.move({ x: 17, y: 9 }); // sweep out
     tool.move({ x: 20, y: 11 }); // over not.in
     tool.up(PI(), { x: 20, y: 11 }); // release → the wire commits HERE
@@ -315,15 +315,15 @@ describe("wiring", () => {
     expect(wires[0].a).toEqual({ comp: and, pin: "out" });
     expect(wires[0].b).toEqual({ comp: not, pin: "in" });
     expect(wires[0].points).toEqual([
-      [15, 11.5],
-      [19, 11.5],
+      [15, 12],
+      [19, 12],
       [19, 11],
       [20, 11],
     ]);
     expect(tool.isWiring).toBe(false);
 
     // …and the next click SELECTS the wire instead of re-routing it.
-    tool.down({ x: 17.5, y: 11.5 }, PI());
+    tool.down({ x: 17.5, y: 12 }, PI());
     tool.up(PI());
     expect(doc.circuit(0).wires).toHaveLength(1);
     expect(tool.isWiring).toBe(false);
@@ -331,7 +331,7 @@ describe("wiring", () => {
 
   it("a swept release over empty space hangs the wire (free end)", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.move({ x: 15, y: 6 });
     tool.up(PI(), { x: 15, y: 6 });
     // Nothing to attach to, so the wire is committed with a FREE endpoint — a
@@ -345,9 +345,9 @@ describe("wiring", () => {
 
   it("a swept release on a part's body attaches to its nearest pin", () => {
     const { doc, tool, and, not } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI()); // press on and.out
-    tool.move({ x: 20.8, y: 11.2 }); // onto the NOT's body, nearest in (20,11)
-    tool.up(PI(), { x: 20.8, y: 11.2 });
+    tool.down({ x: 15, y: 12 }, PI()); // press on and.out
+    tool.move({ x: 20.8, y: 12 }); // onto the NOT's body, nearest in (20,11)
+    tool.up(PI(), { x: 20.8, y: 12 });
     const wires = doc.circuit(0).wires;
     expect(wires).toHaveLength(1);
     expect(wires[0].a).toEqual({ comp: and, pin: "out" });
@@ -357,7 +357,7 @@ describe("wiring", () => {
 
   it("Enter finishes a click-click wire with a free (hanging) end", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI()); // start routing from and.out
     tool.move({ x: 15, y: 6 }); // position the hanging end
     tool.finishFree();
@@ -368,14 +368,14 @@ describe("wiring", () => {
   it("dropping onto a wire creates a junction (dot) onto the right segment", () => {
     const { doc, tool, not } = setup();
     // base wire: and.out → not.in, straight horizontal segment
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     // now wire from not.out dropped onto the middle of wire 0
     tool.down({ x: 23, y: 11 }, PI());
     tool.up(PI());
-    tool.down({ x: 17.5, y: 11.2 }, PI()); // on the segment (15,11.5)→(20,11)
+    tool.down({ x: 17.5, y: 12 }, PI()); // on the segment (15,12)→(20,11)
     tool.up(PI());
     const wires = doc.circuit(0).wires;
     expect(wires).toHaveLength(2);
@@ -391,13 +391,13 @@ describe("wiring", () => {
 
   it("dragging off a wire starts wiring from a junction", () => {
     const { doc, tool, not } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     // press on the wire, drag onto not.out, release there → the branch commits
     // on the pin (a release in empty space would hang a free end instead).
-    tool.down({ x: 17, y: 11.3 }, PI());
+    tool.down({ x: 17, y: 12 }, PI());
     tool.move({ x: 23, y: 11 });
     tool.up(PI(), { x: 23, y: 11 });
     const wires = doc.circuit(0).wires;
@@ -408,14 +408,14 @@ describe("wiring", () => {
 
   it("X flips the corner preference while routing", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.flipRoute(); // flip the Z: turn early instead of late
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     expect(doc.circuit(0).wires[0].points).toEqual([
-      [15, 11.5],
-      [16, 11.5],
+      [15, 12],
+      [16, 12],
       [16, 11],
       [20, 11],
     ]);
@@ -423,18 +423,18 @@ describe("wiring", () => {
 
   it("dragging a wire bend re-routes the adjacent legs (one undo step)", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
-    // wire is now [[15,11.5],[19,11.5],[19,11],[20,11]]
+    // wire is now [[15,12],[19,12],[19,11],[20,11]]
     const depth = doc.historyDepth;
-    tool.down({ x: 19, y: 11.5 }, PI()); // grab the first bend
+    tool.down({ x: 19, y: 12 }, PI()); // grab the first bend
     tool.move({ x: 21, y: 9 }); // drag it up-right
     tool.up(PI());
     expect(doc.circuit(0).wires[0].points).toEqual([
-      [15, 11.5],
-      [21, 11.5],
+      [15, 12],
+      [21, 12],
       [21, 9],
       [19, 9],
       [19, 11],
@@ -447,23 +447,23 @@ describe("wiring", () => {
 
   it("dragging a SELECTED wire's segment slides it perpendicular from the middle", () => {
     const { doc, tool, sel, sync } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
-    // wire is [[15,11.5],[19,11.5],[19,11],[20,11]]
+    // wire is [[15,12],[19,12],[19,11],[20,11]]
     sync();
     // Select the wire first (a sweep on an UNselected wire branches instead).
-    tool.down({ x: 17, y: 11.5 }, PI());
+    tool.down({ x: 17, y: 12 }, PI());
     tool.up(PI());
     expect(sel.hasWire(0)).toBe(true);
     // Now grab the first segment's middle and slide it down. The pin end stays;
     // a bend is inserted so the wire remains orthogonal.
-    tool.down({ x: 16.5, y: 11.5 }, PI());
+    tool.down({ x: 16.5, y: 12 }, PI());
     tool.move({ x: 16.5, y: 13 });
     tool.up(PI());
     expect(doc.circuit(0).wires[0].points).toEqual([
-      [15, 11.5],
+      [15, 12],
       [15, 13],
       [19, 13],
       [19, 11],
@@ -473,20 +473,20 @@ describe("wiring", () => {
 
   it("a single press-drag on a selected wire branches; double-press moves", () => {
     const { doc, tool, sync, not } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     sync();
     // Select the wire.
-    tool.down({ x: 17, y: 11.5 }, PI());
+    tool.down({ x: 17, y: 12 }, PI());
     tool.up(PI());
 
     const realNow = Date.now();
     const spy = vi.spyOn(Date, "now").mockReturnValue(realNow + 1000);
     try {
       // A later single press-drag must branch rather than slide the segment.
-      tool.down({ x: 17, y: 11.5 }, PI());
+      tool.down({ x: 17, y: 12 }, PI());
       tool.move({ x: 23, y: 11 });
       tool.up(PI(), { x: 23, y: 11 });
     } finally {
@@ -500,13 +500,13 @@ describe("wiring", () => {
 
   it("a dragged bend deselects the wire on release; pressing it re-selects (§55)", () => {
     const { sel, tool, sync } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     sync();
     // press the bend: the wire highlights while you drag it…
-    tool.down({ x: 19, y: 11.5 }, PI());
+    tool.down({ x: 19, y: 12 }, PI());
     expect(sel.hasWire(0)).toBe(true);
     tool.move({ x: 21, y: 9 });
     tool.up(PI());
@@ -514,32 +514,32 @@ describe("wiring", () => {
     expect(sel.hasWire(0)).toBe(false);
     sync();
     // …but pressing the handle again highlights it for another drag.
-    tool.down({ x: 21, y: 11.5 }, PI());
+    tool.down({ x: 21, y: 12 }, PI());
     expect(sel.hasWire(0)).toBe(true);
   });
 
   it("a second click narrows a wire to the segment under the cursor (§65)", () => {
     const { doc, sel, tool, sync } = setup();
     // Draw a wire, then give it a bend we can point at.
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     doc.updateWirePoints(0, 0, [
-      [15, 11.5],
-      [18, 11.5],
+      [15, 12],
+      [18, 12],
       [20, 11],
     ]);
     sync();
 
     // First click: the whole wire, nothing narrowed.
-    tool.down({ x: 16.5, y: 11.5 }, PI());
+    tool.down({ x: 16.5, y: 12 }, PI());
     tool.up(PI());
     expect(sel.hasWire(0)).toBe(true);
     expect(sel.segment).toBeNull();
 
     // Second click on the same piece: just that segment.
-    tool.down({ x: 16.5, y: 11.5 }, PI());
+    tool.down({ x: 16.5, y: 12 }, PI());
     tool.up(PI());
     expect(sel.segment).toEqual({ wire: 0, seg: 0 });
 
@@ -557,12 +557,12 @@ describe("wiring", () => {
     tool.hover({ x: 10, y: 11 });
     expect(tool.cursor).toBe("crosshair");
     // draw a wire, then hover its body → draggable
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     sync();
-    tool.hover({ x: 17, y: 11.5 });
+    tool.hover({ x: 17, y: 12 });
     expect(tool.cursor).toBe("pointer");
     // empty space → the CSS pan cursor stands
     tool.hover({ x: 40, y: 40 });
@@ -571,20 +571,20 @@ describe("wiring", () => {
 
   it("a bend drag that cannot move does not change the wire", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     const before = JSON.stringify(doc.circuit(0).wires[0].points);
-    tool.down({ x: 19, y: 11.5 }, PI());
-    tool.move({ x: 19, y: 11.4 }); // snaps onto the next bend → refused
+    tool.down({ x: 19, y: 12 }, PI());
+    tool.move({ x: 19, y: 12 }); // snaps onto the next bend → refused
     tool.up(PI());
     expect(JSON.stringify(doc.circuit(0).wires[0].points)).toBe(before);
   });
 
   it("Esc cancels an in-progress wire", () => {
     const { doc, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 17, y: 8 }, PI()); // bend
     tool.up(PI());
@@ -609,27 +609,27 @@ describe("manhattanRoute", () => {
 describe("hover + info + double-click", () => {
   it("idle hover over a wire does nothing", () => {
     const { tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
-    tool.hover({ x: 17, y: 11.3 }); // over wire 0
+    tool.hover({ x: 17, y: 12 }); // over wire 0
     expect(tool.overlay().hoverHit).toBeNull();
-    tool.hover({ x: 15, y: 11.5 }); // over and.out pin
+    tool.hover({ x: 15, y: 12 }); // over and.out pin
     expect(tool.overlay().hoverHit).toMatchObject({ kind: "pin", pin: "out" });
   });
 
   it("hovering a tunnel tag targets the wire it names (UI_OVERHAUL §91)", () => {
     const { doc, tool, sync } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     doc.setWireName(0, 0, "BUS_A");
     sync();
 
-    // The tag lies along the wire east of its pin end (15, 11.5) — that is the handle.
-    tool.hover({ x: 16.5, y: 11.5 });
+    // The tag lies along the wire east of its pin end (15, 12) — that is the handle.
+    tool.hover({ x: 16.5, y: 12 });
     expect(tool.overlay().hoverHit).toMatchObject({ kind: "wire", wireIdx: 0, label: true });
     // Clear of the tag (and of the wire): nothing is a target there.
     tool.hover({ x: 17, y: 9 });
@@ -638,11 +638,11 @@ describe("hover + info + double-click", () => {
 
   it("shift+click a wire shows its info card; any click dismisses it", () => {
     const { tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
-    tool.down({ x: 17, y: 11.4 }, PI({ shiftKey: true }));
+    tool.down({ x: 17, y: 12 }, PI({ shiftKey: true }));
     expect(tool.overlay().wireInfo).toMatchObject({ wireIdx: 0 });
     tool.down({ x: 40, y: 30 }, PI()); // click empty space
     expect(tool.overlay().wireInfo).toBeNull();
@@ -761,13 +761,13 @@ describe("canvas warning hover (4.2)", () => {
 describe("delete / copy / paste / rotate", () => {
   it("delete removes selection with junction cascade, one undo step", () => {
     const { doc, sel, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
     tool.down({ x: 23, y: 11 }, PI()); // wire from not.out onto wire 0
     tool.up(PI());
-    tool.down({ x: 17, y: 11.3 }, PI());
+    tool.down({ x: 17, y: 12 }, PI());
     tool.up(PI());
     expect(doc.circuit(0).wires).toHaveLength(2);
     tool.selectAll();
@@ -785,7 +785,7 @@ describe("delete / copy / paste / rotate", () => {
 
   it("copy/paste duplicates with new ids, offset, and remapped endpoints", () => {
     const { doc, sel, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI());
+    tool.down({ x: 15, y: 12 }, PI());
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI());
     tool.up(PI());
@@ -1115,7 +1115,7 @@ describe("delete / copy / paste / rotate", () => {
       a: { comp: and, pin: "out" },
       b: { comp: tunnel, pin: "local" },
       points: [
-        [15, 11.5],
+        [15, 12],
         [15, 11],
       ],
     });
@@ -1209,7 +1209,7 @@ describe("context menu (§75)", () => {
 
   it("right-clicking a wire offers the wire menu", () => {
     const { doc, scene, sel, tool } = setup();
-    tool.down({ x: 15, y: 11.5 }, PI()); // and.out
+    tool.down({ x: 15, y: 12 }, PI()); // and.out
     tool.up(PI());
     tool.down({ x: 20, y: 11 }, PI()); // not.in
     tool.up(PI());
@@ -1303,13 +1303,13 @@ describe("input bubbles (negate, §102)", () => {
 
   it("the body widens to hold a bubble and the bubble stays at the edge", () => {
     const { doc, scene, tool, and, sync } = setup();
-    tool.down({ x: 10.38, y: 12 }, PI()); // in1
+    tool.down({ x: 10.38, y: 13 }, PI()); // in1
     tool.up(PI());
     expect(doc.circuit(0).components.find((c) => c.id === and)?.attrs?.negate).toEqual([1]);
     sync();
     // A bubbled input widens the body 4→5 (catalog), but the left edge — and so
     // the bubble the user clicks — does not move.
     expect(scene.rectOf(and)?.w).toBe(5);
-    expect(scene.inputBubbleZones(and)[1].pos).toEqual({ x: 10.38, y: 12 });
+    expect(scene.inputBubbleZones(and)[1].pos).toEqual({ x: 10.38, y: 13 });
   });
 });

@@ -59,7 +59,7 @@ test("U3 acceptance: place, wire, junction, drag, delete-branch, undo-all", asyn
 
   // ---- place: AND centered at world (2.5,1.5) → body [0,0] (a 5-wide gate
   // rounds the centered click down); NOT at (11.5,1) → [10,0]. The out pin still
-  // lands at (5,1.5). ----
+  // lands at (5,2). ----
   await page.getByRole("button", { name: "AND", exact: true }).click();
   await clickWorld(page, 2.5, 1.5);
   await page.keyboard.press("Escape");
@@ -110,17 +110,17 @@ test("U3 acceptance: place, wire, junction, drag, delete-branch, undo-all", asyn
   // table (docs/delay-table.md) — an AND is 2 ns under MIPS (v9).
   await expect(page.locator(".inspector-row", { hasText: "Delay" })).toContainText("prop 2 ns");
 
-  // ---- wire: AND.out (5,1.5) → NOT.in (10,1), routed with an escape
+  // ---- wire: AND.out (5,2) → NOT.in (10,1), routed with an escape
   // stub east + a Z jog, entering the input pin from the west ----
-  await clickWorld(page, 5, 1.5);
+  await clickWorld(page, 5, 2);
   await clickWorld(page, 10, 1);
   d = await doc(page);
   expect(d.circuits[0].wires).toHaveLength(1);
   expect(d.circuits[0].wires[0].a).toEqual({ comp: and, pin: "out" });
   expect(d.circuits[0].wires[0].b).toEqual({ comp: not, pin: "in" });
   expect(d.circuits[0].wires[0].points).toEqual([
-    [5, 1.5],
-    [9, 1.5],
+    [5, 2],
+    [9, 2],
     [9, 1],
     [10, 1],
   ]);
@@ -158,7 +158,7 @@ test("U3 acceptance: place, wire, junction, drag, delete-branch, undo-all", asyn
   await page.mouse.up();
   d = await doc(page);
   expect(d.circuits[0].components[0].pos).toEqual([3, 0]);
-  expect(d.circuits[0].wires[0].points[0]).toEqual([8, 1.5]);
+  expect(d.circuits[0].wires[0].points[0]).toEqual([8, 2]);
 
   // ---- delete-branch: selecting the parent wire + Del cascades to the junction wire ----
   // Click the parent's bend point (corner handles select the wire; the
@@ -360,12 +360,12 @@ test("the status bar explains how to finish or cancel a wire", async ({ page }) 
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();
   const spot = await world(page, 2.5, 1.5);
-  await page.mouse.click(spot.x, spot.y); // body becomes [0,0]-[5,3]
+  await page.mouse.click(spot.x, spot.y); // body becomes [0,0]-[5,4]
   await page.keyboard.press("Escape");
 
   // Clicking a pin starts a wire: the hint appears (it used to change the
   // cursor and nothing else).
-  const out = await world(page, 5, 1.5); // AND.out
+  const out = await world(page, 5, 2); // AND.out
   await page.mouse.click(out.x, out.y);
   await expect(page.locator(".app-statusbar")).toContainText("Esc cancel");
   await expect(page.locator(".app-statusbar")).toContainText("plant a bend");
