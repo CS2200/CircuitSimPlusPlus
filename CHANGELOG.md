@@ -73,9 +73,11 @@ stand in for a changelog.
   local lead (in the same undo step as the move), so drag-to-connect works
   without making placement itself auto-wire. Moving a tunnel that already has
   a lead retargets that lead, and even a short sub-grid-cell nudge counts as
-  a move. The target is read from the
-  release point as well as the tag point, and the visible pennant is part of
-  the drag hit area, so inputs and outputs on every gate behave the same.
+  a move. The target is read from the release point as well as the tag point.
+  A tunnel's short local lead is drawn above the parts and pin markers, because
+  gate outputs sit on half-grid rows and the lead was otherwise hidden under the
+  target's body — it looked exactly like "not connected". The visible pennant is
+  part of the drag hit area, so inputs and outputs on every gate behave the same.
   Every unlabelled/unpaired tunnel
   blinks, not just the first, and invalid
   groups explain themselves in the Inspector; **Rename All in Group** and

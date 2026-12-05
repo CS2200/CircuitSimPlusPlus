@@ -1121,6 +1121,12 @@ export class DocScene {
   /** Generated tunnel net-side wires, hidden unless their group is inspected. */
   private generatedWires = new Set<number>();
   private generatedByLabel = new Map<string, Set<number>>();
+  /**
+   * The short lead at a tunnel's `local` pin. It is redrawn over the parts so a
+   * 0.5-cell connection to a half-grid pin (gate outputs sit at h/2) is visible
+   * instead of disappearing under the target's body.
+   */
+  private tunnelLeads: { wire: number; a: Vec2; b: Vec2 }[] = [];
   /** Tunnel ports/groups with an editor-invalid state, blinking on the canvas. */
   private tunnelInvalid = new Set<string>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
@@ -1182,6 +1188,7 @@ export class DocScene {
     this.wirePaths = c.wires.map((w, i) => wirePath(w.points.map(p2v), WIRE_RADIUS, hops[i]));
     this.junctionDots = [];
     this.freeEnds = [];
+    this.tunnelLeads = [];
     c.wires.forEach((w, i) => {
       if (isJoinEndpoint(w.b))
         this.junctionDots.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
@@ -1189,6 +1196,24 @@ export class DocScene {
       // A free end is a hanging stop, not a junction: mark it distinctly (an X).
       if (isFreeEndpoint(w.b)) this.freeEnds.push(p2v(w.points[w.points.length - 1]));
       if (isFreeEndpoint(w.a)) this.freeEnds.push(p2v(w.points[0]));
+      // A tunnel's local lead gets its own on-top pass (see `draw`).
+      if (w.points.length >= 2) {
+        const n = w.points.length;
+        if (
+          isPinEndpoint(w.a) &&
+          w.a.pin === "local" &&
+          this.compsById.get(w.a.comp)?.type === "wiring.tunnel"
+        ) {
+          this.tunnelLeads.push({ wire: i, a: p2v(w.points[0]), b: p2v(w.points[1]) });
+        }
+        if (
+          isPinEndpoint(w.b) &&
+          w.b.pin === "local" &&
+          this.compsById.get(w.b.comp)?.type === "wiring.tunnel"
+        ) {
+          this.tunnelLeads.push({ wire: i, a: p2v(w.points[n - 1]), b: p2v(w.points[n - 2]) });
+        }
+      }
     });
     this.nets = deriveNets(c);
     this.wireBits = c.wires.map((_, i) => {
@@ -1326,30 +1351,6 @@ export class DocScene {
       if (best === null || d < best.d) best = { pin: p.name, pos: { x: p.x, y: p.y }, d };
     }
     return best === null ? null : { pin: best.pin, pos: best.pos };
-  }
-
-  /**
-   * Diagnostic helper: every visible pin within `radius` of a point, nearest
-   * first. Used by the tunnel drop trace to show why a drop did or did not
-   * match a pin.
-   */
-  pinsNear(
-    world: Vec2,
-    radius: number,
-    excludeCompId?: string,
-  ): { compId: string; pin: string; pos: Vec2; d: number }[] {
-    const out: { compId: string; pin: string; pos: Vec2; d: number }[] = [];
-    for (const [id, layout] of this.layouts) {
-      if (id === excludeCompId) continue;
-      const comp = this.compsById.get(id);
-      for (const p of layout.pins) {
-        if (comp !== undefined && !pinShown(comp, p.name)) continue;
-        const d = Math.hypot(world.x - p.x, world.y - p.y);
-        if (d <= radius) out.push({ compId: id, pin: p.name, pos: { x: p.x, y: p.y }, d });
-      }
-    }
-    out.sort((a, b) => a.d - b.d);
-    return out;
   }
 
   /** Nearest wire segment within tolerance (junction placement + selection). */
@@ -2590,6 +2591,25 @@ export class DocScene {
       renderer.flush();
     }
 
+    // Tunnel local leads, over the body and both pin markers (see the note in
+    // the components pass above). A wire that already touches the pin draws a
+    // zero-length segment; the tag point is then the visible contact.
+    if (this.tunnelLeads.length > 0) {
+      for (const lead of this.tunnelLeads) {
+        if (samePoint(lead.a, lead.b)) continue;
+        const simVal = sim?.valueForWire(lead.wire);
+        const stroke =
+          simVal !== undefined
+            ? theme.wire[wireValueState(simVal)]
+            : mixHex(theme.bg, theme.bus[0], 0.9);
+        renderer.drawPath(polylinePath([lead.a, lead.b]), {
+          stroke,
+          lineWidth: Math.max(WIRE_W * 1.6, wireWidthForBits(this.wireBits[lead.wire] ?? 1)),
+        });
+      }
+      renderer.flush();
+    }
+
     // Dangling pins (computed in `sync`): a fast HARD blink in the danger
     // colour, so a forgotten input is unmissable. Steady red while the canvas is
     // not animating, so it is never invisible.
@@ -3050,6 +3070,10 @@ function inferNetBits(
 
 function p2v(p: [number, number]): Vec2 {
   return { x: p[0], y: p[1] };
+}
+
+function samePoint(a: Vec2, b: Vec2): boolean {
+  return Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9;
 }
 
 /**

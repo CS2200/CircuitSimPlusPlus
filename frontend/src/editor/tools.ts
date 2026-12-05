@@ -17,20 +17,6 @@ import type { DocScene, Hit, SceneOverlay, SceneWarning, WireHit } from "./docSc
 import { tunnelLabel, generatedWireSet, tunnelLabels } from "./tunnels";
 import { cleanPolyline, dirVector, perpendicularDirs, routeLeg, type LegEnd } from "./route";
 import { nextValueCardMode, VALUE_CARD_MODES, type ValueCardMode } from "../lib/radix";
-import { traceToTerminal } from "../lib/debugTrace";
-
-/** Always-on trace for tunnel drop gestures (temporary field diagnostics). */
-const TUNNEL_DEBUG = true;
-
-function tunnelDebug(event: string, data: Record<string, unknown>): void {
-  if (!TUNNEL_DEBUG) return;
-  const line = { event, at: new Date().toISOString(), ...data };
-  traceToTerminal("tunnel-drop", line);
-  const w = globalThis as unknown as { __tunnelDebug?: Record<string, unknown>[] };
-  const log = (w.__tunnelDebug ??= []);
-  log.push(line);
-  if (log.length > 60) log.shift();
-}
 
 /** How close to a branch wire a click counts as "on" it (grid units). */
 const BRANCH_TOL = 0.5;
@@ -359,9 +345,7 @@ export class ToolMachine {
     private readonly selection: SelectionModel,
     private readonly circuitIdx: () => number,
     private readonly onChange: () => void,
-  ) {
-    traceToTerminal("tool-machine-ready", { build: "tunnel-drop-trace-v1" });
-  }
+  ) {}
 
   // ---- external triggers ----
 
@@ -450,11 +434,6 @@ export class ToolMachine {
   // ---- pointer input ----
 
   down(world: Vec2, info: PointerInfo): void {
-    this.downInner(world, info);
-    traceToTerminal("pointer-down", this.pointerTrace(world, info));
-  }
-
-  private downInner(world: Vec2, info: PointerInfo): void {
     if (info.button === 2) {
       // Idle right-click on a subcircuit instance opens its definition.
       // Otherwise right-click is the universal cancel — and, with nothing in
@@ -955,18 +934,6 @@ export class ToolMachine {
   }
 
   up(info: PointerInfo, world?: Vec2): void {
-    traceToTerminal("pointer-up", {
-      at: world === undefined ? null : { x: world.x, y: world.y },
-      before: world === undefined ? null : this.pointerTrace(world, info),
-    });
-    this.upInner(info, world);
-    traceToTerminal("pointer-up-done", {
-      wiring: this.wiring?.from ?? null,
-      drag: this.drag.kind,
-    });
-  }
-
-  private upInner(info: PointerInfo, world?: Vec2): void {
     if (info.button !== 0) return;
     if (this.pressButton !== null) {
       // Release the momentary button. If it never became a drag, the same
@@ -1000,26 +967,11 @@ export class ToolMachine {
     if (this.wiring !== null) {
       const w = this.wiring;
       const release = world ?? w.cursor;
-      const fromEnd = w.from;
-      const fromComp = isPinEndpoint(fromEnd)
-        ? this.doc.circuit(this.circuitIdx()).components.find((x) => x.id === fromEnd.comp)
-        : undefined;
-      if (fromComp?.type === "wiring.tunnel") {
-        tunnelDebug("wiring-release", {
-          swept,
-          dragged,
-          from: w.from,
-          ...this.dropTrace(release, [fromComp.id]),
-        });
-      }
       // A release over a real target finishes the wire (the drag gesture), no
       // matter how briefly the pointer was down.
       if (swept) {
         const routed = this.releaseRoute(w, release);
         if (routed !== null) {
-          if (fromComp?.type === "wiring.tunnel") {
-            tunnelDebug("wiring-commit", { from: w.from, to: routed.b });
-          }
           this.commitWire(w, routed.b, routed.points);
           this.drag = { kind: "idle" };
           return;
@@ -1077,22 +1029,8 @@ export class ToolMachine {
     const wasComponentDrag = this.drag.kind === "dragging";
     const movedComponent =
       this.drag.kind === "dragging" && (this.drag.applied.x !== 0 || this.drag.applied.y !== 0);
-    const dragApplied = this.drag.kind === "dragging" ? this.drag.applied : null;
     this.drag = { kind: "idle" };
-    if (movedComponent || (dragged && wasComponentDrag)) {
-      const tunnelIds = this.selectedTunnelIds();
-      if (tunnelIds.length > 0) {
-        tunnelDebug("component-release", {
-          dragged,
-          wasComponentDrag,
-          movedComponent,
-          applied: dragApplied,
-          release: world ?? null,
-          ...(world === undefined ? {} : this.dropTrace(world, tunnelIds)),
-        });
-      }
-      this.attachMovedTunnels(world);
-    }
+    if (movedComponent || (dragged && wasComponentDrag)) this.attachMovedTunnels(world);
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
     if (dragged && fromWire !== null) this.deselectWires();
@@ -1111,10 +1049,13 @@ export class ToolMachine {
     const c = this.doc.circuit(this.circuitIdx());
     const key = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
     const lead = (a: Vec2, b: Vec2): [number, number][] => {
+      // A tag point already on the target pin still needs a real polyline (the
+      // route harness rejects zero-length segments), so give the contact a small
+      // half-cell spur. The tag itself remains the visible contact.
       if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) {
         return [
           [a.x, a.y],
-          [a.x + 1, a.y],
+          [a.x + 0.5, a.y],
           [b.x, b.y],
         ];
       }
@@ -1139,160 +1080,35 @@ export class ToolMachine {
       const localWire = c.wires.findIndex((w) =>
         [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === comp.id && e.pin === "local"),
       );
-      const releasePin =
-        release === undefined ? null : this.scene.pickPinExcept(release, comp.id, 1.2);
-      const tagPin = this.scene.pickPinExcept(local, comp.id, 1.1);
-      const pin = releasePin ?? tagPin;
-      if (pin !== null) {
-        tunnelDebug("attach-pin", {
-          tunnel: comp.id,
-          via: releasePin !== null ? "release" : "tag",
-          pin: { comp: pin.compId, pin: pin.pin, pos: pin.pos },
-          local,
-          localWire,
-        });
-        try {
-          this.attachTunnelLead(
-            comp.id,
-            local,
-            localWire,
-            { comp: pin.compId, pin: pin.pin },
-            pin.pos,
-            key,
-            lead,
-          );
-        } catch (err) {
-          tunnelDebug("attach-error", { tunnel: comp.id, error: String(err) });
-        }
-        continue;
-      }
-      const releaseWire = release === undefined ? null : this.scene.pickWire(release, 1.2);
-      const tagWire = this.scene.pickWire(local, 1.1);
-      const wire = releaseWire ?? tagWire;
-      if (wire === null) {
-        tunnelDebug("attach-none", { tunnel: comp.id, local, localWire, release: release ?? null });
-        continue;
-      }
-      tunnelDebug("attach-wire", {
-        tunnel: comp.id,
-        via: releaseWire !== null ? "release" : "tag",
-        wire: { wireIdx: wire.wireIdx, segment: wire.segment, point: wire.point },
-        local,
-        localWire,
-      });
-      try {
+      const localPin =
+        (release === undefined ? null : this.scene.pickPinExcept(release, comp.id, 1.2)) ??
+        this.scene.pickPinExcept(local, comp.id, 1.1);
+      if (localPin !== null) {
         this.attachTunnelLead(
           comp.id,
           local,
           localWire,
-          { join: { wire: wire.wireIdx, segment: wire.segment } },
-          wire.point,
+          { comp: localPin.compId, pin: localPin.pin },
+          localPin.pos,
           key,
           lead,
         );
-      } catch (err) {
-        tunnelDebug("attach-error", { tunnel: comp.id, error: String(err) });
+        continue;
       }
+      const wire =
+        (release === undefined ? null : this.scene.pickWire(release, 1.2)) ??
+        this.scene.pickWire(local, 1.1);
+      if (wire === null) continue;
+      this.attachTunnelLead(
+        comp.id,
+        local,
+        localWire,
+        { join: { wire: wire.wireIdx, segment: wire.segment } },
+        wire.point,
+        key,
+        lead,
+      );
     }
-  }
-
-  /** True when the endpoint names a tunnel port (diagnostics). */
-  private endpointIsTunnel(ep: CsxEndpoint): boolean {
-    if (!isPinEndpoint(ep)) return false;
-    return (
-      this.doc.circuit(this.circuitIdx()).components.find((x) => x.id === ep.comp)?.type ===
-      "wiring.tunnel"
-    );
-  }
-
-  /** Ids of the selected components that are tunnel ports (diagnostics). */
-  private selectedTunnelIds(): string[] {
-    const c = this.doc.circuit(this.circuitIdx());
-    return [...this.selection.components].filter(
-      (id) => c.components.find((x) => x.id === id)?.type === "wiring.tunnel",
-    );
-  }
-
-  /** Everything the drop logic used to decide a tunnel target (diagnostics). */
-  private dropTrace(world: Vec2, tunnelIds: readonly string[]): Record<string, unknown> {
-    const c = this.doc.circuit(this.circuitIdx());
-    const typeOf = (id: string): string | undefined => c.components.find((x) => x.id === id)?.type;
-    const summarizeWire = (hit: WireHit | null): Record<string, unknown> | null =>
-      hit === null
-        ? null
-        : { wireIdx: hit.wireIdx, segment: hit.segment, point: hit.point, label: hit.label };
-    const over = this.scene.pickComponent(world);
-    return {
-      releasePin: this.scene.pickPin(world, 1.2),
-      releaseWire: summarizeWire(this.scene.pickWire(world, 1.2)),
-      overComponent: over === null ? null : { id: over.compId, type: typeOf(over.compId) },
-      pinsNearRelease: this.scene
-        .pinsNear(world, 3)
-        .slice(0, 8)
-        .map((p) => ({ ...p, type: typeOf(p.compId) })),
-      tunnels: tunnelIds.map((id) => {
-        const comp = c.components.find((x) => x.id === id);
-        const local = this.scene.pinPosition(id, "local");
-        const wireIdx = c.wires.findIndex((w) =>
-          [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === id && e.pin === "local"),
-        );
-        const wire = wireIdx >= 0 ? c.wires[wireIdx] : undefined;
-        const end: "a" | "b" =
-          wire !== undefined &&
-          isPinEndpoint(wire.a) &&
-          wire.a.comp === id &&
-          wire.a.pin === "local"
-            ? "b"
-            : "a";
-        return {
-          id,
-          pos: comp?.pos,
-          rot: comp?.rot,
-          label: comp?.attrs?.label ?? null,
-          local,
-          localWireIdx: wireIdx,
-          localWireFarEnd: wire === undefined ? null : wire[end],
-          localPin: local === null ? null : this.scene.pickPinExcept(local, id, 1.1),
-          localWireHit: local === null ? null : summarizeWire(this.scene.pickWire(local, 1.1)),
-          pinsNearLocal:
-            local === null
-              ? []
-              : this.scene
-                  .pinsNear(local, 3, id)
-                  .slice(0, 6)
-                  .map((p) => ({ ...p, type: typeOf(p.compId) })),
-        };
-      }),
-    };
-  }
-
-  /** A compact snapshot of what a pointer event sees (field diagnostics). */
-  private pointerTrace(world: Vec2, info: PointerInfo): Record<string, unknown> {
-    const c = this.doc.circuit(this.circuitIdx());
-    const pin = this.scene.pickPin(world);
-    const wire = this.scene.pickWire(world);
-    const comp = this.scene.pickComponent(world);
-    const compDef = comp === null ? undefined : c.components.find((x) => x.id === comp.compId);
-    const drag = this.drag as { start?: Vec2; applied?: Vec2 };
-    return {
-      world: { x: world.x, y: world.y },
-      button: info.button,
-      shift: info.shiftKey,
-      ctrl: info.ctrlKey,
-      pin,
-      wire:
-        wire === null
-          ? null
-          : { wireIdx: wire.wireIdx, segment: wire.segment, point: wire.point, label: wire.label },
-      component: comp === null ? null : { id: comp.compId, type: compDef?.type, pos: compDef?.pos },
-      wiringFrom: this.wiring?.from ?? null,
-      placing: this.placing === null ? null : this.placing.type,
-      dragKind: this.drag.kind,
-      dragStart: drag.start ?? null,
-      dragApplied: drag.applied ?? null,
-      selectedComponents: [...this.selection.components],
-      selectedWires: [...this.selection.wires],
-    };
   }
 
   /**
@@ -1849,16 +1665,8 @@ export class ToolMachine {
           ...(w.flip && { flip: true }),
         });
         this.matchProbeWidth(w.from, b);
-      } catch (err) {
+      } catch {
         // invalid wire (e.g. onto itself): abort quietly
-        if (this.endpointIsTunnel(w.from) || this.endpointIsTunnel(b)) {
-          tunnelDebug("commit-error", {
-            from: w.from,
-            to: b,
-            points: pts,
-            error: String(err),
-          });
-        }
       }
     }
     this.wiring = null;

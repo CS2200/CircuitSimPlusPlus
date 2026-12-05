@@ -274,6 +274,49 @@ test("dragging a tunnel that already has a lead re-targets that lead", async ({ 
   ).toBe(false);
 });
 
+test("a tunnel dropped just off a half-grid output keeps its lead", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-group="Wiring"]').hover();
+  await page.locator(".palette-item", { hasText: /tunnel/i }).click();
+  await clickWorld(page, 6, 2);
+  await page.keyboard.press("Escape");
+  // Face West; the port's point then sits 0.5 below the AND output pin (h/2).
+  await page.keyboard.press("r");
+  await page.keyboard.press("r");
+
+  const from = await world(page, 4.5, 2);
+  const to = await world(page, 6.5, 2);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 10 });
+  await page.mouse.up();
+
+  const d = await doc(page);
+  const c = d.circuits[0] as unknown as {
+    components: { id: string; type: string; pos: [number, number] }[];
+    wires: {
+      a: { comp?: string; pin?: string };
+      b: { comp?: string; pin?: string };
+      points: [number, number][];
+    }[];
+  };
+  const and = c.components.find((x) => x.type === "gate.and");
+  const tunnel = c.components.find((x) => x.type === "wiring.tunnel");
+  expect(tunnel?.pos).toEqual([5, 1]);
+  expect(c.wires).toHaveLength(1);
+  expect(c.wires[0].a).toMatchObject({ comp: tunnel?.id, pin: "local" });
+  expect(c.wires[0].b).toMatchObject({ comp: and?.id, pin: "out" });
+  // The tag point (5,2) is half a cell from the output (5,1.5); the lead is the
+  // short segment the canvas draws over the body so the join is visible.
+  expect(c.wires[0].points).toEqual([
+    [5, 2],
+    [5, 1.5],
+  ]);
+});
+
 test("placing a tunnel does not auto-wire from the placement click", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();

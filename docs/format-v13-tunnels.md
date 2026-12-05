@@ -421,6 +421,11 @@ Pasting a clocked part uses the same path.
   prepared port can be re-used anywhere.
 - Any real component movement counts as a move, including a short sub-grid-cell
   nudge; the drop target is read from both the release point and the tag point.
+- Component positions are whole grid units, but a gate's output sits at `h/2`
+  (a half cell on odd-height gates). A tunnel dropped there is therefore always
+  half a cell away; the canvas draws the port's local lead **above the parts and
+  pin markers** so that short connection is visible rather than hidden under the
+  target's body.
 - The tag's point is anchored at the clicked grid intersection (rather than the
   body centre), so placing it is predictable.
 - The new port starts with an **empty label**, so it is ungrouped and blinks like an
