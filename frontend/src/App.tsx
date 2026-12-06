@@ -91,6 +91,8 @@ import {
   PREF_AUTOSAVE,
   PREF_AUTOSAVE_FILE,
   PREF_CLASSIC_NAV,
+  PREF_INVERT_TOUCHPAD,
+  PREF_INVERT_ZOOM,
   PREF_DEFAULT_BITS,
   PREF_DEFAULT_HZ,
   PREF_DEFAULT_INPUTS,
@@ -274,6 +276,11 @@ export default function App() {
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
   /** Classic navigation: plain scroll pans, pinch/Ctrl+scroll zooms (on by default). */
   const [classicNav, setClassicNav] = useState(() => loadBoolPref(PREF_CLASSIC_NAV, true));
+  /** Trackpad inversion (Settings → Canvas). */
+  const [invertTouchpad, setInvertTouchpad] = useState(() =>
+    loadBoolPref(PREF_INVERT_TOUCHPAD, false),
+  );
+  const [invertZoom, setInvertZoom] = useState(() => loadBoolPref(PREF_INVERT_ZOOM, false));
   /** Clock timestamps: 24-hour (default) or `h:MM AM/PM` (Settings → Appearance). */
   const [time24h, setTime24h] = useState(() => loadBoolPref(PREF_TIME_24H, true));
   // Canvas readouts / overlays (Settings → Canvas).
@@ -570,6 +577,12 @@ export default function App() {
     saveBoolPref(PREF_CLASSIC_NAV, classicNav);
   }, [classicNav]);
   useEffect(() => {
+    saveBoolPref(PREF_INVERT_TOUCHPAD, invertTouchpad);
+  }, [invertTouchpad]);
+  useEffect(() => {
+    saveBoolPref(PREF_INVERT_ZOOM, invertZoom);
+  }, [invertZoom]);
+  useEffect(() => {
     saveBoolPref(PREF_TIME_24H, time24h);
   }, [time24h]);
   useEffect(() => {
@@ -609,6 +622,8 @@ export default function App() {
     setPulsesOn(true);
     setGridOn(false);
     setClassicNav(true);
+    setInvertTouchpad(false);
+    setInvertZoom(false);
     setShowValues(true);
     setShowPerf(false);
     setDefaultBits(1);
@@ -2424,6 +2439,8 @@ export default function App() {
                   pulsesOn={pulsesOn}
                   gridOn={gridOn}
                   classicNav={classicNav}
+                  invertTouchpad={invertTouchpad}
+                  invertZoom={invertZoom}
                   showValues={showValues}
                   showPerf={showPerf}
                 />
@@ -2652,6 +2669,8 @@ export default function App() {
           pulsesOn={pulsesOn}
           gridOn={gridOn}
           classicNav={classicNav}
+          invertTouchpad={invertTouchpad}
+          invertZoom={invertZoom}
           time24h={time24h}
           autosaveOn={autosaveOn}
           autosaveFileOn={autosaveFileOn}
@@ -2668,6 +2687,8 @@ export default function App() {
           onPulses={setPulsesOn}
           onGrid={setGridOn}
           onClassicNav={setClassicNav}
+          onInvertTouchpad={setInvertTouchpad}
+          onInvertZoom={setInvertZoom}
           onTime24h={setTime24h}
           onAutosave={setAutosaveOn}
           onAutosaveFile={setAutosaveFileOn}

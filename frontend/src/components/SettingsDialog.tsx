@@ -42,6 +42,8 @@ export default function SettingsDialog({
   pulsesOn,
   gridOn,
   classicNav,
+  invertTouchpad,
+  invertZoom,
   time24h,
   autosaveOn,
   autosaveFileOn,
@@ -61,6 +63,8 @@ export default function SettingsDialog({
   onPulses,
   onGrid,
   onClassicNav,
+  onInvertTouchpad,
+  onInvertZoom,
   onTime24h,
   onAutosave,
   onAutosaveFile,
@@ -80,6 +84,10 @@ export default function SettingsDialog({
   gridOn: boolean;
   /** Classic navigation: scroll pans, pinch/Ctrl+scroll zooms. */
   classicNav: boolean;
+  /** Flip both trackpad pan axes. */
+  invertTouchpad: boolean;
+  /** Flip the pinch / Ctrl+scroll zoom direction. */
+  invertZoom: boolean;
   /** Timestamps: 24-hour (default) or `h:MM AM/PM`. */
   time24h: boolean;
   onTime24h: (v: boolean) => void;
@@ -111,6 +119,8 @@ export default function SettingsDialog({
   onPulses: (v: boolean) => void;
   onGrid: (v: boolean) => void;
   onClassicNav: (v: boolean) => void;
+  onInvertTouchpad: (v: boolean) => void;
+  onInvertZoom: (v: boolean) => void;
   onAutosave: (v: boolean) => void;
   onAutosaveFile: (v: boolean) => void;
   onShowValues: (v: boolean) => void;
@@ -311,6 +321,19 @@ export default function SettingsDialog({
                     "Turn this off to make the wheel always zoom.",
                   classicNav,
                   onClassicNav,
+                )}
+                {toggle(
+                  "Invert touchpad",
+                  "Flip both two-finger scroll axes if panning feels backwards.",
+                  invertTouchpad,
+                  onInvertTouchpad,
+                  !classicNav,
+                )}
+                {toggle(
+                  "Invert zoom direction",
+                  "Pinch or Ctrl+scroll outward to zoom out instead of in.",
+                  invertZoom,
+                  onInvertZoom,
                 )}
                 {toggle(
                   "Show live values",

@@ -64,6 +64,10 @@ export interface CanvasHostProps {
    * always zooms.
    */
   classicNav?: boolean;
+  /** Flip both pan axes for a trackpad whose scroll direction feels backwards. */
+  invertTouchpad?: boolean;
+  /** Flip the pinch / Ctrl+scroll zoom direction. */
+  invertZoom?: boolean;
   /** External dirty signal — bump when the underlying model changed. */
   revision?: number;
   themeName?: string;
@@ -152,6 +156,8 @@ export default function CanvasHost({
   animate = false,
   showPerf = false,
   classicNav = true,
+  invertTouchpad = false,
+  invertZoom = false,
   revision = 0,
   themeName = "dark",
   sceneBounds,
@@ -349,20 +355,50 @@ export default function CanvasHost({
     return () => cancelAnimationFrame(raf);
   }, [animate]);
 
+  // Keep the browser/webview from page-zooming under a pinch (Ctrl/⌘+wheel)
+  // or Safari's gesture events — the canvas owns that gesture. This is on the
+  // window (capture) so it still works when the pointer is over a pointer-events
+  // overlay, not just the canvas itself.
+  useEffect(() => {
+    const stopPageZoom = (e: WheelEvent): void => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    };
+    const stopGestureZoom = (e: Event): void => {
+      e.preventDefault();
+    };
+    window.addEventListener("wheel", stopPageZoom, { passive: false, capture: true });
+    window.addEventListener("gesturestart", stopGestureZoom, {
+      passive: false,
+      capture: true,
+    });
+    window.addEventListener("gesturechange", stopGestureZoom, {
+      passive: false,
+      capture: true,
+    });
+    window.addEventListener("gestureend", stopGestureZoom, { passive: false, capture: true });
+    return () => {
+      window.removeEventListener("wheel", stopPageZoom, { capture: true });
+      window.removeEventListener("gesturestart", stopGestureZoom, { capture: true });
+      window.removeEventListener("gesturechange", stopGestureZoom, { capture: true });
+      window.removeEventListener("gestureend", stopGestureZoom, { capture: true });
+    };
+  }, []);
+
   // Wheel: pan in classic mode, zoom on Ctrl/⌘+wheel (or a plain wheel when
   // classic navigation is off). Browsers report a trackpad pinch as wheel +
   // ctrlKey, so pinch keeps zooming without any extra gesture code.
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas === null) return;
+    const host = containerRef.current;
+    if (host === null) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const view = viewportRef.current;
+      const direction = invertZoom ? -1 : 1;
       if (e.ctrlKey || e.metaKey || !classicNav) {
-        const rect = canvas.getBoundingClientRect();
+        const rect = host.getBoundingClientRect();
         cameraRef.current.zoomAt(
           { x: e.clientX - rect.left, y: e.clientY - rect.top },
-          Math.exp(-wheelPixels(e, "y", view) * 0.0015),
+          Math.exp(-wheelPixels(e, "y", view) * 0.0015 * direction),
           view,
         );
         setZoom(cameraRef.current.scale);
@@ -373,24 +409,25 @@ export default function CanvasHost({
       // Two-finger swipe / mouse wheel: pan both axes. A mouse wheel often has
       // only deltaY, so Shift turns it into horizontal panning.
       const horizontal = e.shiftKey && e.deltaX === 0;
-      const dx = wheelPixels(e, horizontal ? "y" : "x", view);
-      const dy = horizontal ? 0 : wheelPixels(e, "y", view);
+      const pan = invertTouchpad ? -1 : 1;
+      const dx = wheelPixels(e, horizontal ? "y" : "x", view) * pan;
+      const dy = (horizontal ? 0 : wheelPixels(e, "y", view)) * pan;
       cameraRef.current.panByScreen(dx, dy);
       scheduleAlign();
       dirtyRef.current = true;
     };
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
-  }, [classicNav, scheduleAlign]);
+    host.addEventListener("wheel", onWheel, { passive: false });
+    return () => host.removeEventListener("wheel", onWheel);
+  }, [classicNav, invertTouchpad, invertZoom, scheduleAlign]);
 
   // Safari/WKWebView pinch gestures (Chromium routes pinch through ctrl+wheel
   // above). `scale` is cumulative across the gesture, so zoom by the ratio.
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas === null) return;
+    const host = containerRef.current;
+    if (host === null) return;
     let lastScale = 1;
     const centre = (e: Event): { x: number; y: number } => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = host.getBoundingClientRect();
       const g = e as Event & { clientX?: number; clientY?: number };
       return {
         x: (g.clientX ?? rect.width / 2) - rect.left,
@@ -407,7 +444,7 @@ export default function CanvasHost({
       if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return;
       const factor = scale / lastScale;
       lastScale = scale;
-      cameraRef.current.zoomAt(centre(e), factor, viewportRef.current);
+      cameraRef.current.zoomAt(centre(e), invertZoom ? 1 / factor : factor, viewportRef.current);
       setZoom(cameraRef.current.scale);
       scheduleAlign();
       dirtyRef.current = true;
@@ -416,15 +453,15 @@ export default function CanvasHost({
       e.preventDefault();
       lastScale = 1;
     };
-    canvas.addEventListener("gesturestart", onStart, { passive: false });
-    canvas.addEventListener("gesturechange", onChange, { passive: false });
-    canvas.addEventListener("gestureend", onEnd, { passive: false });
+    host.addEventListener("gesturestart", onStart, { passive: false });
+    host.addEventListener("gesturechange", onChange, { passive: false });
+    host.addEventListener("gestureend", onEnd, { passive: false });
     return () => {
-      canvas.removeEventListener("gesturestart", onStart);
-      canvas.removeEventListener("gesturechange", onChange);
-      canvas.removeEventListener("gestureend", onEnd);
+      host.removeEventListener("gesturestart", onStart);
+      host.removeEventListener("gesturechange", onChange);
+      host.removeEventListener("gestureend", onEnd);
     };
-  }, [scheduleAlign]);
+  }, [invertZoom, scheduleAlign]);
 
   // Space held = pan mode (with left button).
   useEffect(() => {

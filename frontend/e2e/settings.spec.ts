@@ -158,22 +158,41 @@ test("Settings: the canvas grid overlay toggles and persists", async ({ page }) 
 test("Settings: classic controls are on by default and persist", async ({ page }) => {
   await page.goto("/");
   expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("1");
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertTouchpad"))).toBe("0");
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertZoom"))).toBe("0");
 
   await openSettings(page);
   await openSection(page, "Canvas");
-  const toggle = page
-    .getByRole("dialog", { name: "Settings" })
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const toggle = dialog
     .locator(".settings-toggle", { hasText: "Enable classic controls" })
     .locator("input");
   await expect(toggle).toBeChecked();
   await toggle.uncheck();
-  expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("0");
+  await expect(
+    dialog.locator(".settings-toggle", { hasText: "Invert touchpad" }).locator("input"),
+  ).toBeDisabled();
+  await toggle.check();
+  expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("1");
+
+  const invertTouchpad = dialog
+    .locator(".settings-toggle", { hasText: "Invert touchpad" })
+    .locator("input");
+  const invertZoom = dialog
+    .locator(".settings-toggle", { hasText: "Invert zoom direction" })
+    .locator("input");
+  await invertTouchpad.check();
+  await invertZoom.check();
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertTouchpad"))).toBe("1");
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertZoom"))).toBe("1");
 
   await page.keyboard.press("Escape");
   await page.reload();
   await openSettings(page);
   await openSection(page, "Canvas");
-  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeChecked();
+  await expect(invertTouchpad).toBeChecked();
+  await expect(invertZoom).toBeChecked();
 });
 
 test("Settings: the panel keeps its size when switching sections", async ({ page }) => {

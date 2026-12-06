@@ -114,6 +114,10 @@ export default forwardRef<
     showPerf?: boolean;
     /** Classic navigation (Settings → Canvas): scroll pans, pinch/Ctrl zooms. */
     classicNav?: boolean;
+    /** Flip both trackpad pan axes. */
+    invertTouchpad?: boolean;
+    /** Flip the pinch / Ctrl+scroll zoom direction. */
+    invertZoom?: boolean;
   }
 >(function EditorCanvas(
   {
@@ -134,6 +138,8 @@ export default forwardRef<
     showValues = true,
     showPerf = false,
     classicNav = true,
+    invertTouchpad = false,
+    invertZoom = false,
   },
   ref,
 ) {
@@ -513,6 +519,8 @@ export default forwardRef<
       animate={pulsesLive || (pulsesOn && warningLive)}
       showPerf={showPerf}
       classicNav={classicNav}
+      invertTouchpad={invertTouchpad}
+      invertZoom={invertZoom}
       themeName={themeName}
       sceneBounds={initialBounds}
       onPointerDown={(w, info) => tool.down(w, info)}

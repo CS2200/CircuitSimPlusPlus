@@ -9,7 +9,9 @@ export const PREF_PULSES = "csx.pulses";
 export const PREF_UPDATE_CHECK = "csx.updateCheck";
 /** Clock times in 24-hour form (default) or `h:MM AM/PM`. */
 export const PREF_TIME_24H = "csx.time24h";
-/** Canvas grid overlay (UI_OVERHAUL §15) — off by default. */
+/**
+ * Canvas grid overlay (UI_OVERHAUL §15) — off by default.
+ */
 export const PREF_GRID = "csx.grid";
 /**
  * Classic canvas navigation: two-finger/plain wheel scrolling pans, while
@@ -17,6 +19,10 @@ export const PREF_GRID = "csx.grid";
  * turn it off to make the wheel always zoom.
  */
 export const PREF_CLASSIC_NAV = "csx.classicNav";
+/** Flip both touchpad scroll axes (classic navigation only). */
+export const PREF_INVERT_TOUCHPAD = "csx.invertTouchpad";
+/** Flip the zoom direction for pinch / Ctrl+scroll. */
+export const PREF_INVERT_ZOOM = "csx.invertZoom";
 /** Signal-pulse animation speed, as a percentage (100 = normal). */
 export const PREF_PULSE_SPEED = "csx.pulseSpeed";
 

@@ -94,6 +94,60 @@ test("with classic controls off, a plain wheel zooms", async ({ page }) => {
   expect(after.scale).toBeGreaterThan(before.scale);
 });
 
+test("Ctrl+wheel / pinch never zooms the whole UI", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(
+    () => (window as unknown as { __circuitCamera?: unknown }).__circuitCamera !== undefined,
+  );
+  const prevented = await page.evaluate(() => {
+    const e = new WheelEvent("wheel", {
+      deltaY: -120,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+});
+
+test("classic controls: touchpad inversion flips pan and zoom", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings…" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Canvas", exact: true }).click();
+  await settings
+    .locator(".settings-toggle", { hasText: "Invert touchpad" })
+    .locator("input")
+    .check();
+  await settings
+    .locator(".settings-toggle", { hasText: "Invert zoom direction" })
+    .locator("input")
+    .check();
+  await page.keyboard.press("Escape");
+
+  const c = await center(page);
+  await page.mouse.move(c.x, c.y);
+  const before = await camera(page);
+  await page.mouse.wheel(48, 96);
+  await page.waitForTimeout(250);
+  const panned = await camera(page);
+  expect(panned.scale).toBeCloseTo(before.scale, 5);
+  expectPanned(panned.x, before.x + 48 / before.scale);
+  expectPanned(panned.y, before.y + 96 / before.scale);
+
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  const zoomed = await camera(page);
+  expect(zoomed.scale).toBeLessThan(panned.scale);
+
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertTouchpad"))).toBe("1");
+  expect(await page.evaluate(() => localStorage.getItem("csx.invertZoom"))).toBe("1");
+});
+
 test("right-drag pans the camera", async ({ page }) => {
   await page.goto("/");
   const c = await center(page);
