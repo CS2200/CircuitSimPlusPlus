@@ -2096,6 +2096,15 @@ input[type="number"] {
   outline-offset: -2px;
 }
 
+/* Dragging a divider must not select page text anywhere (macOS WebKit starts a
+ * selection over the canvas even though the press began on the handle). */
+body.resizing-panel,
+body.resizing-panel * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: col-resize !important;
+}
+
 /* ---- circuit tabs (one per circuit in the file) ---- */
 
 .sheet-tabs {

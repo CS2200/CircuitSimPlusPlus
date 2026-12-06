@@ -40,6 +40,8 @@ export interface EditorStatus {
   revision: number;
   dirty: boolean;
   placing: string | null;
+  /** Full placement seed (see `placementKey` in tools.ts) for palette highlighting. */
+  placingKey: string | null;
   /** True while a wire is being drawn (UI: the status bar says how to finish). */
   wiring: boolean;
   busy: boolean;
@@ -372,6 +374,7 @@ export default forwardRef<
       revision: doc.revision,
       dirty: doc.dirty,
       placing: tool.placingType,
+      placingKey: tool.placingKey,
       wiring: tool.isWiring,
       busy: tool.isBusy,
       canUndo: doc.canUndo,

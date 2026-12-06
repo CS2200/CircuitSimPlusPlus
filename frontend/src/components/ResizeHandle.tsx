@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PANEL_LIMITS, clampPanelWidth, type PanelId } from "../panels";
 
 /**
@@ -49,6 +49,14 @@ export default function ResizeHandle({
   const shrinkKey = side === "left" ? "ArrowLeft" : "ArrowRight";
   const limits = PANEL_LIMITS[panel];
 
+  const endDrag = () => {
+    document.body.classList.remove("resizing-panel");
+  };
+
+  // A drag can end without a pointerup on the handle (window blur, capture
+  // loss, unmount): never leave the app stuck with selection disabled.
+  useEffect(() => endDrag, []);
+
   return (
     <div
       className={`resize-handle ${side}${dragging ? " dragging" : ""}`}
@@ -62,6 +70,12 @@ export default function ResizeHandle({
       tabIndex={0}
       title="Drag to resize · double-click to reset"
       onPointerDown={(e) => {
+        // Pointer capture keeps the drag alive, but WebKit/Safari still starts
+        // a text selection over the canvas unless the press is cancelled and
+        // selection is suppressed for the whole drag.
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+        document.body.classList.add("resizing-panel");
         e.currentTarget.setPointerCapture(e.pointerId);
         start.current = { x: e.clientX, width: latest.current };
         setDragging(true);
@@ -76,10 +90,19 @@ export default function ResizeHandle({
         if (start.current === null) return;
         start.current = null;
         setDragging(false);
+        endDrag();
         e.currentTarget.releasePointerCapture(e.pointerId);
         onCommit(latest.current);
       }}
       onPointerCancel={() => {
+        if (start.current === null) return;
+        start.current = null;
+        setDragging(false);
+        endDrag();
+        onCommit(latest.current);
+      }}
+      onLostPointerCapture={() => {
+        endDrag();
         if (start.current === null) return;
         start.current = null;
         setDragging(false);

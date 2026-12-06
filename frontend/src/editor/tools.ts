@@ -21,6 +21,23 @@ import { nextValueCardMode, VALUE_CARD_MODES, type ValueCardMode } from "../lib/
 /** How close to a branch wire a click counts as "on" it (grid units). */
 const BRANCH_TOL = 0.5;
 
+/**
+ * Stable identity for a palette placement seed. Two tiles can share a component
+ * type (INPUT/OUTPUT are both `wiring.pin`), so the active tile is matched by
+ * the whole seed — type, seeded name and attrs — not the type alone.
+ */
+export function placementKey(spec: {
+  type: string;
+  attrs?: Record<string, unknown>;
+  name?: string;
+}): string {
+  const attrs = Object.entries(spec.attrs ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join(",");
+  return `${spec.type}|${spec.name ?? ""}|${attrs}`;
+}
+
 /** Distance from `p` to a polyline (0 for a wire with no drawn path). */
 function distanceToPolyline(p: Vec2, points: readonly [number, number][]): number {
   if (points.length < 2) return Number.POSITIVE_INFINITY; // undrawn: no geometry
@@ -1586,6 +1603,11 @@ export class ToolMachine {
 
   get placingType(): string | null {
     return this.placing?.type ?? null;
+  }
+
+  /** The full palette seed being placed (type + attrs/name), for tile highlighting. */
+  get placingKey(): string | null {
+    return this.placing === null ? null : placementKey(this.placing);
   }
 
   get isWiring(): boolean {

@@ -14,7 +14,7 @@ import StressCanvas from "./components/StressCanvas";
 import CompIcon, { PaletteGroupIcon } from "./components/CompIcon";
 import EditorCanvas, { type EditorHandle, type EditorStatus } from "./components/EditorCanvas";
 import CanvasMenu, { type CanvasMenuAction } from "./components/CanvasMenu";
-import type { CanvasMenuState } from "./editor/tools";
+import { placementKey, type CanvasMenuState } from "./editor/tools";
 import type { LoadError, NamedComponent } from "./ipc/types";
 import {
   AppLogoIcon,
@@ -2104,10 +2104,11 @@ export default function App() {
     const spec = compSpec(item.type);
     const label = item.label ?? spec.label ?? spec.caption({});
     const seed = { ...(placementAttrs(item.type) ?? {}), ...item.attrs };
+    const key = placementKey({ type: item.type, attrs: seed, name: item.name });
     return (
       <button
         key={`${item.type}:${item.label ?? ""}`}
-        className={`palette-item${status?.placing === item.type ? " active" : ""}`}
+        className={`palette-item${status?.placingKey === key ? " active" : ""}`}
         draggable
         onClick={(e) =>
           editorRef.current?.startPlacing(
@@ -2144,7 +2145,11 @@ export default function App() {
   const subcircuitTile = (c: CsxCircuit, note = usedByText(doc.circuits, c.name)) => (
     <button
       key={`sub:${c.name}`}
-      className={`palette-item${status?.placing === "subcircuit" ? " active" : ""}`}
+      className={`palette-item${
+        status?.placingKey === placementKey({ type: "subcircuit", attrs: { circuit: c.name } })
+          ? " active"
+          : ""
+      }`}
       draggable
       onClick={(e) =>
         editorRef.current?.startPlacing("subcircuit", e.shiftKey, { circuit: c.name })

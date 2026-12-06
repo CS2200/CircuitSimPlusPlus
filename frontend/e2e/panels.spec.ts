@@ -74,6 +74,43 @@ test("dock resizes by drag (grows leftward) with its own bounds", async ({ page 
   expect(await widthOf(page, ".right-dock")).toBe(220);
 });
 
+test("palette resize drag never selects page text", async ({ page }) => {
+  await page.goto("/");
+  const handle = page.locator('[data-panel="palette"]');
+  const box = await handle.boundingBox();
+  if (box === null) throw new Error("palette handle not visible");
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  // The press synchronously marks the document so WebKit cannot start a
+  // selection over the canvas while the pointer is captured.
+  expect(await page.evaluate(() => document.body.classList.contains("resizing-panel"))).toBe(true);
+  await page.mouse.move(cx + 80, cy, { steps: 6 });
+  await page.mouse.up();
+
+  expect(await page.evaluate(() => document.body.classList.contains("resizing-panel"))).toBe(false);
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+});
+
+test("palette tiles with the same component type highlight independently", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-group="Wiring"]').click();
+  const palette = page.locator(".palette");
+  const input = palette.getByRole("button", { name: "INPUT", exact: true });
+  const output = palette.getByRole("button", { name: "OUTPUT", exact: true });
+
+  await input.click();
+  await expect(input).toHaveClass(/active/);
+  await expect(output).not.toHaveClass(/active/);
+
+  await page.keyboard.press("Escape");
+  await output.click();
+  await expect(output).toHaveClass(/active/);
+  await expect(input).not.toHaveClass(/active/);
+});
+
 test("palette rail groups: hover swaps the body; every item keeps its icon", async ({ page }) => {
   await page.goto("/");
 

@@ -37,6 +37,16 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Dragging a panel divider no longer highlights the page.** The press is
+  cancelled and the document suppresses text selection for the whole drag (with
+  a `-webkit-user-select` fallback for Safari/WebKitGTK), so resizing the
+  palette or dock cannot drag a selection across the canvas. Any existing
+  selection is cleared when the drag starts.
+- **Palette tiles that share a component type highlight independently.** INPUT
+  and OUTPUT are both `wiring.pin`, so the active-tile check matched the type
+  and lit both. A tile now matches the full placement seed (type + seeded attrs
+  - name), so only the chosen tile is active; the same fix keeps subcircuit
+    instances from all lighting up together.
 - **Unnamed probes warn without blinking.** A probe can be deliberately
   unnamed/temporary, so an unnamed probe gets a steady amber outline and an
   Inspector note saying the waveform cannot trace it; the autograder
