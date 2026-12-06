@@ -33,8 +33,9 @@ stand in for a changelog.
 - **CLK/RST control tags hang outside the part.** Auto-created control ports used
   a fixed offset that put their tags on top of a register/RAM (and often over
   each other). A tag now points back at its control pin from outside the body,
-  directly below/above or beside it, and the default clock/reset source leaves
-  clearance below the part.
+  directly below/above or beside it; the source-side tag also sits immediately
+  outside its source pin with a short orthogonal lead instead of a long diagonal
+  wire. The default clock/reset source leaves clearance below the part.
 - **Coincident joined pins show a collar.** Auto-connect creates a real wire,
   but when two pins are at the same point the output disc covers the input and
   the zero-length copper is invisible. A ring around the pin now marks

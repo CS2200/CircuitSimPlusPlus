@@ -62,6 +62,54 @@ const TAG_LOCAL: Record<NonNullable<CsxComponent["rot"]>, Vec2> = {
   W: { x: 0, y: 1 },
 };
 
+/**
+ * Add a control tag just outside `host`'s `pinName`, with its point aimed back
+ * at that pin, plus the short orthogonal lead. The tag body sits on the far side
+ * of the point, so it never covers the host body; the caller labels the port
+ * (the group regenerates on the label update).
+ */
+function addControlPort(
+  doc: CircuitDocument,
+  circuitIdx: number,
+  host: CsxComponent,
+  pinName: string,
+  label: string,
+  coalesceKey: string,
+): string {
+  const layout = compLayout(host, doc.circuits);
+  const facing = layout.pins.find((p) => p.name === pinName)?.facing ?? "E";
+  const at = pinPosition(host, pinName, doc.circuits);
+  if (at === null) return "";
+  const rot = OPPOSITE[facing];
+  const out = OUTWARD[facing];
+  const local = { x: Math.round(at.x) + out.x, y: Math.round(at.y) + out.y };
+  const off = TAG_LOCAL[rot];
+  const pos: [number, number] = [local.x - off.x, local.y - off.y];
+  const id = doc.addComponent(
+    circuitIdx,
+    {
+      type: "wiring.tunnel",
+      pos,
+      rot,
+      ...(label !== "" && { attrs: { label, bitsize: 1 } }),
+    },
+    coalesceKey,
+  );
+  doc.addWire(
+    circuitIdx,
+    {
+      a: { comp: id, pin: "local" },
+      b: { comp: host.id, pin: pinName },
+      points: [
+        [local.x, local.y],
+        [at.x, at.y],
+      ],
+    },
+    coalesceKey,
+  );
+  return id;
+}
+
 let placeSeq = 0;
 
 /**
@@ -245,9 +293,6 @@ export function applyClockDefaults(
     if (source === undefined) continue;
 
     const sourcePin = pinOf(source, "out");
-    const sourceAt = pinPosition(source, sourcePin, doc.circuits);
-    const partAt = pinPosition(placed, pin.name, doc.circuits);
-    if (sourceAt === null || partAt === null) continue;
 
     // Reuse the control port already attached to the source, if any. Its label
     // is the group identity, even when migration gave it a suffix (`CLK0`).
@@ -264,66 +309,13 @@ export function applyClockDefaults(
     }
     if (sourcePort === undefined) {
       label = uniqueTunnelLabel(doc, circuitIdx, def.label);
-      const pos = freeSourcePosition(doc, circuitIdx, source, "wiring.tunnel");
-      const id = doc.addComponent(
-        circuitIdx,
-        { type: "wiring.tunnel", pos, attrs: { label, bitsize: 1 } },
-        coalesceKey,
-      );
-      doc.addWire(
-        circuitIdx,
-        {
-          a: { comp: id, pin: "local" },
-          b: { comp: source.id, pin: sourcePin },
-          points: [
-            [pos[0] + 3, pos[1] + 1],
-            [sourceAt.x, sourceAt.y],
-          ],
-        },
-        coalesceKey,
-      );
+      addControlPort(doc, circuitIdx, source, sourcePin, label, coalesceKey);
     }
     if (label === "") continue;
 
-    // Put the control tag OUTSIDE the part, with its point aiming back at the
-    // control pin. A register/RAM's clk/rst are on the bottom, so the tag hangs
-    // below the body; sources get a larger clearance below (freeSourcePosition's
-    // gap) so the two do not overlap.
-    const layout = compLayout(placed, doc.circuits);
-    const facing = layout.pins.find((p) => p.name === pin.name)?.facing ?? "E";
-    const rot = OPPOSITE[facing];
-    const out = OUTWARD[facing];
-    const local: Vec2 = {
-      x: Math.round(partAt.x) + out.x,
-      y: Math.round(partAt.y) + out.y,
-    };
-    const off = TAG_LOCAL[rot];
-    const portPos: [number, number] = [local.x - off.x, local.y - off.y];
-    const portId = doc.addComponent(
-      circuitIdx,
-      { type: "wiring.tunnel", pos: portPos, rot },
-      coalesceKey,
-    );
-    const points: [number, number][] =
-      local.x === partAt.x || local.y === partAt.y
-        ? [
-            [local.x, local.y],
-            [partAt.x, partAt.y],
-          ]
-        : [
-            [local.x, local.y],
-            [partAt.x, local.y],
-            [partAt.x, partAt.y],
-          ];
-    doc.addWire(
-      circuitIdx,
-      {
-        a: { comp: portId, pin: "local" },
-        b: { comp: compId, pin: pin.name },
-        points,
-      },
-      coalesceKey,
-    );
+    // The part-side port: same outside-the-pin rule (below a bottom clk/rst),
+    // then the label update makes the group and its net-side wiring.
+    const portId = addControlPort(doc, circuitIdx, placed, pin.name, "", coalesceKey);
     // Setting the label regenerates the group (and makes the one undo step).
     doc.updateComponent(circuitIdx, portId, { attrs: { label, bitsize: 1 } }, coalesceKey);
   }
