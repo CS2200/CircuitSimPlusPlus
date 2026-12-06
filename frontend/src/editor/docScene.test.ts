@@ -58,6 +58,38 @@ describe("clockLevelOf", () => {
   });
 });
 
+describe("junction collar (coincident connected pins)", () => {
+  const junctionsOf = (scene: DocScene): { at: { x: number; y: number }; count: number }[] =>
+    (scene as unknown as { pinJunctions: { at: { x: number; y: number }; count: number }[] })
+      .pinJunctions;
+
+  it("marks two coincident pins joined by a zero-length wire", () => {
+    const doc = CircuitDocument.create();
+    const and = doc.addComponent(0, { type: "gate.and", pos: [10, 10] });
+    const konst = doc.addComponent(0, { type: "wiring.constant", pos: [7, 10] });
+    doc.addWire(0, {
+      a: { comp: konst, pin: "out" },
+      b: { comp: and, pin: "in0" },
+      points: [
+        [10, 11],
+        [10, 11],
+      ],
+    });
+    const scene = new DocScene();
+    scene.sync(doc, 0);
+    expect(junctionsOf(scene)).toEqual([{ at: { x: 10, y: 11 }, count: 2 }]);
+  });
+
+  it("does not mark pins that merely overlap without a connection", () => {
+    const doc = CircuitDocument.create();
+    doc.addComponent(0, { type: "gate.and", pos: [10, 10] });
+    doc.addComponent(0, { type: "wiring.constant", pos: [7, 10] });
+    const scene = new DocScene();
+    scene.sync(doc, 0);
+    expect(junctionsOf(scene)).toEqual([]);
+  });
+});
+
 describe("invalid tunnel groups", () => {
   it("keeps the canvas animating for an unlabelled tunnel port", () => {
     const doc = CircuitDocument.create();

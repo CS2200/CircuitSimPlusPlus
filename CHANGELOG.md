@@ -14,6 +14,12 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Coincident joined pins show a collar.** Auto-connect creates a real wire,
+  but when two pins are at the same point the output disc covers the input and
+  the zero-length copper is invisible. A ring around the pin now marks
+  coincident terminals that are actually on one derived net (so merely
+  overlapping, unwired pins are not marked); pin direction colours are
+  unchanged, and 3+ terminals get a second ring.
 - **Dropping a part on a pin connects it.** Placing/dropping or moving a
   non-tunnel part so one of its pins lands exactly on another pin — or on a
   wire — now grows the lead automatically: a constant/input on a gate input, two

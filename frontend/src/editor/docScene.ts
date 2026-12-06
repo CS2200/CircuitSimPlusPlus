@@ -1111,7 +1111,13 @@ export class DocScene {
   private wirePaths: PathCmd[][] = [];
   /** Components by id, for the pin-visibility gate (§93) during hit tests. */
   private compsById = new Map<string, CsxComponent>();
-  /** Junction dot positions, tagged with the wire whose join endpoint it marks. */
+  /**
+   * Coincident terminals that are electrically one node (auto-connected pins,
+   * or pins that meet through other copper). Drawn as a collar around the pin
+   * markers so the hidden zero-length short is visible.
+   */
+  private pinJunctions: { at: Vec2; count: number }[] = [];
+  /** Junction dots at wire joins, tagged with the wire whose join they mark. */
   private junctionDots: { at: Vec2; wire: number }[] = [];
   /** Free (dangling) wire ends to mark with an "X" — electrically open stops. */
   private freeEnds: Vec2[] = [];
@@ -1230,6 +1236,37 @@ export class DocScene {
       }
     });
     this.nets = deriveNets(c);
+    // Coincident terminals: mark only when they are actually one electrical
+    // node. Auto-connect writes a hidden zero-length wire, so the pin markers
+    // overlap (the output disc wins) and the join is otherwise invisible.
+    this.pinJunctions = [];
+    {
+      const groups = new Map<
+        string,
+        { at: Vec2; pins: { comp: string; net: number | undefined }[] }
+      >();
+      for (const [id, layout] of this.layouts) {
+        const comp = this.compsById.get(id);
+        for (const p of layout.pins) {
+          if (comp !== undefined && !pinShown(comp, p.name)) continue;
+          const key = `${p.x},${p.y}`;
+          const group = groups.get(key) ?? { at: { x: p.x, y: p.y }, pins: [] };
+          group.pins.push({ comp: id, net: this.nets.pinToNet.get(`${id}:${p.name}`) });
+          groups.set(key, group);
+        }
+      }
+      for (const group of groups.values()) {
+        if (new Set(group.pins.map((p) => p.comp)).size < 2) continue;
+        const counts = new Map<number, number>();
+        for (const p of group.pins) {
+          if (p.net === undefined) continue;
+          counts.set(p.net, (counts.get(p.net) ?? 0) + 1);
+        }
+        if ([...counts.values()].some((n) => n >= 2)) {
+          this.pinJunctions.push({ at: group.at, count: group.pins.length });
+        }
+      }
+    }
     this.wireBits = c.wires.map((_, i) => {
       const netId = this.nets.wireToNet.get(i);
       const net = netId !== undefined ? this.nets.nets[netId] : undefined;
@@ -2655,6 +2692,28 @@ export class DocScene {
           stroke,
           lineWidth: WIRE_W,
         });
+      }
+      renderer.flush();
+    }
+
+    // Coincident, electrically-joined terminals: a junction collar around the
+    // overlapping pin markers. The pin itself keeps its direction colour; the
+    // ring is the "these are one node" cue for the hidden zero-length short.
+    if (this.pinJunctions.length > 0) {
+      for (const join of this.pinJunctions) {
+        const r = PIN_R * 1.9;
+        renderer.drawPath(circlePath(join.at.x, join.at.y, r), {
+          stroke: theme.text,
+          lineWidth: 0.1,
+          alpha: 0.95,
+        });
+        if (join.count > 2) {
+          renderer.drawPath(circlePath(join.at.x, join.at.y, r + 0.09), {
+            stroke: theme.text,
+            lineWidth: 0.06,
+            alpha: 0.55,
+          });
+        }
       }
       renderer.flush();
     }
