@@ -49,16 +49,13 @@ pub fn normalize_tunnel_labels(doc: &mut super::Document) {
             if comp.type_ != "wiring.tunnel" {
                 continue;
             }
-            match comp.attrs.get("label") {
-                Some(Json::String(s)) => {
-                    let label = s.trim().to_uppercase();
-                    if label.is_empty() {
-                        comp.attrs.remove("label");
-                    } else {
-                        comp.attrs.insert("label".to_string(), Json::String(label));
-                    }
+            if let Some(Json::String(s)) = comp.attrs.get("label") {
+                let label = s.trim().to_uppercase();
+                if label.is_empty() {
+                    comp.attrs.remove("label");
+                } else {
+                    comp.attrs.insert("label".to_string(), Json::String(label));
                 }
-                _ => {}
             }
         }
     }

@@ -10,7 +10,11 @@ install footer); `node scripts/changelog.mjs` extracts it and
 section. Write entries by hand when the work lands — do not let the git log
 stand in for a changelog.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-05
+
+A wiring and navigation release: tunnels are first-class ports, connections grow
+themselves when pins meet, the waveform traces named probes only, and trackpad
+scrolling/pinch now behave like legacy CircuitSim.
 
 ### Changed
 
@@ -331,7 +335,8 @@ width, and the macOS build now carries a stable signing identity.
 - CI builds macOS + Windows + Linux bundles on a public github.com mirror and
   publishes one GitHub Release, which the in-app update nudge reads.
 
-[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.3.1...v0.4.0

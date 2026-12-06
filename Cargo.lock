@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "csim"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "clap",
  "csim-core",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "csim-app"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "csim-core",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "csim-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
