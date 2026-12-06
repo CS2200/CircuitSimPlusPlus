@@ -618,14 +618,29 @@ export default function WaveformView({
     ctx.lineTo(GUTTER - 0.5, contentH);
     ctx.stroke();
 
-    // The hint under the rows: how to add signals and how to move.
+    // The hint under the rows: what appears here and how to move.
     if (contentH - lanesBottom >= HINT_H - 4 && drawRows.length > 0) {
+      const room = size.w - GUTTER - 24;
       ctx.font = SANS;
+      ctx.fillStyle = theme.text;
+      ctx.fillText(
+        fitText(
+          ctx,
+          "Named probes only — place a probe on a signal and name it to add a row here.",
+          room,
+        ) ?? "",
+        GUTTER + 12,
+        lanesBottom + 16,
+      );
       ctx.fillStyle = theme.textDim;
       ctx.fillText(
-        "Drag or scroll sideways to move through time · Ctrl/⌘+scroll zooms · ← → Home End",
+        fitText(
+          ctx,
+          "Drag or scroll sideways to move through time · Ctrl/⌘+scroll zooms · ← → Home End",
+          room,
+        ) ?? "",
         GUTTER + 12,
-        lanesBottom + 18,
+        lanesBottom + 32,
       );
     }
 

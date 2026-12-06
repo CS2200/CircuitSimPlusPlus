@@ -22,7 +22,8 @@ stand in for a changelog.
   registers/memories or place a probe on the signal. The **Add selection**,
   **Show in waveform** context-menu and Inspector actions are gone, along with
   the manual row list that vanished when the viewer closed — opening the viewer
-  again always shows the same probes.
+  again always shows the same probes. The viewer's footer and empty state explain
+  that placing and naming a probe adds a row.
 
 ### Fixed
 
