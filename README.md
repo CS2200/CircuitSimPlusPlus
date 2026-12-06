@@ -11,20 +11,20 @@ CLI for Gradescope, and a Tauri + React desktop app.
 
 **Read first:** [`DESIGN.md`](DESIGN.md) is the normative design spec. The doc map:
 
-| Doc                                                            | What it pins                                                                           |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [`DESIGN.md`](DESIGN.md)                                       | Architecture, simulation semantics, goals, decisions (D1–D14)                          |
-| [`docs/format-v2.md`](docs/format-v2.md)                       | The `.csx` file format + simulation semantics (§9)                                     |
-| [`docs/delay-table.md`](docs/delay-table.md)                   | Delay model, 74LS timing table, DTA/STA conventions                                    |
-| [`docs/autograder.md`](docs/autograder.md)                     | Exit codes, assertion grammar, test-spec & snapshot schemas                            |
-| [`docs/profiling.md`](docs/profiling.md)                       | Profiling/benchmarking the engine: perf, the probe, HEAD A/B, what's already optimized |
-| [`docs/optimization-backlog.md`](docs/optimization-backlog.md) | Parked higher-risk optimization ideas + current performance stats                      |
-| [`docs/ipc.md`](docs/ipc.md)                                   | **Normative** core↔UI contract (v1.2)                                                  |
-| [`docs/releasing.md`](docs/releasing.md)                       | How releases are cut (public github.com mirror + CI; universal macOS)                  |
-| [`docs/distribution.md`](docs/distribution.md)                 | Why the mirror: decision record (option C) and the update nudge                        |
-| [`CHANGELOG.md`](CHANGELOG.md)                                 | Hand-written release notes — the source of each release body                           |
-| [`docs/dependencies.md`](docs/dependencies.md)                 | Keeping deps current: the couplings, the caps, how to bump                             |
-| [`docs/tasks/`](docs/tasks/README.md)                          | Execution history: ownership map, agent task lists, status                             |
+| Doc | What it pins |
+|---|---|
+| [`DESIGN.md`](DESIGN.md) | Architecture, simulation semantics, goals, decisions (D1–D14) |
+| [`docs/format-v2.md`](docs/format-v2.md) | The `.csx` file format + simulation semantics (§9) |
+| [`docs/delay-table.md`](docs/delay-table.md) | Delay model, 74LS timing table, DTA/STA conventions |
+| [`docs/autograder.md`](docs/autograder.md) | Exit codes, assertion grammar, test-spec & snapshot schemas |
+| [`docs/profiling.md`](docs/profiling.md) | Profiling/benchmarking the engine: perf, the probe, HEAD A/B, what's already optimized |
+| [`docs/optimization-backlog.md`](docs/optimization-backlog.md) | Parked higher-risk optimization ideas + current performance stats |
+| [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (v1.2) |
+| [`docs/releasing.md`](docs/releasing.md) | How releases are cut (public github.com mirror + CI; universal macOS) |
+| [`docs/distribution.md`](docs/distribution.md) | Why the mirror: decision record (option C) and the update nudge |
+| [`CHANGELOG.md`](CHANGELOG.md) | Hand-written release notes — the source of each release body |
+| [`docs/dependencies.md`](docs/dependencies.md) | Keeping deps current: the couplings, the caps, how to bump |
+| [`docs/tasks/`](docs/tasks/README.md) | Execution history: ownership map, agent task lists, status |
 
 ## Install (prebuilt binaries)
 
@@ -39,14 +39,14 @@ No Rust or Node needed — grab the latest build from the
 > repository itself is not an installer either — cloning it gives you the source
 > to build (see [Prerequisites](#prerequisites)), not a runnable app.
 
-| Platform                      | Asset                                   | How                                                                              |
-| ----------------------------- | --------------------------------------- | -------------------------------------------------------------------------------- |
-| macOS (Apple Silicon + Intel) | `CircuitSim++_<version>_universal.dmg`  | open the `.dmg`, drag **CircuitSim++** to Applications                           |
-| Windows                       | `CircuitSim++_<version>_x64-setup.exe`  | run the NSIS installer (or unzip `circuitsimpp-windows.zip` for a portable copy) |
-| Debian / Ubuntu               | `CircuitSim++_<version>_amd64.deb`      | `sudo apt install ./CircuitSim++_<version>_amd64.deb`                            |
-| Fedora / RHEL                 | `CircuitSim++-<version>-1.x86_64.rpm`   | `sudo dnf install ./CircuitSim++-<version>-1.x86_64.rpm`                         |
-| Any Linux, no install         | `CircuitSim++_<version>_amd64.AppImage` | `chmod +x` it, then run it                                                       |
-| Headless autograder CLI       | `csim`                                  | static x86_64-musl binary — `chmod +x csim`, then run it                         |
+| Platform | Asset | How |
+|---|---|---|
+| macOS (Apple Silicon + Intel) | `CircuitSim++_<version>_universal.dmg` | open the `.dmg`, drag **CircuitSim++** to Applications |
+| Windows | `CircuitSim++_<version>_x64-setup.exe` | run the NSIS installer (or unzip `circuitsimpp-windows.zip` for a portable copy) |
+| Debian / Ubuntu | `CircuitSim++_<version>_amd64.deb` | `sudo apt install ./CircuitSim++_<version>_amd64.deb` |
+| Fedora / RHEL | `CircuitSim++-<version>-1.x86_64.rpm` | `sudo dnf install ./CircuitSim++-<version>-1.x86_64.rpm` |
+| Any Linux, no install | `CircuitSim++_<version>_amd64.AppImage` | `chmod +x` it, then run it |
+| Headless autograder CLI | `csim` | static x86_64-musl binary — `chmod +x csim`, then run it |
 
 **Release builds are not notarized** (decision D14 — no paid Apple Developer
 ID): macOS is signed with a self-signed certificate, while Windows and Linux
@@ -78,13 +78,13 @@ docs/       Specs and task lists (above)
 
 ## Prerequisites
 
-| Tool                | Version                           | Notes                                                                                                                                               |
-| ------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rust                | recent stable (developed on 1.98) | via rustup preferred (needed for the musl target)                                                                                                   |
-| Node.js             | ≥ 24                              | includes npm                                                                                                                                        |
-| Python              | 3.8+                              | fixture drift gate (`node scripts/build.mjs fixtures`); `PYTHON=` overrides the interpreter                                                         |
-| Playwright browsers | —                                 | `npx playwright install --with-deps chromium` (e2e only)                                                                                            |
-| Linux webview deps  | —                                 | desktop app only: `sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf` (Ubuntu; equivalents on other distros) |
+| Tool | Version | Notes |
+|---|---|---|
+| Rust | recent stable (developed on 1.98) | via rustup preferred (needed for the musl target) |
+| Node.js | ≥ 24 | includes npm |
+| Python | 3.8+ | fixture drift gate (`node scripts/build.mjs fixtures`); `PYTHON=` overrides the interpreter |
+| Playwright browsers | — | `npx playwright install --with-deps chromium` (e2e only) |
+| Linux webview deps | — | desktop app only: `sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf` (Ubuntu; equivalents on other distros) |
 
 The backend (`csim-core` + `csim`) has **no system dependencies** — it builds
 anywhere Rust does, and statically links for the autograder.
@@ -101,22 +101,22 @@ node scripts/build.mjs --list     # every target
 node scripts/build.mjs musl ui    # run targets in order, stop on first failure
 ```
 
-| Target           | What it runs                                                           |
-| ---------------- | ---------------------------------------------------------------------- |
-| `build`          | `cargo build` (default members: core + cli)                            |
-| `lint`           | format check + clippy `-D warnings` (core + cli)                       |
-| `test`           | backend tests                                                          |
-| `fixtures`       | regenerate the `.csx` fixtures into a temp dir and diff — no drift     |
-| `check:backend`  | `fixtures` + `lint` + `test`                                           |
-| `ui`             | frontend production build → `frontend/dist`                            |
-| `check:frontend` | `lint` + `test` + `build`                                              |
-| `signing`        | release signing gate: stable macOS certificate + app bundle docs       |
-| `changelog`      | the version in `tauri.conf.json` has a `CHANGELOG.md` section          |
-| `check`          | `signing` + `changelog` + `check:backend` + `check:frontend` (default) |
-| `e2e`            | Playwright (needs browsers, see prerequisites)                         |
-| `musl`           | static musl release of the CLI                                         |
-| `desktop`        | packaged Tauri bundles (needs Linux webview deps)                      |
-| `image`          | the Gradescope Docker image                                            |
+| Target | What it runs |
+|---|---|
+| `build` | `cargo build` (default members: core + cli) |
+| `lint` | format check + clippy `-D warnings` (core + cli) |
+| `test` | backend tests |
+| `fixtures` | regenerate the `.csx` fixtures into a temp dir and diff — no drift |
+| `check:backend` | `fixtures` + `lint` + `test` |
+| `ui` | frontend production build → `frontend/dist` |
+| `check:frontend` | `lint` + `test` + `build` |
+| `signing` | release signing gate: stable macOS certificate + app bundle docs |
+| `changelog` | the version in `tauri.conf.json` has a `CHANGELOG.md` section |
+| `check` | `signing` + `changelog` + `check:backend` + `check:frontend` (default) |
+| `e2e` | Playwright (needs browsers, see prerequisites) |
+| `musl` | static musl release of the CLI |
+| `desktop` | packaged Tauri bundles (needs Linux webview deps) |
+| `image` | the Gradescope Docker image |
 
 The raw commands remain authoritative; the runner just saves retyping them.
 
@@ -153,7 +153,7 @@ floats, wall-clock, or RNG in evaluation/serialization paths. The golden
 trace-hash suite (`crates/core/tests/golden.rs`) is the tripwire — if an
 intentional engine change alters traces, re-bless with
 `CSIM_BLESS=1 cargo test -p csim-core --test golden -- --nocapture` and record
-_why_ in the commit message. Note the bless **prints** the refreshed table; it
+*why* in the commit message. Note the bless **prints** the refreshed table; it
 does not rewrite the file, so paste the new `t_obs`/`trace_hash` values into
 `SCENARIOS` (the plain run must then pass on its own).
 
@@ -162,7 +162,7 @@ The fixtures are generated and committed: `tests/gen/gen_fixtures.py` +
 `node scripts/build.mjs fixtures` regenerates them into a temp dir and diffs, so
 they cannot drift from their generators unnoticed (a hand-authored fixture —
 `sanity.csx` — is listed as such in the checker). After a format, pin or
-delay-table change: regenerate in place _first_, then re-bless the goldens on
+delay-table change: regenerate in place *first*, then re-bless the goldens on
 top.
 
 ## Frontend: develop, test, build
@@ -206,7 +206,7 @@ shortcuts: Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save-as. Saving always goes
 through the engine's canonical serializer (`save_circuit`), never local JSON.
 
 The browser-based dev flow uses the mock; the **real engine** is exercised
-through the Tauri shell. Gotcha: `.env.development` forces the mock in _every_
+through the Tauri shell. Gotcha: `.env.development` forces the mock in *every*
 dev server, including one launched by `tauri dev` — override it explicitly:
 
 ```bash
@@ -228,7 +228,7 @@ otherwise the Tauri bridge (`frontend/src/ipc/tauri.ts` → `csim_core::session:
 Both implement the same `CoreApi` contract (`frontend/src/ipc/types.ts` ⇔
 `crates/core/src/api.rs` — keep them field-for-field identical; `docs/ipc.md`
 is normative and changes there need human sign-off). Note: `tauri dev`/`build`
-run their before-commands from the _parent of the config directory_ (classic
+run their before-commands from the *parent of the config directory* (classic
 `src-tauri` layout assumption) — hence `npm --prefix ../frontend …` in
 `tauri.conf.json`.
 
@@ -292,7 +292,7 @@ Locally, `node scripts/build.mjs check` is the same commit gate.
 - Gates before committing: the runner does exactly the documented gate —
   `node scripts/build.mjs check` (backend fixture drift/fmt/clippy/test, then
   frontend lint/test/build). Equivalently by hand: `cargo fmt --all && cargo
-clippy --workspace --all-targets -- -D warnings && cargo test --workspace` and,
+  clippy --workspace --all-targets -- -D warnings && cargo test --workspace` and,
   if you touched `frontend/`, `npm run lint && npm run test && npm run build`
   (+ `test:e2e`).
 - Docs-as-code: semantic decisions get written into the `docs/` specs in the
