@@ -90,6 +90,7 @@ import {
   loadNumPref,
   PREF_AUTOSAVE,
   PREF_AUTOSAVE_FILE,
+  PREF_CLASSIC_NAV,
   PREF_DEFAULT_BITS,
   PREF_DEFAULT_HZ,
   PREF_DEFAULT_INPUTS,
@@ -251,7 +252,8 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
   {
     title: "Pan & zoom",
     rows: [
-      ["Wheel", "zoom at cursor"],
+      ["Scroll / two-finger swipe", "pan with classic controls (zoom at cursor when off)"],
+      ["Ctrl+scroll / pinch", "zoom at cursor"],
       ["Right-drag / Shift+drag", "pan (a click still cancels / selects)"],
       ["Middle-drag / Space+drag", "pan"],
       ["Panel edges", "drag to resize the palette / dock"],
@@ -270,6 +272,8 @@ export default function App() {
   const [pulsesOn, setPulsesOn] = useState(() => loadBoolPref(PREF_PULSES, true));
   const [pulseSpeed, setPulseSpeed] = useState(() => loadNumPref(PREF_PULSE_SPEED, 100));
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
+  /** Classic navigation: plain scroll pans, pinch/Ctrl+scroll zooms (on by default). */
+  const [classicNav, setClassicNav] = useState(() => loadBoolPref(PREF_CLASSIC_NAV, true));
   /** Clock timestamps: 24-hour (default) or `h:MM AM/PM` (Settings → Appearance). */
   const [time24h, setTime24h] = useState(() => loadBoolPref(PREF_TIME_24H, true));
   // Canvas readouts / overlays (Settings → Canvas).
@@ -563,6 +567,9 @@ export default function App() {
     saveBoolPref(PREF_GRID, gridOn);
   }, [gridOn]);
   useEffect(() => {
+    saveBoolPref(PREF_CLASSIC_NAV, classicNav);
+  }, [classicNav]);
+  useEffect(() => {
     saveBoolPref(PREF_TIME_24H, time24h);
   }, [time24h]);
   useEffect(() => {
@@ -601,6 +608,7 @@ export default function App() {
     setAccent(DEFAULT_ACCENT);
     setPulsesOn(true);
     setGridOn(false);
+    setClassicNav(true);
     setShowValues(true);
     setShowPerf(false);
     setDefaultBits(1);
@@ -2415,6 +2423,7 @@ export default function App() {
                   pathIds={pathIds}
                   pulsesOn={pulsesOn}
                   gridOn={gridOn}
+                  classicNav={classicNav}
                   showValues={showValues}
                   showPerf={showPerf}
                 />
@@ -2435,7 +2444,7 @@ export default function App() {
                       </p>
                       <ul className="canvas-empty-hints">
                         <li>
-                          <kbd>Wheel</kbd> zoom
+                          <kbd>Scroll</kbd> pan · <kbd>Ctrl+scroll</kbd> zoom
                         </li>
                         <li>
                           <kbd>Right-drag</kbd> pan
@@ -2642,6 +2651,7 @@ export default function App() {
           accent={accent}
           pulsesOn={pulsesOn}
           gridOn={gridOn}
+          classicNav={classicNav}
           time24h={time24h}
           autosaveOn={autosaveOn}
           autosaveFileOn={autosaveFileOn}
@@ -2657,6 +2667,7 @@ export default function App() {
           onAccent={setAccent}
           onPulses={setPulsesOn}
           onGrid={setGridOn}
+          onClassicNav={setClassicNav}
           onTime24h={setTime24h}
           onAutosave={setAutosaveOn}
           onAutosaveFile={setAutosaveFileOn}

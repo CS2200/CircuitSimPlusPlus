@@ -112,6 +112,8 @@ export default forwardRef<
     showValues?: boolean;
     /** Frame-rate overlay in the canvas corner (Settings → Canvas); default off. */
     showPerf?: boolean;
+    /** Classic navigation (Settings → Canvas): scroll pans, pinch/Ctrl zooms. */
+    classicNav?: boolean;
   }
 >(function EditorCanvas(
   {
@@ -131,6 +133,7 @@ export default forwardRef<
     gridOn = false,
     showValues = true,
     showPerf = false,
+    classicNav = true,
   },
   ref,
 ) {
@@ -509,6 +512,7 @@ export default forwardRef<
       revision={tick + simVersion}
       animate={pulsesLive || (pulsesOn && warningLive)}
       showPerf={showPerf}
+      classicNav={classicNav}
       themeName={themeName}
       sceneBounds={initialBounds}
       onPointerDown={(w, info) => tool.down(w, info)}

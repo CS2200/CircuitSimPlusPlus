@@ -21,7 +21,10 @@ import { MinusIcon, PlusIcon } from "./icons";
  * down for right), a press that moves pans the camera instead — so
  * right-click cancel / subcircuit-jump / context-menu and Shift+click keep
  * their meaning.
- * Zoom: wheel (anchored at cursor).
+ * Zoom: Ctrl/⌘+wheel, pinch (Safari gesture events and Chromium's ctrl+wheel
+ * pinch), anchored at the cursor. With `classicNav` (the default) a plain
+ * wheel/two-finger scroll pans both axes, matching legacy CircuitSim; without
+ * it the wheel always zooms.
  *
  * React never re-renders on the 60 FPS path — camera/viewport/sim-adjacent
  * state lives in refs; `revision` is the external "model changed" signal.
@@ -55,6 +58,12 @@ export interface CanvasHostProps {
   animate?: boolean;
   /** Show the frame-rate overlay in the corner (Settings → Canvas). */
   showPerf?: boolean;
+  /**
+   * Classic navigation (Settings → Canvas, on by default): a plain wheel or
+   * two-finger scroll pans, and only pinch/Ctrl+wheel zooms. Off: the wheel
+   * always zooms.
+   */
+  classicNav?: boolean;
   /** External dirty signal — bump when the underlying model changed. */
   revision?: number;
   themeName?: string;
@@ -117,6 +126,19 @@ const FRAME_SAMPLE_CAP = 240;
 /** Screen-px movement before a right / Shift+left press becomes a pan. */
 const PAN_THRESHOLD_PX = 4;
 
+/** Normalize a wheel axis to CSS pixels (trackpads are already pixels). */
+function wheelPixels(
+  e: WheelEvent,
+  axis: "x" | "y",
+  view: { width: number; height: number },
+): number {
+  const raw = axis === "x" ? e.deltaX : e.deltaY;
+  // 1 = DOM_DELTA_LINE, 2 = DOM_DELTA_PAGE. A line is a typical 16 px row.
+  if (e.deltaMode === 1) return raw * 16;
+  if (e.deltaMode === 2) return raw * (axis === "x" ? view.width : view.height);
+  return raw;
+}
+
 /** A press held back until it's known to be a click, not a pan. */
 interface PendingPan {
   x: number;
@@ -129,6 +151,7 @@ export default function CanvasHost({
   draw,
   animate = false,
   showPerf = false,
+  classicNav = true,
   revision = 0,
   themeName = "dark",
   sceneBounds,
@@ -326,24 +349,81 @@ export default function CanvasHost({
     return () => cancelAnimationFrame(raf);
   }, [animate]);
 
-  // Wheel zoom (non-passive to preventDefault).
+  // Wheel: pan in classic mode, zoom on Ctrl/⌘+wheel (or a plain wheel when
+  // classic navigation is off). Browsers report a trackpad pinch as wheel +
+  // ctrlKey, so pinch keeps zooming without any extra gesture code.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      cameraRef.current.zoomAt(
-        { x: e.clientX - rect.left, y: e.clientY - rect.top },
-        Math.exp(-e.deltaY * 0.0015),
-        viewportRef.current,
-      );
-      setZoom(cameraRef.current.scale);
+      const view = viewportRef.current;
+      if (e.ctrlKey || e.metaKey || !classicNav) {
+        const rect = canvas.getBoundingClientRect();
+        cameraRef.current.zoomAt(
+          { x: e.clientX - rect.left, y: e.clientY - rect.top },
+          Math.exp(-wheelPixels(e, "y", view) * 0.0015),
+          view,
+        );
+        setZoom(cameraRef.current.scale);
+        scheduleAlign();
+        dirtyRef.current = true;
+        return;
+      }
+      // Two-finger swipe / mouse wheel: pan both axes. A mouse wheel often has
+      // only deltaY, so Shift turns it into horizontal panning.
+      const horizontal = e.shiftKey && e.deltaX === 0;
+      const dx = wheelPixels(e, horizontal ? "y" : "x", view);
+      const dy = horizontal ? 0 : wheelPixels(e, "y", view);
+      cameraRef.current.panByScreen(dx, dy);
       scheduleAlign();
       dirtyRef.current = true;
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
+  }, [classicNav, scheduleAlign]);
+
+  // Safari/WKWebView pinch gestures (Chromium routes pinch through ctrl+wheel
+  // above). `scale` is cumulative across the gesture, so zoom by the ratio.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas === null) return;
+    let lastScale = 1;
+    const centre = (e: Event): { x: number; y: number } => {
+      const rect = canvas.getBoundingClientRect();
+      const g = e as Event & { clientX?: number; clientY?: number };
+      return {
+        x: (g.clientX ?? rect.width / 2) - rect.left,
+        y: (g.clientY ?? rect.height / 2) - rect.top,
+      };
+    };
+    const onStart = (e: Event) => {
+      e.preventDefault();
+      lastScale = 1;
+    };
+    const onChange = (e: Event) => {
+      e.preventDefault();
+      const scale = (e as Event & { scale?: number }).scale;
+      if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return;
+      const factor = scale / lastScale;
+      lastScale = scale;
+      cameraRef.current.zoomAt(centre(e), factor, viewportRef.current);
+      setZoom(cameraRef.current.scale);
+      scheduleAlign();
+      dirtyRef.current = true;
+    };
+    const onEnd = (e: Event) => {
+      e.preventDefault();
+      lastScale = 1;
+    };
+    canvas.addEventListener("gesturestart", onStart, { passive: false });
+    canvas.addEventListener("gesturechange", onChange, { passive: false });
+    canvas.addEventListener("gestureend", onEnd, { passive: false });
+    return () => {
+      canvas.removeEventListener("gesturestart", onStart);
+      canvas.removeEventListener("gesturechange", onChange);
+      canvas.removeEventListener("gestureend", onEnd);
+    };
   }, [scheduleAlign]);
 
   // Space held = pan mode (with left button).

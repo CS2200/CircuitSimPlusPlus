@@ -155,6 +155,27 @@ test("Settings: the canvas grid overlay toggles and persists", async ({ page }) 
   await expect.poll(distinctColors).toBe(1); // grid off → background only
 });
 
+test("Settings: classic controls are on by default and persist", async ({ page }) => {
+  await page.goto("/");
+  expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("1");
+
+  await openSettings(page);
+  await openSection(page, "Canvas");
+  const toggle = page
+    .getByRole("dialog", { name: "Settings" })
+    .locator(".settings-toggle", { hasText: "Enable classic controls" })
+    .locator("input");
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("0");
+
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await openSettings(page);
+  await openSection(page, "Canvas");
+  await expect(toggle).not.toBeChecked();
+});
+
 test("Settings: the panel keeps its size when switching sections", async ({ page }) => {
   await page.goto("/");
   await openSettings(page);

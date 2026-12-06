@@ -41,6 +41,7 @@ export default function SettingsDialog({
   accent,
   pulsesOn,
   gridOn,
+  classicNav,
   time24h,
   autosaveOn,
   autosaveFileOn,
@@ -59,6 +60,7 @@ export default function SettingsDialog({
   onAccent,
   onPulses,
   onGrid,
+  onClassicNav,
   onTime24h,
   onAutosave,
   onAutosaveFile,
@@ -76,6 +78,8 @@ export default function SettingsDialog({
   accent: AccentId;
   pulsesOn: boolean;
   gridOn: boolean;
+  /** Classic navigation: scroll pans, pinch/Ctrl+scroll zooms. */
+  classicNav: boolean;
   /** Timestamps: 24-hour (default) or `h:MM AM/PM`. */
   time24h: boolean;
   onTime24h: (v: boolean) => void;
@@ -106,6 +110,7 @@ export default function SettingsDialog({
   onAccent: (id: AccentId) => void;
   onPulses: (v: boolean) => void;
   onGrid: (v: boolean) => void;
+  onClassicNav: (v: boolean) => void;
   onAutosave: (v: boolean) => void;
   onAutosaveFile: (v: boolean) => void;
   onShowValues: (v: boolean) => void;
@@ -299,6 +304,13 @@ export default function SettingsDialog({
                   "Coarse groups of cells that stay evenly spaced as you zoom.",
                   gridOn,
                   onGrid,
+                )}
+                {toggle(
+                  "Enable classic controls",
+                  "Two-finger scroll pans the canvas; pinch or Ctrl+scroll zooms. " +
+                    "Turn this off to make the wheel always zoom.",
+                  classicNav,
+                  onClassicNav,
                 )}
                 {toggle(
                   "Show live values",

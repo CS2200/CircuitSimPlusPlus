@@ -48,6 +48,52 @@ function expectPanned(actual: number, expected: number): void {
   expect(Math.abs(actual - expected)).toBeLessThan(0.6);
 }
 
+test("classic controls: a two-finger scroll pans in both axes", async ({ page }) => {
+  await page.goto("/");
+  const c = await center(page);
+  await page.mouse.move(c.x, c.y);
+  const before = await camera(page);
+  await page.mouse.wheel(48, 96);
+  // The camera settles onto the grid after the wheel pauses, like a drag.
+  await page.waitForTimeout(250);
+  const after = await camera(page);
+  expect(after.scale).toBeCloseTo(before.scale, 5);
+  expectPanned(after.x, before.x - 48 / before.scale);
+  expectPanned(after.y, before.y - 96 / before.scale);
+});
+
+test("classic controls: Ctrl+wheel still zooms at the pointer", async ({ page }) => {
+  await page.goto("/");
+  const c = await center(page);
+  await page.mouse.move(c.x, c.y);
+  const before = await camera(page);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  const after = await camera(page);
+  expect(after.scale).toBeGreaterThan(before.scale);
+});
+
+test("with classic controls off, a plain wheel zooms", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "File", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings…" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Canvas", exact: true }).click();
+  await settings
+    .locator(".settings-toggle", { hasText: "Enable classic controls" })
+    .locator("input")
+    .uncheck();
+  await page.keyboard.press("Escape");
+
+  const c = await center(page);
+  await page.mouse.move(c.x, c.y);
+  const before = await camera(page);
+  await page.mouse.wheel(0, -120);
+  const after = await camera(page);
+  expect(after.scale).toBeGreaterThan(before.scale);
+});
+
 test("right-drag pans the camera", async ({ page }) => {
   await page.goto("/");
   const c = await center(page);

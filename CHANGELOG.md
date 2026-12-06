@@ -14,6 +14,12 @@ stand in for a changelog.
 
 ### Changed
 
+- **Classic trackpad navigation, on by default.** A plain wheel or two-finger
+  scroll now pans the canvas in both directions (Shift+wheel pans sideways),
+  while Ctrl/⌘+scroll or a pinch zooms at the pointer — the legacy CircuitSim
+  behaviour the trackpad users expected. **Settings → Canvas → Enable classic
+  controls** turns it off for wheel-always-zooms; the shortcut panel and the
+  empty-sheet hint describe both gestures.
 - **The waveform traces named probes only.** A trace row is now a deliberate
   test point, not whatever happened to be selected: every named probe in the run
   appears automatically, including probes inside subcircuit instances (shown

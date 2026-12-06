@@ -11,6 +11,12 @@ export const PREF_UPDATE_CHECK = "csx.updateCheck";
 export const PREF_TIME_24H = "csx.time24h";
 /** Canvas grid overlay (UI_OVERHAUL §15) — off by default. */
 export const PREF_GRID = "csx.grid";
+/**
+ * Classic canvas navigation: two-finger/plain wheel scrolling pans, while
+ * pinch (or Ctrl+wheel) zooms — the legacy CircuitSim default. On by default;
+ * turn it off to make the wheel always zoom.
+ */
+export const PREF_CLASSIC_NAV = "csx.classicNav";
 /** Signal-pulse animation speed, as a percentage (100 = normal). */
 export const PREF_PULSE_SPEED = "csx.pulseSpeed";
 
