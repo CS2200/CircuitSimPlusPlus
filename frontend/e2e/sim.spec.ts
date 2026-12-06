@@ -305,6 +305,22 @@ test("waveform: one click from the transport or the View menu (§96)", async ({ 
   await expect(page.locator(".wave-view")).toHaveCount(0);
 });
 
+test("an unnamed probe warns about the waveform, not the autograder", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-group="Debugging"]').click();
+  await page.locator(".palette-item", { hasText: /probe/i }).click();
+  await clickWorld(page, 0, 0);
+  await page.keyboard.press("Escape");
+
+  const note = page.locator('[data-note="unnamed-probe"]');
+  await expect(note).toContainText("waveform");
+  await expect(page.locator(".inspector")).not.toContainText("autograder-addressable");
+
+  await page.getByLabel("Name").fill("probe1");
+  await page.getByLabel("Name").press("Enter");
+  await expect(note).toHaveCount(0);
+});
+
 test("U5: 'Run until…' stops on a watch and reports a stop (contract v1.6)", async ({ page }) => {
   // The dialog lists the *loaded* design's named parts, so load first.
   await page.getByRole("button", { name: "tick", exact: true }).click();

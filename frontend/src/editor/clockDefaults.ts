@@ -38,6 +38,30 @@ const DEFAULTS: Record<string, { aliases: string[]; label: string }> = {
   rst: { aliases: ["rst", "reset"], label: "RST" },
 };
 
+/** Unit vector pointing OUT of the body from a pin on that facing. */
+const OUTWARD: Record<NonNullable<CsxComponent["rot"]>, Vec2> = {
+  N: { x: 0, y: -1 },
+  E: { x: 1, y: 0 },
+  S: { x: 0, y: 1 },
+  W: { x: -1, y: 0 },
+};
+
+/** A tag whose point aims INTO the part has its body on the outside. */
+const OPPOSITE: Record<NonNullable<CsxComponent["rot"]>, NonNullable<CsxComponent["rot"]>> = {
+  N: "S",
+  E: "W",
+  S: "N",
+  W: "E",
+};
+
+/** `local` pin offset from the tunnel body origin, per tag direction. */
+const TAG_LOCAL: Record<NonNullable<CsxComponent["rot"]>, Vec2> = {
+  N: { x: 1, y: 0 },
+  E: { x: 3, y: 1 },
+  S: { x: 1, y: 3 },
+  W: { x: 0, y: 1 },
+};
+
 let placeSeq = 0;
 
 /**
@@ -139,7 +163,7 @@ export function freeSourcePosition(
   const pr = compLayout(placed, circuits).rect;
   const attrs = sourceType === "wiring.pin" ? { bitsize: 1 } : {};
   const { w, h } = compSize({ type: sourceType, attrs }, circuits);
-  const gap = 2;
+  const gap = 4;
   for (let ring = 0; ring < 8; ring++) {
     const d = gap + ring * 4;
     const candidates: [number, number][] = [
@@ -261,21 +285,42 @@ export function applyClockDefaults(
     }
     if (label === "") continue;
 
-    const portPos: [number, number] = [Math.round(partAt.x) - 2, Math.round(partAt.y) - 1];
+    // Put the control tag OUTSIDE the part, with its point aiming back at the
+    // control pin. A register/RAM's clk/rst are on the bottom, so the tag hangs
+    // below the body; sources get a larger clearance below (freeSourcePosition's
+    // gap) so the two do not overlap.
+    const layout = compLayout(placed, doc.circuits);
+    const facing = layout.pins.find((p) => p.name === pin.name)?.facing ?? "E";
+    const rot = OPPOSITE[facing];
+    const out = OUTWARD[facing];
+    const local: Vec2 = {
+      x: Math.round(partAt.x) + out.x,
+      y: Math.round(partAt.y) + out.y,
+    };
+    const off = TAG_LOCAL[rot];
+    const portPos: [number, number] = [local.x - off.x, local.y - off.y];
     const portId = doc.addComponent(
       circuitIdx,
-      { type: "wiring.tunnel", pos: portPos },
+      { type: "wiring.tunnel", pos: portPos, rot },
       coalesceKey,
     );
+    const points: [number, number][] =
+      local.x === partAt.x || local.y === partAt.y
+        ? [
+            [local.x, local.y],
+            [partAt.x, partAt.y],
+          ]
+        : [
+            [local.x, local.y],
+            [partAt.x, local.y],
+            [partAt.x, partAt.y],
+          ];
     doc.addWire(
       circuitIdx,
       {
         a: { comp: portId, pin: "local" },
         b: { comp: compId, pin: pin.name },
-        points: [
-          [portPos[0] + 3, portPos[1] + 1],
-          [partAt.x, partAt.y],
-        ],
+        points,
       },
       coalesceKey,
     );

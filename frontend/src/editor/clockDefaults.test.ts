@@ -4,7 +4,7 @@ import { applyClockDefaults, applyPasteDefaults, nextPlaceSeq } from "./clockDef
 import { copySelection } from "./tools";
 import { isPinEndpoint } from "../model/csx";
 import { pinShown } from "./catalog";
-import { compLayout } from "./layout";
+import { compLayout, pinPosition } from "./layout";
 import { rectIntersects } from "../render/geom";
 
 function doc(): CircuitDocument {
@@ -40,6 +40,29 @@ describe("placing a clocked part wires its clock and reset", () => {
     expect(tunnels.filter((x) => x.attrs?.label === "CLK")).toHaveLength(2);
     expect(tunnels.filter((x) => x.attrs?.label === "RST")).toHaveLength(2);
     expect(c.wires.every((w) => w.name === undefined)).toBe(true);
+  });
+
+  it("hangs the control-port tags outside the part", () => {
+    const d = doc();
+    const r = place(d, "mem.register");
+    const c = d.circuits[0];
+    const reg = c.components.find((x) => x.id === r)!;
+    const regRect = compLayout(reg, d.circuits).rect;
+    const controlTags = c.components.filter(
+      (x) =>
+        x.type === "wiring.tunnel" &&
+        (x.attrs?.label === "CLK" || x.attrs?.label === "RST") &&
+        x.rot === "N",
+    );
+    expect(controlTags).toHaveLength(2);
+    for (const tag of controlTags) {
+      const local = pinPosition(tag, "local", d.circuits)!;
+      // The tag point sits below the register, aiming back up at its pin.
+      expect(local.y).toBeGreaterThanOrEqual(regRect.y + regRect.h);
+      // …and directly under the clk/rst pin, not over the body.
+      expect(local.x).toBeGreaterThanOrEqual(regRect.x);
+      expect(local.x).toBeLessThanOrEqual(regRect.x + regRect.w);
+    }
   });
 
   it("puts the clock and reset in separate free slots, off the part", () => {

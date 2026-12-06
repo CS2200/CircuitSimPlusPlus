@@ -2288,6 +2288,16 @@ export class DocScene {
                 ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
                 : pinBodyPath(layout.rect, outPin);
         renderer.drawBody(bodyPath, look);
+        // An unnamed probe is a valid temporary state (it is just not traceable
+        // yet): a steady amber outline, not the invalid blink. It tells the
+        // student to name it without making the canvas feel broken.
+        if (comp.type === "wiring.probe" && (comp.name ?? "") === "") {
+          renderer.drawPath(bodyPath, {
+            stroke: theme.bus[0],
+            lineWidth: 0.14,
+            alpha: 0.95,
+          });
+        }
         // A pin says which way it points (§99): IN / OUT across the top, in its
         // family colour, so an interface reads at a glance — the value sits below.
         const isPort = comp.type === "wiring.pin";

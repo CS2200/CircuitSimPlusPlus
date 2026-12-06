@@ -469,7 +469,10 @@ export default function InspectorPanel({
       ? tunnelProblems(doc.circuit(circuitIdx)).filter((p) => p.compIds.includes(comp.id))
       : [];
 
-  const unnamed = ADDRESSABLE.has(comp.type) && (comp.name ?? "") === "";
+  const unnamed =
+    ADDRESSABLE.has(comp.type) && comp.type !== "wiring.probe" && (comp.name ?? "") === "";
+  /** The waveform traces named probes; an unnamed one is a deliberate (temporary) state. */
+  const unnamedProbe = comp.type === "wiring.probe" && (comp.name ?? "") === "";
   /**
    * A `wiring.pin` MUST be named — a sheet's named pins are its subcircuit
    * interface, and `format/validate.rs` fails the WHOLE load on a blank one. So
@@ -591,6 +594,12 @@ export default function InspectorPanel({
         <p className="inspector-note" data-note="unnamed-pin">
           ⚠ Name this pin — a sheet&apos;s named pins are its subcircuit interface, and an unnamed
           pin stops the file from loading (format-v2 §5).
+        </p>
+      )}
+
+      {unnamedProbe && (
+        <p className="inspector-note" data-note="unnamed-probe">
+          ⚠ Name this probe so the waveform can trace it — unnamed probes are not shown.
         </p>
       )}
 
