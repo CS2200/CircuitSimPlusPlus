@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { Camera } from "../render/camera";
 import { Canvas2DRenderer } from "../render/canvas2d";
 import type { Rect, Vec2 } from "../render/geom";
 import type { Viewport } from "../render/renderer";
 import { FALLBACK_THEME, resolveTheme, type Theme } from "../render/theme";
 import { gridStepFor } from "../editor/docScene";
+import { isTauri } from "../lib/env";
 import { MinusIcon, PlusIcon } from "./icons";
 
 /**
@@ -149,6 +151,14 @@ interface PendingPan {
   y: number;
   /** The mouse button of the press (2 = right, 0 = left). */
   button: number;
+}
+
+/** Native Linux pinch event from `crates/app/src/pinch.rs`. */
+interface NativePinch {
+  phase: "begin" | "change" | "end";
+  scale: number;
+  x?: number;
+  y?: number;
 }
 
 export default function CanvasHost({
@@ -460,6 +470,62 @@ export default function CanvasHost({
       host.removeEventListener("gesturestart", onStart);
       host.removeEventListener("gesturechange", onChange);
       host.removeEventListener("gestureend", onEnd);
+    };
+  }, [invertZoom, scheduleAlign]);
+
+  // Native Linux pinch (`crates/app/src/pinch.rs`). WebKitGTK owns the
+  // touchpad gesture in its UI process, so it never reaches JS as a cancelable
+  // wheel event: the shell disables WebKit's page zoom and forwards the
+  // cumulative scale here instead.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let lastScale = 1;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listen<NativePinch>("canvas_pinch", (event) => {
+      const p = event.payload;
+      if (p.phase === "begin") {
+        lastScale = 1;
+        return;
+      }
+      if (p.phase === "end") {
+        lastScale = 1;
+        return;
+      }
+      if (!Number.isFinite(p.scale) || p.scale <= 0) return;
+      const host = containerRef.current;
+      if (host === null) return;
+      const rect = host.getBoundingClientRect();
+      const hasPoint = p.x !== undefined && p.y !== undefined;
+      if (
+        hasPoint &&
+        (p.x! < rect.left ||
+          p.x! > rect.right ||
+          p.y! < rect.top ||
+          p.y! > rect.bottom ||
+          document.elementFromPoint(p.x!, p.y!)?.closest(".canvas-host") !== host)
+      ) {
+        return;
+      }
+      const factor = p.scale / lastScale;
+      lastScale = p.scale;
+      cameraRef.current.zoomAt(
+        hasPoint
+          ? { x: p.x! - rect.left, y: p.y! - rect.top }
+          : { x: rect.width / 2, y: rect.height / 2 },
+        invertZoom ? 1 / factor : factor,
+        viewportRef.current,
+      );
+      setZoom(cameraRef.current.scale);
+      scheduleAlign();
+      dirtyRef.current = true;
+    }).then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
     };
   }, [invertZoom, scheduleAlign]);
 

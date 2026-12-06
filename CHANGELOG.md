@@ -21,8 +21,9 @@ stand in for a changelog.
   controls** turns it off for wheel-always-zooms; **Invert touchpad** flips the
   pan axes and **Invert zoom direction** flips pinch/Ctrl+scroll. Pinch no longer
   page-zooms the whole UI: the webview's own zoom is disabled and the wheel
-  gesture is claimed by the app. The shortcut panel and the empty-sheet hint
-  describe the gestures.
+  gesture is claimed by the app. On Linux, where WebKitGTK handles the pinch in
+  its UI process, the shell disables that gesture and forwards it to the canvas.
+  The shortcut panel and the empty-sheet hint describe the gestures.
 - **The waveform traces named probes only.** A trace row is now a deliberate
   test point, not whatever happened to be selected: every named probe in the run
   appears automatically, including probes inside subcircuit instances (shown

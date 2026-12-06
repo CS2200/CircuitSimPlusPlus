@@ -21,3 +21,8 @@ tauri-plugin-opener = "2"
 [features]
 # Tauri's default features pull in compression for assets; keep the shell lean.
 default = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# WebKitGTK owns the touchpad pinch gesture on Linux; the shell disables its
+# page zoom and forwards the gesture to the canvas (see src/pinch.rs).
+gtk = "0.18"

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 mod history;
+#[cfg(target_os = "linux")]
+mod pinch;
 mod recovery;
 
 use csim_core::api::{
@@ -107,7 +109,8 @@ fn load_circuit(
 /// The canvas lives in the webview, so the bytes arrive as a data URL; the
 /// shell owns the filesystem, exactly like `save_circuit` (§U6).
 #[tauri::command]
-fn save_image(path: String, data_url: String) -> Result<(), String> {    use base64::Engine as _;
+fn save_image(path: String, data_url: String) -> Result<(), String> {
+    use base64::Engine as _;
     let encoded = data_url
         .split_once(',')
         .map(|(_, b)| b)
@@ -585,6 +588,8 @@ pub fn run() {
                     _ => "size unknown".to_string(),
                 };
                 startup::ok(&format!("window 'main' created ({size})"));
+                #[cfg(target_os = "linux")]
+                pinch::install(app.handle().clone(), &window);
                 Ok(())
             }
             None => Err(std::io::Error::new(

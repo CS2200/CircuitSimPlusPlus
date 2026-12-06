@@ -695,6 +695,7 @@ version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
  "csim-core",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
