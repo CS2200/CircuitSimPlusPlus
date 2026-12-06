@@ -12,6 +12,18 @@ stand in for a changelog.
 
 ## [Unreleased]
 
+### Changed
+
+- **The waveform traces named probes only.** A trace row is now a deliberate
+  test point, not whatever happened to be selected: every named probe in the run
+  appears automatically, including probes inside subcircuit instances (shown
+  with their hierarchical name, e.g. `u1/p`). Registers, RAM/ROM, clocks, wires
+  and arbitrary parts no longer create rows; use the Watch panel for named
+  registers/memories or place a probe on the signal. The **Add selection**,
+  **Show in waveform** context-menu and Inspector actions are gone, along with
+  the manual row list that vanished when the viewer closed — opening the viewer
+  again always shows the same probes.
+
 ### Fixed
 
 - **Coincident joined pins show a collar.** Auto-connect creates a real wire,

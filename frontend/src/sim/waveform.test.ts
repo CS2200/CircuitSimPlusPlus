@@ -5,13 +5,11 @@ import {
   WAVE_SAMPLE_CAP,
   WaveformRecorder,
   breakpointWatches,
-  clockSignals,
   isBus,
   bitLaneIndices,
   namedValueBits,
   defaultSignals,
   extractBit,
-  pickedSignals,
   projectSamples,
   stepSegments,
   valueAt,
@@ -355,21 +353,17 @@ describe("bit expansion", () => {
     // The mock reports a 32-bit mask for a 1-bit clock; deciding from the mask
     // would draw the clock as a bus.
     const clock: WaveSignal = {
-      key: "k",
+      key: "n:main/clk",
       label: "clk",
       net: 1,
-      origin: "picked",
-      kind: "clock",
       bits: 1,
     };
     const wide: WireValue = { v: "00000001", x: "00000000", z: "00000000" };
     expect(isBus(clock, wide)).toBe(false);
     const bus: WaveSignal = {
-      key: "n",
+      key: "n:main/pc",
       label: "pc",
       net: 2,
-      origin: "named",
-      kind: "register",
       bits: 32,
     };
     expect(isBus(bus, wide)).toBe(true);
@@ -377,11 +371,9 @@ describe("bit expansion", () => {
     // nibble-aligned, which is exactly why the app resolves a width for every
     // signal it can rather than leaning on this.
     const picked: WaveSignal = {
-      key: "w:3",
-      label: "wire 3",
+      key: "n:main/p",
+      label: "p",
       net: 3,
-      origin: "picked",
-      kind: "wire",
     };
     expect(isBus(picked, wide)).toBe(true);
   });
@@ -400,8 +392,6 @@ describe("namedValueBits (§96)", () => {
       key: "n:main/p",
       label: "p",
       net: 1,
-      origin: "named",
-      kind: "probe",
       bits: 1,
     };
     expect(isBus(sig, { v: "1", x: "0", z: "0" })).toBe(false);
@@ -419,30 +409,34 @@ describe("namedValueBits (§96)", () => {
 describe("defaultSignals", () => {
   const named: NamedComponent[] = [
     { name: "pc", kind: "register", circuit: "main", comp_id: 3, value_net: 11 },
-    { name: "clk", kind: "probe", circuit: "main", comp_id: 4 },
+    { name: "next_pc", kind: "probe", circuit: "main", comp_id: 4, value_net: 12 },
+    { name: "u1/step", kind: "probe", circuit: "main", comp_id: 5, value_net: 13 },
     { name: "din", kind: "ram", circuit: "main", comp_id: 9, value_net: 20 },
+    { name: "open", kind: "probe", circuit: "main", comp_id: 10 },
   ];
 
-  it("takes every named part the engine gave a value_net", () => {
+  it("takes only named probes that have a value_net", () => {
     expect(defaultSignals(named).map((s) => [s.label, s.net])).toEqual([
-      ["pc", 11],
-      ["din", 20],
+      ["next_pc", 12],
+      ["u1/step", 13],
     ]);
   });
 
-  it("skips a part with no value_net rather than inventing one", () => {
-    expect(defaultSignals(named).some((s) => s.label === "clk")).toBe(false);
+  it("keeps subcircuit probes distinct by their hierarchical name", () => {
+    const rows = defaultSignals(named);
+    expect(new Set(rows.map((s) => s.key)).size).toBe(rows.length);
+    expect(rows.map((s) => s.key)).toContain("n:main/u1/step");
   });
 
-  it("takes each part's declared width from the caller", () => {
+  it("takes each probe's declared width from the caller", () => {
     const bits = new Map([
-      ["pc", 32],
-      ["din", 8],
+      ["next_pc", 32],
+      ["u1/step", 8],
     ]);
     const s = defaultSignals(named, (n) => bits.get(n.name));
     expect(s.map((x) => [x.label, x.bits])).toEqual([
-      ["pc", 32],
-      ["din", 8],
+      ["next_pc", 32],
+      ["u1/step", 8],
     ]);
   });
 });
@@ -521,87 +515,5 @@ describe("breakpointWatches (UI_OVERHAUL §90)", () => {
       components: [bp("bp", { bitsize: 8, value: "5", radix: "dec" })],
     });
     expect(w.get(7)).toEqual(["= 5"]);
-  });
-});
-
-describe("pickedSignals (Add selection)", () => {
-  const wires = [
-    { a: { comp: "c1", pin: "out" }, b: { comp: "c2", pin: "in" } },
-    { a: { join: { wire: 0, segment: 0 } }, b: { comp: "c3", pin: "d" } },
-  ];
-  const wireToNet = new Map([
-    [0, 11],
-    [1, 12],
-  ]);
-
-  it("resolves a selected wire to its engine net", () => {
-    const s = pickedSignals({ wires, wireToNet, selectedWires: [1] });
-    expect(s.map((x) => [x.key, x.net])).toEqual([["w:1", 12]]);
-  });
-
-  it("resolves a selected pin through the wire that reaches it", () => {
-    const s = pickedSignals({ wires, wireToNet, selectedPins: [{ comp: "c1", pin: "out" }] });
-    expect(s.map((x) => [x.label, x.net])).toEqual([["c1.out", 11]]);
-  });
-
-  it("carries each pick's declared width from the document", () => {
-    const bits = (comp: string, pin: string) =>
-      comp === "c1" && pin === "out" ? 32 : pin === "in" ? 8 : undefined;
-    const byWire = pickedSignals({ wires, wireToNet, selectedWires: [0], bitsOf: bits });
-    expect(byWire.map((x) => [x.label, x.bits])).toEqual([["wire 0", 32]]);
-    const byPin = pickedSignals({
-      wires,
-      wireToNet,
-      selectedPins: [{ comp: "c2", pin: "in" }],
-      bitsOf: bits,
-    });
-    expect(byPin.map((x) => [x.label, x.bits])).toEqual([["c2.in", 8]]);
-  });
-
-  it("never lists the same net twice, and skips a pin with no net", () => {
-    const s = pickedSignals({
-      wires,
-      wireToNet,
-      selectedWires: [0],
-      selectedPins: [
-        { comp: "c1", pin: "out" },
-        { comp: "c9", pin: "out" },
-      ],
-    });
-    expect(s).toHaveLength(1);
-    expect(s[0].net).toBe(11);
-  });
-});
-
-describe("clockSignals", () => {
-  const wires = [
-    { a: { comp: "clk1", pin: "out" }, b: { comp: "r1", pin: "clk" } },
-    { a: { comp: "g1", pin: "out" }, b: { comp: "r1", pin: "d" } },
-  ];
-  const wireToNet = new Map([
-    [0, 7],
-    [1, 8],
-  ]);
-  const components = [
-    { id: "clk1", type: "wiring.clock", name: "" },
-    { id: "g1", type: "gate.and" },
-    { id: "r1", type: "mem.register", name: "pc" },
-  ];
-
-  it("adds the clock, which is never a named part", () => {
-    const s = clockSignals({ wires, wireToNet, components });
-    expect(s.map((x) => [x.key, x.label, x.kind, x.net])).toEqual([["k:clk1", "clk", "clock", 7]]);
-  });
-
-  it("uses the clock's own name when it has one, and skips an unwired clock", () => {
-    const named = clockSignals({
-      wires,
-      wireToNet,
-      components: [
-        { id: "clk1", type: "wiring.clock", name: "CLK50" },
-        { id: "clk2", type: "wiring.clock" },
-      ],
-    });
-    expect(named.map((x) => x.label)).toEqual(["CLK50"]);
   });
 });

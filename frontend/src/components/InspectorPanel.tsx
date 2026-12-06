@@ -32,7 +32,6 @@ import Select from "./Select";
 import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
-import { WaveIcon } from "./icons";
 import { tunnelLabel, tunnelProblems } from "../editor/tunnels";
 
 /**
@@ -99,7 +98,6 @@ export default function InspectorPanel({
   onEdit,
   onNotify,
   onOpenCircuit,
-  onShowInWaveform,
   focusField = null,
   onFocusHandled,
 }: {
@@ -128,8 +126,6 @@ export default function InspectorPanel({
   onNotify?: (message: string) => void;
   /** Open a subcircuit definition sheet (the panel's way into an instance, §80). */
   onOpenCircuit?: (name: string) => void;
-  /** Open the waveform viewer with the selection in it (§96). */
-  onShowInWaveform?: () => void;
   /** Attr key to focus on the next render (double-click a constant, §53). */
   focusField?: string | null;
   onFocusHandled?: () => void;
@@ -254,14 +250,6 @@ export default function InspectorPanel({
             ))}
           </div>
         </div>
-        {onShowInWaveform !== undefined && (
-          <div className="inspector-buttons inspector-buttons-full">
-            <button className="secondary" onClick={onShowInWaveform}>
-              <WaveIcon />
-              Show in waveform
-            </button>
-          </div>
-        )}
       </div>
     );
   }
@@ -760,19 +748,6 @@ export default function InspectorPanel({
           </button>
         </div>
       )}
-
-      {/* The trace is one click from the part (§96): the value it drives (or,
-       *  for a probe or LED, the value it reads) over time. */}
-      {onShowInWaveform !== undefined &&
-        comp.type !== "misc.text" &&
-        compPins(comp, sheetCircuits).length > 0 && (
-          <div className="inspector-buttons inspector-buttons-full">
-            <button className="secondary" onClick={onShowInWaveform}>
-              <WaveIcon />
-              Show in waveform
-            </button>
-          </div>
-        )}
 
       {memOpen && isMemory && (
         <MemContentsDialog

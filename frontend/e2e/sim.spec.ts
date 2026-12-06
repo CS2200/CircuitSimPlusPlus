@@ -208,15 +208,13 @@ test("U5: wires render in sim state colors (lit-circuit baseline)", async ({ pag
   });
 });
 
-test("waveform viewer: traces the run and takes the canvas selection", async ({ page }) => {
+test("waveform viewer: traces the run's named probes", async ({ page }) => {
+  await page.goto("/?simdemo=1");
   const tick = page.getByRole("button", { name: "tick", exact: true });
   await tick.click(); // loads the document into the core
   await tick.click();
   await tick.click(); // cycle 2
 
-  // Select the sheet BEFORE opening: the viewer takes over the canvas area, so
-  // "Add selection" consumes the selection that was already made.
-  await page.keyboard.press("Control+a");
   await page.keyboard.press("Control+Alt+w");
 
   await expect(page.locator(".wave-view")).toBeVisible();
@@ -228,13 +226,8 @@ test("waveform viewer: traces the run and takes the canvas selection", async ({ 
     Number(
       /(\d+) rows?/.exec(await page.locator(".wave-bar-text").first().innerText())?.[1] ?? "0",
     );
-  const before = await rows();
-
-  // The selection resolves to each part's OUTPUT pin and the trace grows.
-  await page.getByRole("button", { name: /Add selection/ }).click();
-  await expect
-    .poll(rows, { message: "the trace gained the selected signals" })
-    .toBeGreaterThan(before);
+  // The demo has one named probe; probes are the only trace rows.
+  await expect.poll(rows, { message: "the named probe is traced" }).toBe(1);
 
   // The sim transport lives in the header, so it still drives the run while the
   // viewer is open — and the trace follows it to the live edge.
@@ -283,16 +276,14 @@ test("waveform viewer: traces the run and takes the canvas selection", async ({ 
   await expect(page.locator(".wave-view")).toHaveCount(0);
 });
 
-test("waveform: one click from the transport, the View menu or a right-click (§96)", async ({
-  page,
-}) => {
+test("waveform: one click from the transport or the View menu (§96)", async ({ page }) => {
   // An empty sheet that has never run: the viewer still opens (it loads the
   // circuit itself) and says how to fill it, instead of refusing with a toast.
   await page.goto("/");
   await page.waitForFunction(() => (window as unknown as { __sim?: unknown }).__sim !== undefined);
   await page.getByRole("button", { name: "Waveform viewer" }).click();
   await expect(page.locator(".wave-view")).toBeVisible();
-  await expect(page.locator(".wave-empty")).toContainText("Show in waveform");
+  await expect(page.locator(".wave-empty")).toContainText("probe");
   await page.getByRole("button", { name: "Back to the circuit" }).click();
   await expect(page.locator(".wave-view")).toHaveCount(0);
 
@@ -312,20 +303,6 @@ test("waveform: one click from the transport, the View menu or a right-click (§
   await expect(page.locator(".wave-view")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".wave-view")).toHaveCount(0);
-
-  // Right-click a part → Show in waveform: the viewer opens WITH that signal.
-  await page.goto("/?simdemo=1");
-  await page.getByRole("button", { name: "tick", exact: true }).click();
-  await expect.poll(() => simState(page)).toMatchObject({ loaded: true });
-  await clickWorld(page, 24, 3, "right"); // the adder
-  await page.getByRole("menuitem", { name: "Show in waveform" }).click();
-  await expect(page.locator(".wave-view")).toBeVisible();
-  const rows = async (): Promise<number> =>
-    Number(
-      /(\d+) rows?/.exec(await page.locator(".wave-bar-text").first().innerText())?.[1] ?? "0",
-    );
-  // The named parts and the clock, plus the adder's output.
-  await expect.poll(rows, { message: "the adder joined the trace" }).toBeGreaterThanOrEqual(4);
 });
 
 test("U5: 'Run until…' stops on a watch and reports a stop (contract v1.6)", async ({ page }) => {

@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,14 +48,7 @@ import { saveToastText } from "./lib/saveMessage";
 import { pushToast, type Toast } from "./lib/toasts";
 import { newDocKey, recoveryStore, type RecoveryMeta } from "./model/recovery";
 import { historyStore, type HistoryUsage, type VersionMeta } from "./model/versionStore";
-import {
-  breakpointWatches,
-  clockSignals,
-  defaultSignals,
-  namedValueBits,
-  pickedSignals,
-  type WaveSignal,
-} from "./sim/waveform";
+import { breakpointWatches, defaultSignals, namedValueBits, type WaveSignal } from "./sim/waveform";
 import { diffDocuments, highlightIds } from "./model/versionDiff";
 import {
   PALETTE,
@@ -420,8 +412,6 @@ export default function App() {
     setCanvasMenu(null);
   }
 
-  /** The newest `showInWaveform` (declared further down), for the context menu. */
-  const showInWaveformRef = useRef<() => void>(() => {});
   /** Run one context-menu item through the editor's public commands (§75). */
   const onCanvasMenuAction = useCallback((action: CanvasMenuAction) => {
     const ed = editorRef.current;
@@ -433,7 +423,6 @@ export default function App() {
     else if (action === "rotate-cw") ed.rotate(false);
     else if (action === "rotate-ccw") ed.rotate(true);
     else if (action === "clear-midpoints") ed.clearMidpoints();
-    else if (action === "waveform") void showInWaveformRef.current();
     else ed.selectAll();
   }, []);
 
@@ -642,85 +631,6 @@ export default function App() {
     [doc],
   );
 
-  /** A pin's declared width, from the registry's per-type pin specs. */
-  const bitsOfPin = useCallback(
-    (compId: string, pin: string): number | undefined => {
-      const comp = doc.circuits[sheet]?.components.find((c) => c.id === compId);
-      if (comp === undefined) return undefined;
-      const spec = compPins(comp, doc.circuits).find((p) => p.name === pin);
-      return spec === undefined ? undefined : (spec.bitsize ?? 1);
-    },
-    [doc, sheet],
-  );
-
-  /**
-   * Signals the current canvas selection would add to the trace (UI_OVERHAUL
-   * §89).  A selected wire is itself; a selected part contributes its OUTPUT
-   * pin's net (a gate's `out`, a register's `q`) — the value you would probe.
-   * Resolved here rather than in the viewer because picking that pin needs the
-   * registry's per-type pin specs.
-   */
-  const pickSelection = useCallback((): WaveSignal[] => {
-    const circuit = doc.circuits[sheet];
-    const wireToNet = sim.store.wireToNet;
-    if (circuit === undefined || wireToNet === null) return [];
-    const selectedPins: { comp: string; pin: string }[] = [];
-    for (const id of selectedComps) {
-      const comp = circuit.components.find((c) => c.id === id);
-      if (comp === undefined) continue;
-      // The value you would probe: the OUTPUT. A part with none (a probe, an
-      // LED) is traced by the value it reads, its first pin.
-      const pins = compPins(comp, doc.circuits);
-      const pin = pins.find((p) => p.kind === "out") ?? pins[0];
-      if (pin !== undefined) selectedPins.push({ comp: id, pin: pin.name });
-    }
-    // Human labels (§96): the part's name — or its plain type — and the pin,
-    // instead of the internal id (`c3.out` → `Adder.out`); a named wire is its name.
-    return pickedSignals({
-      wires: circuit.wires,
-      wireToNet,
-      selectedWires,
-      selectedPins,
-      bitsOf: bitsOfPin,
-    }).map((sig) => {
-      const pinPick = /^p:(.+)\.([^.]+)$/.exec(sig.key);
-      if (pinPick !== null) {
-        const comp = circuit.components.find((c) => c.id === pinPick[1]);
-        if (comp === undefined) return sig;
-        const base =
-          comp.name !== undefined && comp.name !== "" ? comp.name : typeDisplayName(comp.type);
-        return { ...sig, label: `${base}.${pinPick[2]}` };
-      }
-      const wirePick = /^w:(\d+)$/.exec(sig.key);
-      const name = wirePick === null ? undefined : circuit.wires[Number(wirePick[1])]?.name;
-      return name !== undefined && name !== "" ? { ...sig, label: name } : sig;
-    });
-  }, [doc, sheet, selectedComps, selectedWires, sim, bitsOfPin]);
-  // simVersion keeps the net map fresh across a reload.
-  const wavePicked = useMemo<WaveSignal[]>(
-    () => (waveOpen ? pickSelection() : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
-    [waveOpen, pickSelection, simVersion],
-  );
-  /**
-   * Whether the current selection maps to at least one traceable signal. The
-   * Inspector only offers "Show in waveform" when it does — otherwise the button
-   * opens the viewer and does nothing (the toast "Nothing to trace there"). The
-   * live re-sync keeps `wireToNet` fresh, so an unwired part on the sheet is
-   * correctly reported as untraceable.
-   */
-  const selectionTraceable = useMemo(
-    () => pickSelection().length > 0,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
-    [pickSelection, simVersion],
-  );
-  /**
-   * Signals to add to the trace on the next render (§96): "Show in waveform"
-   * opens the viewer WITH the selection in it. `seq` makes a repeat request for
-   * the same signals still count.
-   */
-  const [waveAdd, setWaveAdd] = useState<{ signals: WaveSignal[]; seq: number } | null>(null);
-
   const inspectorCompId = selectedComps.length === 1 ? selectedComps[0] : null;
   const inspectorWireIdx =
     selectedComps.length === 0 && selectedWires.length === 1 ? selectedWires[0] : null;
@@ -752,18 +662,12 @@ export default function App() {
     setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
   }, []);
 
-  /** What a fresh trace opens with: the named parts, plus every clock (§89). */
-  const waveDefaults = useMemo<WaveSignal[]>(() => {
-    const circuit = doc.circuits[sheet];
-    const wireToNet = sim.store.wireToNet;
-    const named = defaultSignals(sim.store.named, bitsOfNamed);
-    if (circuit === undefined || wireToNet === null) return named;
-    return [
-      ...named,
-      ...clockSignals({ wires: circuit.wires, wireToNet, components: circuit.components }),
-    ];
+  /** What the trace opens with: every named probe in the run (§89/§96). */
+  const waveDefaults = useMemo<WaveSignal[]>(
+    () => defaultSignals(sim.store.named, bitsOfNamed),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion is a deliberate cache-buster: the store mutates in place, which the rule cannot see
-  }, [doc, sheet, sim.store.named, sim.store.wireToNet, simVersion, bitsOfNamed]);
+    [sim.store.named, simVersion, bitsOfNamed],
+  );
 
   /**
    * Breakpoints on the sheet being traced (§90): each watched net and the
@@ -799,39 +703,12 @@ export default function App() {
    */
   const openWaveform = useCallback(() => {
     setHistoryOpen(false);
-    // A fresh view: don't inherit the signals from an earlier "Show in
-    // waveform" (the viewer unmounts on close, but `waveAdd` outlives it).
-    setWaveAdd(null);
     setWaveOpen(true);
     void sim.resync(doc).then((ok) => {
       if (!ok) toast("The circuit does not load yet — the banner has the details");
     });
   }, [sim, doc, toast]);
 
-  /** Open the viewer with the current selection added to it (context menu / Inspector). */
-  const showInWaveform = useCallback(() => {
-    // Show the viewer at once; the picked signal is added once the circuit is
-    // synced (the viewer consumes `waveAdd` whenever it arrives). Drop any
-    // previous pick first, so reopening never replays stale signals.
-    setHistoryOpen(false);
-    setWaveAdd(null);
-    setWaveOpen(true);
-    void sim.resync(doc).then((ok) => {
-      if (!ok) {
-        toast("The circuit does not load yet — the banner has the details");
-        return;
-      }
-      const signals = pickSelection();
-      if (signals.length === 0) {
-        toast("Nothing to trace there — select a wire, or a part with an output");
-        return;
-      }
-      setWaveAdd((prev) => ({ signals, seq: (prev?.seq ?? 0) + 1 }));
-    });
-  }, [sim, doc, pickSelection, toast]);
-  useLayoutEffect(() => {
-    showInWaveformRef.current = showInWaveform;
-  });
   /** Click a toast to dismiss: bulge briefly, then remove it. */
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, closing: true } : t)));
@@ -1934,11 +1811,6 @@ export default function App() {
             checked: waveOpen,
             onSelect: () => (waveOpen ? setWaveOpen(false) : void openWaveform()),
           },
-          {
-            label: "Show selection in waveform",
-            disabled: (status?.selection ?? 0) === 0,
-            onSelect: () => void showInWaveform(),
-          },
           { kind: "sep" },
           {
             label: "Show grid",
@@ -2002,7 +1874,6 @@ export default function App() {
     simVersion,
     waveOpen,
     openWaveform,
-    showInWaveform,
   ]);
   // DEV hook: e2e reads the document JSON through this.
   useEffect(() => {
@@ -2656,7 +2527,6 @@ export default function App() {
                 onEdit={() => editorRef.current?.refresh()}
                 onOpenCircuit={onOpenSubcircuit}
                 onNotify={toast}
-                onShowInWaveform={selectionTraceable ? () => void showInWaveform() : undefined}
                 focusField={inspectorFocus}
                 onFocusHandled={() => setInspectorFocus(null)}
               />
@@ -2667,12 +2537,9 @@ export default function App() {
           <WaveformView
             sim={sim}
             defaults={waveDefaults}
-            picked={wavePicked}
-            add={waveAdd}
             watches={waveWatches}
-            circuitLabel={doc.circuits[sheet]?.name ?? ""}
+            circuitLabel={doc.circuits[rootCircuit]?.name ?? ""}
             onClose={() => setWaveOpen(false)}
-            onNotify={toast}
           />
         )}
         {historyOpen && (

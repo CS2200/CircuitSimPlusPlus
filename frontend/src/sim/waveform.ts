@@ -82,20 +82,17 @@ export interface PlacedSample {
 
 /** A row in the trace. */
 export interface WaveSignal {
-  /** Stable identity: `n:<name>` for a named part, `w:<wireIdx>` / `p:<comp>.<pin>` for a pick. */
+  /** Stable identity: `n:<circuit>/<name>` for a named probe. */
   key: string;
   label: string;
   net: NetId;
-  origin: "named" | "picked";
-  /** `probe` | `register` | `ram` | `rom` for named parts; `wire` | `pin` | `clock` for picks. */
-  kind: string;
   /**
-   * The signal's **declared** width where the document knows it (a part's
-   * `bitsize`, a pin's spec).  Deliberately not the width of a value's hex masks:
-   * masks are nibble-aligned, so a 1-bit signal's mask is already 4 "bits" wide,
-   * and a core may report an even wider mask than the signal has (the mock
-   * reports 32-bit masks for everything).  Deciding "is this a bus?" from that
-   * turns a clock into a bus row.
+   * The signal's **declared** width where the document knows it (the probe
+   * pin's spec).  Deliberately not the width of a value's hex masks: masks are
+   * nibble-aligned, so a 1-bit signal's mask is already 4 "bits" wide, and a
+   * core may report an even wider mask than the signal has (the mock reports
+   * 32-bit masks for everything).  Deciding "is this a bus?" from that turns a
+   * 1-bit probe into a bus row.
    */
   bits?: number;
 }
@@ -480,10 +477,14 @@ export function bitLaneIndices(bits: number): number[] {
 }
 
 /**
- * The rows a fresh trace opens with: every named part the engine exposed a
- * `value_net` for — probes, registers, RAM and ROM.  That is what `NamedComponent`
- * and contract v1.2's `value_net` exist for, and it is always meaningful, which a
- * nameless wire is not.
+ * The rows a fresh trace opens with: every **named probe** the engine exposed a
+ * `value_net` for.  Probes are the deliberate test points of the schematic; a
+ * register/RAM/ROM is watched in the Watch panel instead, and a wire/part is not
+ * a stable identity across edits.  Restricting the trace here keeps its row set
+ * deterministic: closing and reopening the viewer always shows the same probes.
+ *
+ * `name` is the engine's hierarchical name (`instance/probe` for a probe inside
+ * a subcircuit instance), so two instances' probes are distinct rows.
  */
 export function defaultSignals(
   named: readonly NamedComponent[],
@@ -492,133 +493,16 @@ export function defaultSignals(
 ): WaveSignal[] {
   const out: WaveSignal[] = [];
   for (const n of named) {
-    if (n.value_net === undefined) continue;
+    if (n.kind !== "probe" || n.value_net === undefined) continue;
     const bits = bitsOf?.(n);
     out.push({
       key: `n:${n.circuit}/${n.name}`,
       label: n.name,
       net: n.value_net,
-      origin: "named",
-      kind: n.kind,
       ...(bits !== undefined ? { bits } : {}),
     });
   }
   return out;
-}
-
-/**
- * The signals a canvas selection resolves to, for **Add selection**.
- *
- * `selectedPins` is resolved by the caller (App), because picking the right pin
- * for a part means the registry's per-type pin specs — a gate's is `out`, a
- * register's is `q` — and that knowledge lives in `editor/catalog.ts`.  All this
- * needs to know is which document wire reaches each pin, and which engine net
- * that wire belongs to (contract v1.2's `net_map`, root sheet only).
- */
-export function pickedSignals(opts: {
-  wires: readonly { a: unknown; b: unknown }[];
-  wireToNet: ReadonlyMap<number, NetId>;
-  selectedWires?: readonly number[];
-  selectedPins?: readonly { comp: string; pin: string }[];
-  /**
-   * Declared width of a pin, from the document.  Worth passing: a value's hex
-   * masks are nibble-aligned, so a 1-bit signal's mask is already 4 "bits" wide
-   * and the masks alone would call every picked 1-bit wire a bus.
-   */
-  bitsOf?: (comp: string, pin: string) => number | undefined;
-}): WaveSignal[] {
-  const out: WaveSignal[] = [];
-  const seen = new Set<NetId>();
-
-  const add = (
-    key: string,
-    label: string,
-    kind: string,
-    net: NetId | undefined,
-    pin?: { comp: string; pin: string },
-  ): void => {
-    if (net === undefined || seen.has(net)) return;
-    seen.add(net);
-    const bits = pin === undefined ? undefined : opts.bitsOf?.(pin.comp, pin.pin);
-    out.push({
-      key,
-      label,
-      net,
-      origin: "picked",
-      kind,
-      ...(bits !== undefined && bits > 0 ? { bits } : {}),
-    });
-  };
-
-  /** First pin endpoint of a wire — the width of the net it carries. */
-  const pinOf = (idx: number): { comp: string; pin: string } | undefined => {
-    const w = opts.wires[idx];
-    if (w === undefined) return undefined;
-    for (const ep of [w.a, w.b]) {
-      if (typeof ep === "object" && ep !== null && "comp" in ep && "pin" in ep) {
-        return ep as { comp: string; pin: string };
-      }
-    }
-    return undefined;
-  };
-
-  for (const idx of opts.selectedWires ?? []) {
-    add(`w:${idx}`, `wire ${idx}`, "wire", opts.wireToNet.get(idx), pinOf(idx));
-  }
-  for (const want of opts.selectedPins ?? []) {
-    const at = opts.wires.findIndex((w) =>
-      [w.a, w.b].some(
-        (ep) =>
-          typeof ep === "object" &&
-          ep !== null &&
-          "comp" in ep &&
-          (ep as { comp: string; pin: string }).comp === want.comp &&
-          (ep as { comp: string; pin: string }).pin === want.pin,
-      ),
-    );
-    if (at < 0) continue;
-    add(
-      `p:${want.comp}.${want.pin}`,
-      `${want.comp}.${want.pin}`,
-      "pin",
-      opts.wireToNet.get(at),
-      want,
-    );
-  }
-  return out;
-}
-
-/**
- * The clocks of the open circuit, as trace rows.
- *
- * A `wiring.clock` is not a *named* part (contract v1.2's `NamedComponent` covers
- * registers, RAM, ROM and probes), so it would never appear on its own — and the
- * clock is the first thing anyone looks at in a trace, and the signal whose
- * aliasing exposed the recording bug this module used to have.  Resolved through
- * the wire that reaches its `out` pin, like any other pick.
- */
-export function clockSignals(opts: {
-  wires: readonly { a: unknown; b: unknown }[];
-  wireToNet: ReadonlyMap<number, NetId>;
-  components: readonly { id: string; type: string; name?: string }[];
-}): WaveSignal[] {
-  const clocks = opts.components.filter((c) => c.type === "wiring.clock");
-  const resolved = pickedSignals({
-    wires: opts.wires,
-    wireToNet: opts.wireToNet,
-    selectedPins: clocks.map((c) => ({ comp: c.id, pin: "out" })),
-  });
-  return resolved.map((sig) => {
-    const comp = clocks.find((c) => sig.key === `p:${c.id}.out`);
-    // A clock is one bit, whatever mask a core puts on it.
-    return {
-      ...sig,
-      key: `k:${comp?.id ?? sig.key}`,
-      kind: "clock",
-      label: comp?.name || "clk",
-      bits: 1,
-    };
-  });
 }
 
 /**

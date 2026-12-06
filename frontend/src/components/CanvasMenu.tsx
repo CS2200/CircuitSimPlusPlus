@@ -22,7 +22,6 @@ export type CanvasMenuAction =
   | "rotate-cw"
   | "rotate-ccw"
   | "select-all"
-  | "waveform"
   | "clear-midpoints";
 
 const MENU_NAME = { component: "Component", wire: "Wire", canvas: "Canvas" } as const;
@@ -48,11 +47,9 @@ export default function CanvasMenu({
       { id: "copy", label: "Copy", hint: "Ctrl+C" },
       { id: "rotate-cw", label: "Rotate right", hint: "R" },
       { id: "rotate-ccw", label: "Rotate left", hint: "Shift+R" },
-      { id: "waveform", label: "Show in waveform" },
       { id: "delete", label: "Delete", hint: "Del" },
     );
   } else if (menu.on === "wire") {
-    items.push({ id: "waveform", label: "Show in waveform" });
     if (menu.midpoints) {
       items.push({ id: "clear-midpoints", label: "Straighten wire", hint: "drop bends" });
     }

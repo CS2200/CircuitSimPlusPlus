@@ -46,9 +46,13 @@ import { MinusIcon, PlusIcon } from "./icons";
  * the live edge in view while the sim runs; panning away turns it off, and
  * panning back to the end turns it on again.
  *
+ * The trace is **named probes only**: a probe is the deliberate, stable test
+ * point, so the row list is re-derived from the engine on every load and cannot
+ * lose manual rows when the viewer closes. Probes inside subcircuit instances
+ * arrive with hierarchical names (`u1/p`).
  * Each row's name column always shows a value: the one under the pointer, or
  * else the value at the right edge of the view (the live value while
- * following). Hover a row for its remove ×; a bus has a ▸ to expand its bits.
+ * following). A bus has a ▸ to expand its bits.
  */
 
 const LANE_H = 30;
@@ -86,79 +90,29 @@ interface View {
 export default function WaveformView({
   sim,
   defaults,
-  picked,
-  add = null,
   watches,
   circuitLabel,
   onClose,
-  onNotify,
 }: {
   sim: SimController;
-  /** What a fresh trace opens with: the named parts plus every clock (App derives it). */
+  /** What the trace opens with: every named probe in the run (App derives it). */
   defaults: WaveSignal[];
-  /** Signals the canvas selection resolves to right now (App resolves them). */
-  picked: WaveSignal[];
-  /** "Show in waveform" (§96): signals to add; a new `seq` is a new request. */
-  add?: { signals: WaveSignal[]; seq: number } | null;
   /** Breakpoints on this sheet: net → the conditions that stop on it (§90). */
   watches: ReadonlyMap<number, readonly string[]>;
   circuitLabel: string;
   onClose: () => void;
-  onNotify?: (message: string) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [rows, setRows] = useState<Row[]>(() => defaults.map((signal) => ({ signal })));
-  /** Default rows the user removed: they must not come back on the next reload. */
-  const removedRef = useRef(new Set<string>());
-
   /**
-   * Keep the default rows current (§96). The viewer can open before the first
-   * load (its defaults are then empty), and every reload hands out NEW net ids —
-   * so a row keyed `n:main/acc` must take the fresh signal, and a named part that
-   * appears later must be added. A row the user removed stays removed.
+   * The trace is exactly the run's named probes. This is deliberately NOT a
+   * local add/remove list: the viewer unmounts on close, so a manual row set
+   * used to vanish. Named probes are re-derived by the engine on every load,
+   * so closing and reopening always shows the same rows. Probes inside
+   * subcircuit instances carry hierarchical names (`u1/p`) and stay distinct.
    */
-  useEffect(() => {
-    setRows((cur) => {
-      const byKey = new Map(defaults.map((d) => [d.key, d]));
-      let changed = false;
-      const next = cur.map((r) => {
-        const d = byKey.get(r.signal.key);
-        if (
-          d !== undefined &&
-          (d.net !== r.signal.net || d.bits !== r.signal.bits || d.label !== r.signal.label)
-        ) {
-          changed = true;
-          return { ...r, signal: d };
-        }
-        return r;
-      });
-      const have = new Set(next.map((r) => r.signal.key));
-      for (const d of defaults) {
-        if (!have.has(d.key) && !removedRef.current.has(d.key)) {
-          next.push({ signal: d });
-          changed = true;
-        }
-      }
-      return changed ? next : cur;
-    });
-  }, [defaults]);
+  const rows = useMemo<Row[]>(() => defaults.map((signal) => ({ signal })), [defaults]);
 
-  // "Show in waveform": add the requested signals (once per request). The
-  // opener clears `add` synchronously before showing the viewer, so a stale
-  // pick from a previous open can never be present at mount — only a new `seq`
-  // (which arrives once the circuit is synced) adds rows.
-  const lastAddSeq = useRef(0);
-  useEffect(() => {
-    if (add === null || add.seq === lastAddSeq.current) return;
-    lastAddSeq.current = add.seq;
-    for (const sig of add.signals) removedRef.current.delete(sig.key);
-    setRows((cur) => {
-      const have = new Set(cur.map((r) => r.signal.key));
-      const fresh = add.signals.filter((sig) => !have.has(sig.key));
-      return fresh.length === 0 ? cur : [...cur, ...fresh.map((signal) => ({ signal }))];
-    });
-  }, [add]);
   /** Pixels per cycle once the user zoomed; null = the default window. */
   const [pxManual, setPxManual] = useState<number | null>(null);
   /** Left edge (in cycles) while NOT following. */
@@ -582,13 +536,9 @@ export default function WaveformView({
         row.bit !== undefined ? 1 : (row.signal.bits ?? Math.max(1, valueBits(latest ?? ZERO)));
       const bus = row.bit === undefined && isBus(row.signal, latest);
 
-      // × (remove) on hover, ▸/▾ for a bus, then the name.
+      // ▸/▾ for a bus, then the name.
       ctx.font = SANS;
       ctx.textBaseline = "middle";
-      if (i === hoverRow && row.bit === undefined) {
-        ctx.fillStyle = theme.textDim;
-        ctx.fillText("×", 7, mid);
-      }
       if (bus) {
         // Expand chevron: a small triangle, pointing down when open.
         ctx.fillStyle = theme.textDim;
@@ -762,16 +712,7 @@ export default function WaveformView({
       const i = rowAt(cy);
       const row = i === null ? undefined : drawRows[i];
       if (row === undefined || row.bit !== undefined) return;
-      if (cx < 16) {
-        removedRef.current.add(row.signal.key);
-        setRows((cur) => cur.filter((r) => r.signal.key !== row.signal.key));
-        setExpanded((cur) => {
-          const next = new Set(cur);
-          next.delete(row.signal.key);
-          return next;
-        });
-        setHoverRow(null);
-      } else if (cx < 30) {
+      if (cx < 30) {
         const samples = sim.waves.samples(row.signal.net);
         if (isBus(row.signal, samples[samples.length - 1]?.val)) toggleExpand(row.signal.key);
       }
@@ -835,16 +776,6 @@ export default function WaveformView({
     panTo(domainStart + frac * domain - visible / 2);
   };
 
-  const addPicked = useCallback(() => {
-    setRows((cur) => {
-      const have = new Set(cur.map((r) => r.signal.key));
-      const next = [...cur];
-      for (const s of picked) if (!have.has(s.key)) next.push({ signal: s });
-      return next;
-    });
-    onNotify?.(`Added ${picked.length} selected signal${picked.length === 1 ? "" : "s"}`);
-  }, [picked, onNotify]);
-
   // A readout is a cycle number: nobody wants 1.6041666 in the bar.
   const current =
     cursor === null ? Math.floor(span?.lastEvent ?? 0) : Math.max(0, Math.floor(cursor));
@@ -898,19 +829,6 @@ export default function WaveformView({
           Follow
         </button>
         <span className="wave-bar-sep" aria-hidden="true" />
-        <button className="secondary" onClick={addPicked} disabled={picked.length === 0}>
-          Add selection{picked.length > 0 ? ` (${picked.length})` : ""}
-        </button>
-        <button
-          className="secondary"
-          onClick={() => {
-            for (const r of rows) removedRef.current.add(r.signal.key);
-            setRows([]);
-          }}
-          disabled={rows.length === 0}
-        >
-          Remove all
-        </button>
         <button className="secondary" onClick={onClose}>
           Close
         </button>
@@ -918,12 +836,18 @@ export default function WaveformView({
       <div className="wave-canvas-wrap" ref={wrapRef}>
         {rows.length === 0 ? (
           <div className="wave-empty">
-            <p className="wave-empty-title">No signals yet</p>
+            <p className="wave-empty-title">No named probes yet</p>
             <p>
-              Right-click a wire or part on the canvas and choose <strong>Show in waveform</strong>,
-              or select it and press <strong>Add selection</strong>.
+              Place a <strong>probe</strong> on a signal and give it a name in the Inspector. Every
+              named probe in the design appears here automatically.
             </p>
-            <p>Named probes, registers and memories appear here on their own.</p>
+            <p>
+              Probes inside subcircuit instances appear separately, with their instance path (
+              <strong>u1/p</strong>).
+            </p>
+            {!sim.store.loaded && (
+              <p>Load the circuit — tick, play, or reopen this view — to see its probes.</p>
+            )}
           </div>
         ) : null}
         <canvas
