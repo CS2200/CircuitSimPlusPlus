@@ -127,9 +127,15 @@ fn save_circuit(
     path: String,
     document: serde_json::Value,
     autosave: Option<bool>,
+    label: Option<String>,
 ) -> Result<SaveResult, String> {
     let mut guard = lock(&state)?;
-    Ok(session(&mut guard)?.save_circuit_with_mode(&path, &document, autosave.unwrap_or(false)))
+    Ok(session(&mut guard)?.save_circuit_with_mode(
+        &path,
+        &document,
+        autosave.unwrap_or(false),
+        label.as_deref(),
+    ))
 }
 
 /// Read a circuit file as canonical JSON text for the renderer. Handles both

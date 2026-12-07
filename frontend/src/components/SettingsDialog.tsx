@@ -425,9 +425,9 @@ export default function SettingsDialog({
                   !autosaveOn,
                 )}
                 <p className="settings-hint">
-                  {historyUsage !== null
+                  {historyUsage !== null && historyUsage.documents > 0
                     ? `Scratch history: ${bytesLabel(historyUsage.bytes)} across ${historyUsage.documents} unsaved document(s). Saved files keep their history inside the .csx.`
-                    : "Saved files keep their version history inside the .csx itself."}
+                    : "Saved files keep their history inside the .csx; unsaved documents use a local scratch store."}
                 </p>
                 <button className="settings-action" onClick={onClearHistory}>
                   Clear this file's history

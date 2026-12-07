@@ -292,7 +292,12 @@ export class SimController {
    * backend writes via the live session, so one is created (by loading the
    * current document) when the user saves before ever running the sim.
    */
-  async save(doc: CircuitDocument, path: string, autosave = false): Promise<SaveResult> {
+  async save(
+    doc: CircuitDocument,
+    path: string,
+    autosave = false,
+    label?: string,
+  ): Promise<SaveResult> {
     if (!this.store.loaded) {
       const ok = await this.loadEditedAt(doc, path);
       if (!ok) return { ok: false, errors: [...this.store.loadErrors] };
@@ -304,7 +309,7 @@ export class SimController {
       // re-sync after the save loaded the bytes with no base directory.
       this.loadedPath = path;
     }
-    return this.core.api.saveCircuit(path, doc.data, autosave);
+    return this.core.api.saveCircuit(path, doc.data, autosave, label);
   }
 
   unload(): void {

@@ -132,7 +132,7 @@ test("version history: click a name to rename it, then clear from Settings", asy
 
   page.once("dialog", (d) => void d.accept()); // the clear confirmation
   await settings.getByRole("button", { name: "Clear this file's history" }).click();
-  await expect(settings).toContainText("across 0 unsaved document(s)");
+  await expect(settings).toContainText("Saved files keep their history inside the .csx");
 });
 
 test("the history view owns the viewport, marks a version's changes and copies them", async ({

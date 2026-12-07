@@ -466,6 +466,7 @@ pub trait Sim {
         path: &str,
         document: &serde_json::Value,
         _autosave: bool,
+        _label: Option<&str>,
     ) -> SaveResult {
         self.save_circuit(path, document)
     }

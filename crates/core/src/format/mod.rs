@@ -881,7 +881,7 @@ fn temp_file_name(path: &std::path::Path) -> String {
 /// A document that does not even parse is refused outright, so a broken
 /// in-memory value can never clobber a good file with garbage.
 pub fn save_history_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>, Vec<LoadError>> {
-    save_history_atomic_with_mode(path, document, false)
+    save_history_atomic_with_mode(path, document, false, None)
 }
 
 /// [`save_history_atomic`] with the autosave flag: an autosave appends the new
@@ -890,6 +890,7 @@ pub fn save_history_atomic_with_mode(
     path: &str,
     document: &Json,
     autosave: bool,
+    label: Option<&str>,
 ) -> Result<Vec<LoadError>, Vec<LoadError>> {
     let doc: Document = serde_json::from_value(document.clone())
         .map_err(|e| vec![parse_error(format!("invalid document: {e}"))])?;
@@ -930,8 +931,12 @@ pub fn save_history_atomic_with_mode(
         crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
     };
     image.set_context(Some("editor"), Some(u64::from(std::process::id())));
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(if autosave { "Autosave" } else { "Save" });
     image
-        .commit(&doc, "save", at_ms)
+        .commit(&doc, label, at_ms)
         .map_err(|error| vec![parse_error(error.to_string())])?;
     image
         .save_to_path(target, autosave, at_ms)
@@ -1200,6 +1205,38 @@ mod tests {
         // …while a history snapshot of the same draft is still refused (history
         // records clean states only).
         assert!(canonical_document(&draft).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_history_preserves_the_edit_label() {
+        let dir = std::env::temp_dir().join(format!("csim-label-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("label.csx");
+        let mut document = serde_json::to_value(sample_doc()).unwrap();
+        save_history_atomic(path.to_str().unwrap(), &document).unwrap();
+        document["circuits"][0]["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "cLabel",
+                "type": "gate.and",
+                "pos": [4, 5]
+            }));
+        save_history_atomic_with_mode(
+            path.to_str().unwrap(),
+            &document,
+            false,
+            Some("Placed gate.and"),
+        )
+        .unwrap();
+        let mut image = crate::history_file::HistoryFileImage::open_path(&path).unwrap();
+        let journal = image.journal().unwrap();
+        assert!(journal
+            .events
+            .iter()
+            .any(|event| event.kind == crate::history::EventKind::Commit
+                && event.label == "Placed gate.and"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

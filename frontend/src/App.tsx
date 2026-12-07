@@ -452,8 +452,8 @@ export default function App() {
   const guardCloseRef = useRef<(() => Promise<boolean>) | null>(null);
   const autosaveFileRef = useRef(autosaveFileOn);
   const undoLabelRef = useRef<string | null>(null);
-  /** Warn about a large history once per session, not on every save. */
-  const compactWarnedRef = useRef(false);
+  /** Warn about a large history once per path, not on every save. */
+  const compactWarnedRef = useRef<string | null>(null);
   const docKeyRef = useRef(newDocKey());
   const recoveryKeyRef = useRef<string | null>(null);
   /** Size+mtime we last wrote, for the external-change guard. */
@@ -696,6 +696,22 @@ export default function App() {
     setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
   }, []);
 
+  /** Warn once when a saved file's history crosses the soft size threshold. */
+  const maybeWarnLargeHistory = useCallback(
+    (path: string) => {
+      if (compactWarnedRef.current === path) return;
+      void statFile(path).then((stat) => {
+        if (stat !== null && stat.size >= COMPACT_WARN_BYTES) {
+          compactWarnedRef.current = path;
+          toast(
+            "This file's history is getting large — use Version history ▸ Compact to shrink it (a .csx.backup is kept).",
+          );
+        }
+      });
+    },
+    [toast],
+  );
+
   /** What the trace opens with: every named probe in the run (§89/§96). */
   const waveDefaults = useMemo<WaveSignal[]>(
     () => defaultSignals(sim.store.named, bitsOfNamed),
@@ -879,6 +895,7 @@ export default function App() {
     // the previous unnamed document's recovery copy and version history.
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // a new document must not overwrite the last file (§38)
+    diskConflictRef.current = false;
     toast("New circuit");
   }, [confirmDiscard, adoptDoc, sim, toast]);
 
@@ -888,7 +905,7 @@ export default function App() {
     try {
       opened = await openCircuitFile();
     } catch (err) {
-      toast(`Open failed: ${String(err)}`);
+      toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
     if (opened === null) return; // cancelled
@@ -905,14 +922,16 @@ export default function App() {
     // recovery. Path-backed documents key by path anyway.
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // opened a different file (§38)
+    diskConflictRef.current = false;
     // Engine side: path-load in the shell (autoloads resolve next to the
     // file, DESIGN.md §5.2); bytes-load in the browser/mock. Failures land
     // in the sim banner via the store.
     const load = opened.path !== null ? sim.loadFromPath(d, opened.path) : sim.load(d);
+    if (opened.path !== null) void recordWriteStat(opened.path);
     void load.then((ok) => {
       if (ok) toast(`Opened ${opened.name}`);
     });
-  }, [confirmDiscard, adoptDoc, sim, toast]);
+  }, [confirmDiscard, adoptDoc, recordWriteStat, sim, toast]);
 
   const doSave = useCallback(
     async (path: string) => {
@@ -921,7 +940,7 @@ export default function App() {
         // The revision that this write will serialize. Edits can land while
         // the command is in flight; only this revision is safe to mark clean.
         const revision = doc.revision;
-        const res = await sim.save(doc, path);
+        const res = await sim.save(doc, path, false, undoLabelRef.current ?? "Save");
         if (!res.ok) {
           toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
           return;
@@ -943,16 +962,7 @@ export default function App() {
           // Record the write even if newer edits exist: the file's on-disk stat
           // is ours, which is what the external-change guard must compare to.
           void recordWriteStat(path);
-          if (!compactWarnedRef.current) {
-            void statFile(path).then((stat) => {
-              if (stat !== null && stat.size >= COMPACT_WARN_BYTES) {
-                compactWarnedRef.current = true;
-                toast(
-                  "This file's history is getting large — use Version history ▸ Compact to shrink it (a .csx.backup is kept).",
-                );
-              }
-            });
-          }
+          maybeWarnLargeHistory(path);
           // The engine writes even when the document fails validation — losing a
           // draft is worse than saving one — and reports the problems as
           // warnings, so this says "saved" and names them (the previous clean
@@ -963,7 +973,16 @@ export default function App() {
         toast(`Save failed: ${String(err)}`);
       }
     },
-    [doc, sim, toast, discardRecovery, recordWriteStat, takeVersion, setFilePathNow],
+    [
+      doc,
+      sim,
+      toast,
+      discardRecovery,
+      maybeWarnLargeHistory,
+      recordWriteStat,
+      takeVersion,
+      setFilePathNow,
+    ],
   );
 
   /**
@@ -1175,7 +1194,7 @@ export default function App() {
           }
         }
         const revision = d.revision;
-        const res = await sim.save(d, realPath, true);
+        const res = await sim.save(d, realPath, true, undoLabelRef.current ?? "Autosave");
         if (!res.ok) {
           setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
           return;
@@ -1199,6 +1218,7 @@ export default function App() {
         // Record the write even if newer edits exist: the file's on-disk stat
         // is ours, which is what the external-change guard must compare to.
         void recordWriteStat(realPath);
+        maybeWarnLargeHistory(realPath);
         return;
       }
       // Recovery-only (unnamed doc, browser, or file-autosave off).
@@ -1206,7 +1226,7 @@ export default function App() {
     } catch (err) {
       setSaveState({ kind: "error", message: err instanceof Error ? err.message : String(err) });
     }
-  }, [sim, discardRecovery, recordWriteStat, takeVersion, toast]);
+  }, [sim, discardRecovery, maybeWarnLargeHistory, recordWriteStat, takeVersion, toast]);
 
   // Keep the host's refs current (read at flush time, never at render time).
   useEffect(() => {
@@ -1491,12 +1511,20 @@ export default function App() {
   /** Rename a version in place (the drawer's click-the-name edit, §38). */
   const renameVersion = useCallback(
     (id: string, label: string) => {
+      const target = historyTarget();
       void historyStore()
-        .name(historyTarget(), id, label)
-        .then(() => refreshHistory())
-        .catch(() => undefined);
+        .name(target, id, label)
+        .then(async (ok) => {
+          if (!ok) {
+            toast("That version is no longer available");
+            return;
+          }
+          if (target.path !== null) await recordWriteStat(target.path);
+          await refreshHistory();
+        })
+        .catch((err) => toast(`Could not rename: ${String(err)}`));
     },
-    [historyTarget, refreshHistory],
+    [historyTarget, recordWriteStat, refreshHistory, toast],
   );
 
   const verifyHistory = useCallback(async () => {
@@ -1532,23 +1560,37 @@ export default function App() {
     }
     try {
       const backup = await invoke<string>("history_compact", { path });
+      compactWarnedRef.current = null;
+      await recordWriteStat(path);
       toast(`History compacted (backup: ${baseName(backup)})`);
       await refreshHistory();
     } catch (err) {
       toast(`Could not compact history: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [refreshHistory, toast]);
+  }, [recordWriteStat, refreshHistory, toast]);
 
   const clearHistory = useCallback(async () => {
-    if (!window.confirm("Delete this file's version history? The file itself is not affected.")) {
+    if (
+      !window.confirm(
+        "Clear this file's version history? The circuit is unchanged. For a saved file, old states stay in the .csx but are hidden; for an unsaved document, its scratch history is removed.",
+      )
+    ) {
       return;
     }
-    await historyStore()
-      .clear(historyTarget())
+    const target = historyTarget();
+    const cleared = await historyStore()
+      .clear(target)
       .catch(() => false);
+    if (cleared && target.path !== null) await recordWriteStat(target.path);
     await refreshHistory();
-    toast("Version history cleared");
-  }, [historyTarget, refreshHistory, toast]);
+    toast(
+      cleared
+        ? target.path !== null
+          ? "Version history hidden (old states stay in the .csx)"
+          : "Scratch version history cleared"
+        : "Version history is already empty",
+    );
+  }, [historyTarget, recordWriteStat, refreshHistory, toast]);
 
   /** Re-read the file from disk, discarding in-editor changes (conflict escape). */
   const reloadFromDisk = useCallback(async () => {
@@ -2668,7 +2710,7 @@ export default function App() {
               <div className="history-preview-empty">
                 <p>
                   {versions.length === 0
-                    ? "No versions yet — save the file to start the history."
+                    ? "No versions to show — save the file to add one."
                     : "Pick a version on the right to preview it here."}
                 </p>
               </div>
@@ -2682,6 +2724,7 @@ export default function App() {
               onRename={renameVersion}
               onClose={closeHistory}
               onNotify={toast}
+              fileBacked={realPathOf(filePath) !== null}
               onVerify={() => void verifyHistory()}
               onCompact={() => void compactHistory()}
             />

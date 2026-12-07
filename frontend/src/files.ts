@@ -100,7 +100,7 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
     const text = await readCircuitText(sel);
     return { path: sel, name: baseName(sel), text };
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".csx,application/json";
@@ -121,7 +121,7 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
           if (looksLikeHistoryContainer(bytes)) {
             // The browser dev build has no Rust history decoder. Never hand a
             // binary container to a JSON parser (that would corrupt the view).
-            resolve(null);
+            reject(new Error("Binary .csx files require the desktop app"));
             return;
           }
           resolve({ path: null, name: file.name, text: new TextDecoder().decode(bytes) });
@@ -297,7 +297,7 @@ export async function pickHexFile(): Promise<PickedHexFile | null> {
     const text = await readTextFile(sel);
     return { path: sel, name: baseName(sel), text };
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".hex,.txt,.dat,text/plain";
@@ -316,7 +316,7 @@ export async function pickHexFile(): Promise<PickedHexFile | null> {
           if (looksLikeHistoryContainer(bytes)) {
             // The browser dev build has no Rust history decoder. Never hand a
             // binary container to a JSON parser (that would corrupt the view).
-            resolve(null);
+            reject(new Error("Binary .csx files require the desktop app"));
             return;
           }
           resolve({ path: null, name: file.name, text: new TextDecoder().decode(bytes) });

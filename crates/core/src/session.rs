@@ -595,7 +595,7 @@ impl Sim for Session {
     }
 
     fn save_circuit(&mut self, path: &str, document: &serde_json::Value) -> SaveResult {
-        self.save_circuit_with_mode(path, document, false)
+        self.save_circuit_with_mode(path, document, false, None)
     }
 
     fn save_circuit_with_mode(
@@ -603,11 +603,12 @@ impl Sim for Session {
         path: &str,
         document: &serde_json::Value,
         autosave: bool,
+        label: Option<&str>,
     ) -> SaveResult {
         // One shared implementation: parse → seal → append to the history
         // container. Validation problems do NOT block the write — they ride
         // back as warnings, so a mid-edit draft is never lost.
-        match format::save_history_atomic_with_mode(path, document, autosave) {
+        match format::save_history_atomic_with_mode(path, document, autosave, label) {
             Ok(warnings) => SaveResult {
                 ok: true,
                 errors: warnings,
