@@ -6,7 +6,7 @@ import { expectScreenshot } from "./screenshots";
  * observed critical path on the canvas (component ids from the report).
  * The mock emits a fixed T_obs with the pc → adder → pc path.
  *
- * Full acceptance (pipeline5.csx fixture, real engine) lands with the
+ * Full acceptance (multicycle.csx fixture, real engine) lands with the
  * joint smoke test after Backend B9/B11.
  */
 

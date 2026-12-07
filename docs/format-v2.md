@@ -521,7 +521,7 @@ both idioms: _splitting_ (the bus is driven by someone else, the split feeds a s
 _assembling_ (a split is driven, the bus is the assembled word). CircuitSim CE works the same
 way: a `Splitter` pushes a fanout only when **it** changes that value, and pushes the bus with
 its own last bus value plus the changed fanout's bits — never the net's current resolution.
-Driving a side that already has a writer is what turned a converted reference CPU's
+Driving a side that already has a writer is what turned a converted benchmark CPU's
 instruction-register bus into `X`: a splitter's `bus` was a mux's `select`, its split was
 wired to a microcode control bit, and both writers disagreed.
 

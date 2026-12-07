@@ -300,33 +300,12 @@ memories are priced by address bits, so a 32-word register file (15 ns) and a 64
 program store (37 ns, ≈ the R2000/12's 35 ns SRAM) are correctly different parts, and a
 16-word control table is 6 ns because at this node it is an on-chip ROM/PLA.
 
-### Measured against the corpus (pow, `t_obs`)
+### Corpus calibration
 
-| design | cycles | `t_obs` | clock | note |
-|---|---:|---:|---:|---|
-| reference `pipeline-df.sim` | 1906 | **77 ns** | **13.0 MHz** | vs R2000/12 = 12.5 MHz — a 4% match |
-| reference `pipeline-pred.sim` | 1416 | 88 ns | 11.4 MHz | carries prediction logic |
-| best student pipeline | 1909 | **52 ns** | 19.2 MHz | |
-| multicycle baseline `none.sim` | 8229 | 69 ns | 14.5 MHz | short clock, 6.65 CPI — where the real loss is |
-| one-cycle datapath (one RAM) | 1376 | 101 ns | 9.9 MHz | 1.94× the best pipeline |
-| a second datapath | 1398 | 108 ns | 9.3 MHz | |
-
-**The reference pipelined solution now clocks at 13.0 MHz, and the R2000/12 was
-12.5 MHz.** That is the calibration the 74LS table never had.
-
-### What the separation is, and what it isn't
-
-- A **2-memory** single-cycle datapath pays `I-mem + regfile + ALU + D-mem` in series
-  (~165 ns) where a pipeline stage pays one access (~52 ns) → **~3.2×**. That is the
-  honest, physics-grounded gap, and it is what makes a clock threshold defensible:
-  a datapath's clock is bounded below by `Σ`, a pipeline's can approach `max`.
-- A **one-RAM** datapath dodges it (101 ns, 1.94×): it pays the second access with a
-  *cycle* instead of a longer clock. So **the clock gate must stay paired with the
-  existing I/D structural check** — neither alone is enough, and together they are.
-- The reference pipelines land at only 1.15–1.31× the one-cycle machine because they
-  carry prediction and forwarding logic in their critical path. The separation is real
-  but the *sample solution does not demonstrate it*; the best students do. That is a
-  fact about the reference designs, not about the model.
+Corpus and reference-design measurements are maintained in the private course
+repository (`ec-project`), not in this public document.  The public R2000/12
+anchors above are sufficient to validate the table without publishing solution
+results.
 
 ## Retired: `cs2200-74ls-v2`, the recalibration (2026-10-25)
 
@@ -411,7 +390,7 @@ The field exists for both kinds so a future table can price a small RAM cheaply.
    lookahead ("for high speed operation … over extremely long word lengths"); the
    MIPS team's own boards used ripple, so v2 charges ripple. The lookahead variant
    (`22 + 1/bit` = 53 ns @ 32) narrows the margin but does not change the winner —
-   see the measurement below.
+   the private corpus measurements confirm this.
 
 ### Calibration targets
 
@@ -423,66 +402,10 @@ Published machines to sanity-check a design against, rather than a made-up scale
 | MIPS R2000/16 | **16.7 MHz** (60 ns) | external SRAM 25 ns |
 | Harvey Mudd / MOSIS student MIPS (AMI 0.5 µm) | **7.25 MHz** (138 ns) | 34 undergrads, 160k transistors |
 
-### Measured: pricing the control ROM by depth is what fixed the ranking
+### Corpus ranking
 
-`t_obs` (ns, pow), measured on the corpus's design families. The middle column is v2
-with the ROM still flat-priced (superseded), the last two are the shipped table
-(ripple adder) and its lookahead variant:
-
-| design | v1 | v2 flat‑ROM (ripple) | **v2 shipped (ripple + addr‑ROM)** | v2 lookahead + addr‑ROM |
-|---|---:|---:|---:|---:|
-| `none.sim` — multicycle baseline | 282 | 415 | 338 | 187 |
-| `pipeline-df.sim` — reference 5-stage | 290 | 379 | 369 | — |
-| `pipeline-pred.sim` — reference 5-stage + prediction | 322 | 449 | 449 | 195 |
-| fastest-clock 5-stage (corpus) | 195 | 250 | **250** | **150** |
-| one-cycle datapath (corpus) | 346 | 467 | **467** | 216 |
-| a real field design | 494 | 690 | 697 | 467 |
-
-Two conclusions, in order of importance:
-
-1. **The one-cycle machine never wins once a control ROM is priced by depth.** The
-   flat 120 ns ROM made the corpus's best pipeline's stage 227 ns — *longer* than a
-   one-cycle machine's entire instruction path — so the one-cycle design looked
-   unbeatable under a cheap adder. Priced as a 16-word table (~43 ns), that
-   pipeline's stage drops to **150 ns**, and it beats the one-cycle machine under
-   **both** adder choices: 1.44× with lookahead, 1.87× with ripple. The apparent
-   "one-cycle beats everything" result was a ROM mispricing, not an architectural
-   truth.
-2. **The adder sets the margin, not the winner.** Ripple widens the pipeline's
-   advantage (208 ns of serialized adds is expensive); lookahead narrows it. Either
-   is self-consistent, and the winner is a pipeline in both.
-
-Why the *memory* fix alone changes nothing: the one-cycle design's critical path is
-`PC → mux → RAM → mux → PC` — **one** memory access, not two (its fetch and execute
-share the same RAM and overlap), so raising RAM 50→70 lengthens both sides about
-equally.
-
-### Measured: cycles per instruction (why a "one-cycle" design is competitive at all)
-
-CPI is `retire_cycles / committed_instructions` for `pow`, with the **committed** count
-**1223** — derived by the ISA simulator at assembly time and shipped as
-`<program>/instruction_count` (see `ec-project/build.sh`; every run's `timing` carries
-`instructions`/`cpi`/`ipc`). It is *not* a PC-change count: a design can write its PC more
-than once per instruction, which inflates that count and fakes a better IPC.
-
-| design | `retire_cycles` | CPI | note |
-|---|---:|---:|---|
-| multicycle baseline `none.sim` | 8129 | **6.65** | microcoded; this is what pipelining/one-cycle buys back |
-| reference `pipeline-df.sim` | 1806 | **1.48** | 5 stages, forwarding |
-| reference `pipeline-pred.sim` | 1316 | **1.08** | 5 stages, prediction |
-| one-cycle datapath (one RAM, corpus) | 1276 | **1.04** | hardwired control, no pipeline latches |
-| a second datapath (corpus) | 1298 | **1.06** | |
-
-CPI is essentially a wash among the working designs (all ≈1.0–1.1; the multicycle baseline
-is the outlier at 6.65): the one-cycle machine issues at ~1.04, the best pipeline at ~1.08.
-So the pipeline's win is *not* CPI but the clock — and the one-cycle machine pays for its
-short CPI with two costs a pipeline does not — a **control ROM** in a stage (a 16-entry ROM on
-the critical path, 120 ns at real ROM timing) and **forwarding/hazard logic**. A pipeline
-whose stage is longer than a one-cycle machine's whole instruction path cannot win, no matter
-how many stages it has. That is the CISC-vs-RISC lesson arriving on its own, and it is the
-whole reason the adder choice matters: a cheap adder makes the one-cycle machine's only real
-penalty (serialized adds) free.
-
-This is a **staff decision** (D13). Either table is self-consistent; v2 states which
-it is, and every row names its part.
+Ranking and CPI measurements are maintained in the private course repository
+(`ec-project`), not in this public document.  The table is calibrated against
+the public R2000/12 anchors above; corpus designs and reference results stay
+private so they cannot be copied or benchmarked by students.
 

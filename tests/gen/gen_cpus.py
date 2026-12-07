@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-"""CPU fixture generator: multicycle.csx and pipeline5.csx (B11).
+"""CPU fixture generator: multicycle.csx (B11).
 
-Both implement the same LC-2200 subset (DESIGN-adjacent, 32-bit,
-word-addressed, 16 registers, $0 hardwired to 0):
+Implements the LC-2200 subset (DESIGN-adjacent, 32-bit, word-addressed,
+16 registers, $0 hardwired to 0):
 
   [31:29] opcode, [28:25] rd, [24:21] rs, [20:17] rt, [16:0] imm (signed)
     0 add  rd = rs + rt        4 sw   mem[rs+imm] = rd
     1 nand rd = ~(rs & rt)     5 beq  if rs == rt: pc += imm
     2 addi rd = rs + imm       6 halt (PC holds, writes stop)
     3 lw   rd = mem[rs+imm]
-
-The pipeline runs the same program to the same architectural state as
-the multicycle; their est_time comparison is the course's lesson
-(CPI ~4.5 vs ~1.x). Pipeline hazards are handled by stalling (no
-forwarding) — the students' first-pipeline shape.
 
 Writes format v4 JSON plus the program image:
 
@@ -464,229 +459,11 @@ def gen_multicycle():
     return doc
 
 
-# ---------------------------------------------------------------------------
-# Pipeline5: IF/ID/EX/MEM/WB, stall-only hazards (no forwarding — the
-# students' first-pipeline shape), beq resolved in EX (2-cycle flush),
-# halt = PC stops. Same ISA + same program + same answers as multicycle.
-# ---------------------------------------------------------------------------
-def gen_pipeline5():
-    ctx = Ctx()
-    c = ctx.c
-
-    # ---- IF ----------------------------------------------------------------
-    pc = ctx.reg(name="pc", bitsize=32, en="open")
-    pc_plus1 = c.add("arith.adder", bitsize=32)
-    c.wire(pc, "q", pc_plus1, "a")
-    c.wire(ctx.const(1, 32), "out", pc_plus1, "b")
-    c.wire(ctx.zero, "out", pc_plus1, "cin")
-    # RAM/ROM power on UNKNOWN (docs/format-v2.md §9): a word no image defines is X.
-    # The image therefore covers the whole instruction space — the program, plus an
-    # explicit zero tail (fetching past the program used to read an implicit 0).
-    imem = c.add("mem.rom", name="imem", bitsize=32, depth=256,
-                 autoload="program.hex",
-                 contents=f"{PROGRAM_HEX} {256 - len(PROGRAM_HEX.split())}-0")
-    pc_lo = low_bits(ctx, pc, "q", 8)
-    c.wire(pc_lo, "lo", imem, "addr")
-
-    # ---- IF/ID --------------------------------------------------------------
-    ifid_pc1 = ctx.reg(bitsize=32, en="open")
-    ifid_ir = ctx.reg(name="ir", bitsize=32, en="open")
-    ifid_v = ctx.reg(bitsize=1, en="open")
-    c.wire(pc_plus1, "out", ifid_pc1, "d")
-    c.wire(imem, "out", ifid_ir, "d")
-
-    # ---- ID: fields, register file, sign extend ------------------------------
-    f = ctx.split(ifid_ir, "q", {
-        "op": [29, 30, 31],
-        "rd": [25, 26, 27, 28],
-        "rs": [21, 22, 23, 24],
-        "rt": [17, 18, 19, 20],
-        "imm": list(range(17)),
-    }, "f")
-    regs = register_file(ctx)
-    rs_mux = read_port(ctx, regs, f, "rs")
-    rt_mux = read_port(ctx, regs, f, "rt")
-    imm32 = sign_extend(ctx, f, "imm")
-
-    # ---- ID/EX ---------------------------------------------------------------
-    idex_a = ctx.reg(bitsize=32, en="tie")
-    idex_b = ctx.reg(bitsize=32, en="tie")
-    idex_imm = ctx.reg(bitsize=32, en="tie")
-    idex_pc1 = ctx.reg(bitsize=32, en="tie")
-    idex_op = ctx.reg(bitsize=3, en="tie")
-    idex_rd = ctx.reg(bitsize=4, en="tie")
-    idex_rs = ctx.reg(bitsize=4, en="tie")
-    idex_rt = ctx.reg(bitsize=4, en="tie")
-    idex_v = ctx.reg(bitsize=1, en="tie")
-    c.wire(rs_mux, "out", idex_a, "d")
-    c.wire(rt_mux, "out", idex_b, "d")
-    c.wire(imm32, "out", idex_imm, "d")
-    c.wire(ifid_pc1, "q", idex_pc1, "d")
-    c.wire(f, "op", idex_op, "d")
-    c.wire(f, "rd", idex_rd, "d")
-    c.wire(f, "rs", idex_rs, "d")
-    c.wire(f, "rt", idex_rt, "d")
-
-    # ---- EX: ALU, eq, branch target -------------------------------------------
-    ex_bmux = c.add("plexers.mux", bitsize=32)
-    c.wire(idex_b, "q", ex_bmux, "in0")
-    c.wire(idex_imm, "q", ex_bmux, "in1")
-    exod = c.add("plexers.decoder", inputBits=3)
-    c.wire(idex_op, "q", exod, "in")
-    # alu_b sel: imm for addi/lw/sw (out2,out3,out4)
-    ex_bsel = ctx.gate("or", [(exod, "out2"), (exod, "out3"), (exod, "out4")])
-    c.wire(ex_bsel, "out", ex_bmux, "sel")
-    adder = c.add("arith.adder", bitsize=32)
-    c.wire(idex_a, "q", adder, "a")
-    c.wire(ex_bmux, "out", adder, "b")
-    c.wire(ctx.zero, "out", adder, "cin")
-    nand = c.add("gate.nand", bitsize=32)
-    c.wire(idex_a, "q", nand, "in0")
-    c.wire(ex_bmux, "out", nand, "in1")
-    alu_mux = c.add("plexers.mux", bitsize=32)
-    c.wire(adder, "out", alu_mux, "in0")
-    c.wire(nand, "out", alu_mux, "in1")
-    c.wire(exod, "out1", alu_mux, "sel")  # nand
-    ex_eq = eq32(ctx, idex_a, "q", idex_b, "q")
-    tgt_adder = c.add("arith.adder", bitsize=32)
-    c.wire(idex_pc1, "q", tgt_adder, "a")
-    c.wire(idex_imm, "q", tgt_adder, "b")
-    c.wire(ctx.zero, "out", tgt_adder, "cin")
-    branch_taken = ctx.gate("and", [(exod, "out5"), (ex_eq, "out"), (idex_v, "q")])
-
-    # ---- EX/MEM ---------------------------------------------------------------
-    exmem_alu = ctx.reg(bitsize=32, en="tie")
-    exmem_b = ctx.reg(bitsize=32, en="tie")
-    exmem_op = ctx.reg(bitsize=3, en="tie")
-    exmem_rd = ctx.reg(bitsize=4, en="tie")
-    exmem_v = ctx.reg(bitsize=1, en="tie")
-    c.wire(alu_mux, "out", exmem_alu, "d")
-    c.wire(idex_b, "q", exmem_b, "d")
-    c.wire(idex_op, "q", exmem_op, "d")
-    c.wire(idex_rd, "q", exmem_rd, "d")
-
-    # ---- MEM ------------------------------------------------------------------
-    # The data memory is a zeroed .bss, declared rather than assumed: this program
-    # expects zeroed data, and an uninitialized word is X now (§9).
-    dmem = c.add("mem.ram", name="dmem", bitsize=32, depth=256, contents="256-0")
-    ao_lo = low_bits(ctx, exmem_alu, "q", 8)
-    c.wire(ao_lo, "lo", dmem, "addr")
-    c.wire(ctx.clk, "out", dmem, "clk")
-    c.wire(ctx.rst, "out", dmem, "rst")
-    c.wire(exmem_b, "q", dmem, "din")
-    memod = c.add("plexers.decoder", inputBits=3)
-    c.wire(exmem_op, "q", memod, "in")
-    dmem_we = ctx.gate("and", [(memod, "out4"), (exmem_v, "q")])
-    c.wire(dmem_we, "out", dmem, "we")
-
-    # ---- MEM/WB ---------------------------------------------------------------
-    memwb_alu = ctx.reg(bitsize=32, en="tie")
-    memwb_mdr = ctx.reg(bitsize=32, en="tie")
-    memwb_op = ctx.reg(bitsize=3, en="tie")
-    memwb_rd = ctx.reg(bitsize=4, en="tie")
-    memwb_v = ctx.reg(bitsize=1, en="tie")
-    c.wire(exmem_alu, "q", memwb_alu, "d")
-    c.wire(dmem, "dout", memwb_mdr, "d")
-    c.wire(exmem_op, "q", memwb_op, "d")
-    c.wire(exmem_rd, "q", memwb_rd, "d")
-
-    # ---- WB -------------------------------------------------------------------
-    wbod = c.add("plexers.decoder", inputBits=3)
-    c.wire(memwb_op, "q", wbod, "in")
-    wb_mux = c.add("plexers.mux", bitsize=32)
-    c.wire(memwb_alu, "q", wb_mux, "in0")
-    c.wire(memwb_mdr, "q", wb_mux, "in1")
-    c.wire(wbod, "out3", wb_mux, "sel")  # lw
-    wb_writes = ctx.gate("or", [(wbod, "out0"), (wbod, "out1"), (wbod, "out2"), (wbod, "out3")])
-    rf_we = ctx.gate("and", [(wb_writes, "out"), (memwb_v, "q")])
-    write_decode(ctx, regs, memwb_rd, "q", rf_we, "out", wb_mux, "out")
-
-    # ---- Hazards: stall (no forwarding) ---------------------------------------
-    # A producer is invisible to an ID-stage reader while in ID/EX,
-    # EX/MEM, or MEM/WB (the rf write lands at the edge leaving MEM/WB) —
-    # all three pipeline stages must be checked.
-    idex_writes = ctx.gate("or", [(exod, "out0"), (exod, "out1"), (exod, "out2"), (exod, "out3")])
-    exmem_writes = ctx.gate("or", [(memod, "out0"), (memod, "out1"), (memod, "out2"), (memod, "out3")])
-
-    def nz(src, pin):
-        # field != 0 via comparator against zero (avoids chaining
-        # splitters: f.rs is already a splitter pin — see B11 notes).
-        cmp_ = c.add("arith.comparator", bitsize=4)
-        c.wire(src, pin, cmp_, "a")
-        c.wire(ctx.const(0, 4), "out", cmp_, "b")
-        return ctx.not_(cmp_, "eq")
-
-    rs_nz = nz(f, "rs")
-    rt_nz = nz(f, "rt")
-
-    def field_haz(fcomp, fpin, fnz):
-        terms = []
-        for stage_rd, stage_v, stage_w in [
-            (idex_rd, idex_v, idex_writes),
-            (exmem_rd, exmem_v, exmem_writes),
-            (memwb_rd, memwb_v, wb_writes),
-        ]:
-            cmp_ = c.add("arith.comparator", bitsize=4)
-            c.wire(fcomp, fpin, cmp_, "a")
-            c.wire(stage_rd, "q", cmp_, "b")
-            g = ctx.gate("and", [(cmp_, "eq"), (stage_v, "q"), (stage_w, "out"), (fnz, "out")])
-            terms.append((g, "out"))
-        return terms
-
-    haz = ctx.gate("or", field_haz(f, "rs", rs_nz) + field_haz(f, "rt", rt_nz))
-    stall = ctx.gate("and", [(haz, "out"), (ifid_v, "q")])
-
-    # halt: opcode 6 in ID — PC stops, the fetched instr is killed.
-    ifid_od = c.add("plexers.decoder", inputBits=3)
-    c.wire(f, "op", ifid_od, "in")
-    halt_seen = ctx.gate("and", [(ifid_od, "out6"), (ifid_v, "q")])
-    not_stall = ctx.not_(stall, "out")
-    not_halt = ctx.not_(halt_seen, "out")
-    # A taken branch is OLDER than a stalling IF/ID instruction: the
-    # redirect wins even while the hazard stall holds the younger
-    # instruction (otherwise the taken branch is silently dropped).
-    pc_en = ctx.gate("or", [(not_stall, "out"), (branch_taken, "out")])
-    pc_en = ctx.gate("and", [(pc_en, "out"), (not_halt, "out")])
-
-    # flush: branch taken in EX kills IF/ID + ID/EX.
-    flush = ctx.gate("buffer", [(branch_taken, "out")])
-    not_flush = ctx.not_(flush, "out")
-
-    # pc: taken ? target : pc+1
-    pc_mux = c.add("plexers.mux", bitsize=32)
-    c.wire(pc_plus1, "out", pc_mux, "in0")
-    c.wire(tgt_adder, "out", pc_mux, "in1")
-    c.wire(branch_taken, "out", pc_mux, "sel")
-    c.wire(pc_mux, "out", pc, "d")
-    c.wire(pc_en, "out", pc, "en")
-
-    # IF/ID: hold on stall unless the branch flushes us.
-    ifid_en = ctx.gate("or", [(not_stall, "out"), (branch_taken, "out")])
-    c.wire(ifid_en, "out", ifid_pc1, "en")
-    c.wire(ifid_en, "out", ifid_ir, "en")
-    c.wire(ifid_en, "out", ifid_v, "en")
-    ifid_v_d = ctx.gate("and", [(not_flush, "out"), (not_halt, "out")])
-    c.wire(ifid_v_d, "out", ifid_v, "d")
-
-    # ID/EX valid: bubble on stall/flush/halt, else follow IF/ID.
-    idex_v_d = ctx.gate("and", [(ifid_v, "q"), (not_flush, "out"), (not_stall, "out"), (not_halt, "out")])
-    c.wire(idex_v_d, "out", idex_v, "d")
-
-    # EX/MEM + MEM/WB valid: always follow.
-    c.wire(idex_v, "q", exmem_v, "d")
-    c.wire(exmem_v, "q", memwb_v, "d")
-
-    # ---- probes -----------------------------------------------------------------
-    c.add("wiring.probe", id="sum", name="sum", bitsize=32)
-    c.wire(regs[1], "q", "sum", "in")
-    return c.json("pipeline5")
-
-
 def main():
     global OUT
     OUT = out_dir()
     os.makedirs(OUT, exist_ok=True)
-    for name, gen in [("multicycle.csx", gen_multicycle), ("pipeline5.csx", gen_pipeline5)]:
+    for name, gen in [("multicycle.csx", gen_multicycle)]:
         doc = gen()
         path = os.path.join(OUT, name)
         with open(path, "w") as fh:

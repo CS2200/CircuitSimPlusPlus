@@ -8,7 +8,7 @@
 #   docker build -t csim-autograder -f gradescope/Dockerfile .
 #
 # The 2 GB container / 10 s acceptance (task B10, M1) is exercised by
-# `csim run` on tests/fixtures/pipeline5.csx (task B11).
+# `csim run` on tests/fixtures/multicycle.csx (task B11).
 
 FROM rust:1-bookworm AS build
 RUN rustup target add x86_64-unknown-linux-musl
