@@ -17,6 +17,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "profile:history": "node scripts/history-profile.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

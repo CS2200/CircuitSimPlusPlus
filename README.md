@@ -19,6 +19,7 @@ CLI for Gradescope, and a Tauri + React desktop app.
 | [`docs/autograder.md`](docs/autograder.md) | Exit codes, assertion grammar, test-spec & snapshot schemas |
 | [`docs/profiling.md`](docs/profiling.md) | Profiling/benchmarking the engine: perf, the probe, HEAD A/B, what's already optimized |
 | [`docs/optimization-backlog.md`](docs/optimization-backlog.md) | Parked higher-risk optimization ideas + current performance stats |
+| [`docs/history-file-prototype.md`](docs/history-file-prototype.md) | History-in-one-file prototype: patch journal, zstd measurements, container design |
 | [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (v1.2) |
 | [`docs/releasing.md`](docs/releasing.md) | How releases are cut (public github.com mirror + CI; universal macOS) |
 | [`docs/distribution.md`](docs/distribution.md) | Why the mirror: decision record (option C) and the update nudge |
