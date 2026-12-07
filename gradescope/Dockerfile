@@ -11,6 +11,10 @@
 # `csim run` on tests/fixtures/pipeline5.csx (task B11).
 
 FROM rust:1-bookworm AS build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/*
+ENV CC_x86_64_unknown_linux_musl=musl-gcc
 RUN rustup target add x86_64-unknown-linux-musl
 WORKDIR /src
 # Dependency layer first for cache friendliness. The workspace includes
