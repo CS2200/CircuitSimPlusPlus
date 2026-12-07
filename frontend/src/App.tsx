@@ -241,7 +241,8 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     rows: [
       ["Ctrl+O", "open a .csx circuit"],
       ["Ctrl+S / Ctrl+Shift+S", "save / save as"],
-      ["Ctrl+Z / Ctrl+Y", "undo / redo"],
+      ["Ctrl+Z", "undo"],
+      ["Ctrl+Y / Ctrl+Shift+Z", "redo"],
       ["Ctrl+Alt+H", "version history"],
       ["Ctrl+Alt+W", "waveform viewer"],
     ],
@@ -251,6 +252,7 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     rows: [
       ["Ctrl+J", "step one tick"],
       ["Ctrl+K", "run (until halt) / pause"],
+      ["Ctrl+Shift+K", "run until a condition holds"],
       ["Ctrl+R", "reset (autoload re-applies)"],
       ["Ctrl+Alt+W", "waveform viewer (trace the run)"],
     ],
@@ -334,7 +336,7 @@ export default function App() {
   const [autosaveFileOn, setAutosaveFileOn] = useState(() =>
     loadBoolPref(PREF_AUTOSAVE_FILE, true),
   );
-  const [saveState, setSaveState] = useState<SaveState>({ kind: "clean" });
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "new" });
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -852,7 +854,9 @@ export default function App() {
     setStatus(s);
     // Rising edge of "dirty": the indicator says so until autosave catches up.
     setSaveState((prev) =>
-      s.dirty && (prev.kind === "clean" || prev.kind === "saved") ? { kind: "dirty" } : prev,
+      s.dirty && (prev.kind === "new" || prev.kind === "clean" || prev.kind === "saved")
+        ? { kind: "dirty" }
+        : prev,
     );
     autosaveRef.current?.notifyChanged();
   }, []);
@@ -889,15 +893,20 @@ export default function App() {
 
   const onNew = useCallback(() => {
     if (!confirmDiscard()) return;
+    void discardRecovery();
     sim.unload();
+    setHistoryOpen(false);
+    setHistorySelectedId(null);
+    setWaveOpen(false);
     adoptDoc(initDoc(CircuitDocument.create("untitled")), null);
     // A fresh document is a fresh session: without a new key it would inherit
     // the previous unnamed document's recovery copy and version history.
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // a new document must not overwrite the last file (§38)
     diskConflictRef.current = false;
+    setSaveState({ kind: "new" });
     toast("New circuit");
-  }, [confirmDiscard, adoptDoc, sim, toast]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast]);
 
   const onOpen = useCallback(async () => {
     if (!confirmDiscard()) return;
@@ -916,7 +925,12 @@ export default function App() {
       toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
+    setHistoryOpen(false);
+    setHistorySelectedId(null);
+    setWaveOpen(false);
     adoptDoc(d, opened.path ?? opened.name);
+    setSaveState({ kind: "clean" });
+    await discardRecovery();
     // A different file is a different session: reset the key so an opened
     // (path-less) document does not share the previous document's history or
     // recovery. Path-backed documents key by path anyway.
@@ -931,7 +945,7 @@ export default function App() {
     void load.then((ok) => {
       if (ok) toast(`Opened ${opened.name}`);
     });
-  }, [confirmDiscard, adoptDoc, recordWriteStat, sim, toast]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, recordWriteStat, sim, toast]);
 
   const doSave = useCallback(
     async (path: string) => {
@@ -1341,6 +1355,7 @@ export default function App() {
       // unsaved-changes prompt must protect it again. An unnamed copy stays
       // unnamed (no path) so Save still goes through Save As…
       restored.markDirty();
+      setSaveState({ kind: "dirty" });
       adoptDoc(restored, entry?.path ?? null);
       void sim.load(restored);
       docKeyRef.current = newDocKey();
@@ -1498,6 +1513,7 @@ export default function App() {
       }
       // Comes back dirty: the snapshot is unsaved work until the next save.
       restored.markDirty();
+      setSaveState({ kind: "dirty" });
       adoptDoc(restored, realPathOf(filePathRef.current));
       void sim.load(restored);
       setHistoryOpen(false);
@@ -1608,12 +1624,14 @@ export default function App() {
       adoptDoc(reloaded, path);
       void sim.loadFromPath(reloaded, path);
       diskConflictRef.current = false;
+      setSaveState({ kind: "clean" });
+      await discardRecovery();
       await recordWriteStat(path);
       toast(`Reloaded ${baseName(path)}`);
     } catch (err) {
       toast(`Reload failed: ${String(err)}`);
     }
-  }, [confirmDiscard, adoptDoc, sim, toast, recordWriteStat]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, recordWriteStat, sim, toast]);
 
   // ---- sheet (subcircuit) operations (Subcircuits menu) ----
 
@@ -1880,7 +1898,11 @@ export default function App() {
           { label: "Save", shortcut: "Ctrl+S", onSelect: onSave },
           { label: "Save As…", shortcut: "Ctrl+Shift+S", onSelect: onSaveAs },
           { label: "Export view as PNG…", onSelect: () => void exportCanvasPng() },
-          { label: "Reload from disk", onSelect: () => void reloadFromDisk() },
+          {
+            label: "Reload from disk",
+            disabled: realPathOf(filePath) === null,
+            onSelect: () => void reloadFromDisk(),
+          },
           { kind: "sep" },
           { label: "Version history…", shortcut: "Ctrl+Alt+H", onSelect: () => void openHistory() },
           { kind: "sep" },
@@ -1981,6 +2003,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
   }, [
     doc,
+    filePath,
     sheet,
     pathOn,
     status,
@@ -2068,7 +2091,13 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target !== null &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      )
+        return;
+      // A modal owns the keyboard; only Escape may close it from here.
+      if (e.key !== "Escape" && document.querySelector(".help-overlay") !== null) return;
       const mod = e.ctrlKey || e.metaKey;
       // Inline value editing (#1/#2): with a register or an INPUT pin selected,
       // typing edits its value in place on the canvas (no Inspector field).

@@ -72,7 +72,7 @@ crates/
             autograder API, Session (the api::Sim the UI drives)
   cli/      csim — headless autograder / CLI binary
   app/      csim-app — Tauri desktop shell (thin adapter over csim-core)
-frontend/   React 18 + TypeScript + Vite UI (canvas editor, sim controls)
+frontend/   React 19 + TypeScript + Vite UI (canvas editor, sim controls)
 tests/      .csx fixtures (ALU, FSM, multicycle & 5-stage CPUs, negatives)
 gradescope/ Dockerfile for the autograder image
 scripts/    build runner — `node scripts/build.mjs` (thin wrapper, see below)

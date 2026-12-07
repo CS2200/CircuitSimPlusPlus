@@ -80,12 +80,12 @@ export default function HistoryDrawer({
       <header className="history-head">
         <h2>Version history</h2>
         <div className="history-head-actions">
-          {onVerify && (
+          {fileBacked && onVerify && (
             <button className="history-action" onClick={onVerify}>
               Verify
             </button>
           )}
-          {onCompact && (
+          {fileBacked && onCompact && (
             <button className="history-action" onClick={onCompact}>
               Compact
             </button>

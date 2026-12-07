@@ -12,6 +12,7 @@
 import { clockTime } from "../lib/time";
 
 export type SaveState =
+  | { kind: "new" }
   | { kind: "clean" }
   | { kind: "dirty" }
   | { kind: "saving" }
@@ -21,9 +22,27 @@ export type SaveState =
 
 /** The one-line status text (also the unit under test). */
 export function saveStateText(state: SaveState, autosaveOn: boolean): string {
-  if (!autosaveOn)
-    return state.kind === "dirty" ? "Unsaved changes (autosave off)" : "Autosave off";
+  if (!autosaveOn) {
+    switch (state.kind) {
+      case "new":
+        return "Not saved to a file yet";
+      case "dirty":
+        return "Unsaved changes (autosave off)";
+      case "saving":
+        return "Saving…";
+      case "saved":
+        return `Saved ${clockTime(state.at)}`;
+      case "recovered":
+        return "Autosaved locally — not saved to the file yet";
+      case "error":
+        return `Save failed: ${state.message}`;
+      case "clean":
+        return "Saved";
+    }
+  }
   switch (state.kind) {
+    case "new":
+      return "Not saved to a file yet";
     case "clean":
       return "Saved";
     case "dirty":
@@ -42,9 +61,10 @@ export function saveStateText(state: SaveState, autosaveOn: boolean): string {
 }
 
 /** Dot colour class: what the state means for the person's work. */
-function tone(state: SaveState, autosaveOn: boolean): "ok" | "pending" | "error" | "off" {
-  if (!autosaveOn) return state.kind === "dirty" ? "pending" : "off";
+function tone(state: SaveState): "ok" | "pending" | "error" {
   switch (state.kind) {
+    case "new":
+      return "pending";
     case "clean":
     case "saved":
       return "ok";
@@ -83,7 +103,7 @@ export default function SaveIndicator({
   return (
     <span
       className={`save-state${state.kind === "error" ? " save-state-error" : ""}`}
-      data-kind={tone(state, autosaveOn)}
+      data-kind={tone(state)}
       data-pulse={saveStatePulses(state, autosaveOn) ? "true" : undefined}
       role="status"
       aria-live="polite"
