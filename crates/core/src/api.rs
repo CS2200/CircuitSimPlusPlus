@@ -434,6 +434,11 @@ pub trait EventSink: Send {
 /// fills them in across tasks B2–B6. Callers must not rely on defaults.
 #[allow(unused_variables)]
 pub trait Sim {
+    /// Choose which circuit the interactive engine treats as its root. `None`
+    /// restores the document's normal root (`main`, else the first circuit).
+    /// Autograding never uses this.
+    fn set_simulation_root(&mut self, _root: Option<String>) {}
+
     /// Parse and validate a `.csx` document (DESIGN.md §5). Collects all
     /// errors; never panics.
     fn load_circuit_bytes(&mut self, bytes: &[u8]) -> LoadResult {

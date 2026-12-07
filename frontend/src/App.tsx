@@ -1638,11 +1638,19 @@ export default function App() {
   // Live readouts from the start (UI_OVERHAUL §23): load the document into the
   // engine whenever it changes identity (mount, New, Open) so clocks, pins,
   // registers, memory and I/O show values immediately instead of type marks.
-  // NOTE: depends on the document IDENTITY only — depending on the store
-  // version would re-enter while `loaded` is still false and loop.
+  //
+  // A subcircuit DEFINITION sheet simulates as its own root: its input pins
+  // become ordinary root input pins that can be poked (the old CircuitSim
+  // behaviour). A specific instance view keeps the real root, because it is
+  // showing that instance's values.
+  const simRootName =
+    instancePath === "" && sheet !== rootCircuit ? doc.circuits[sheet]?.name : undefined;
   useEffect(() => {
-    if (!sim.store.loaded) void sim.load(doc);
-  }, [doc, sim]);
+    if (stress) return;
+    if (!sim.store.loaded || sim.currentRoot() !== simRootName) {
+      void sim.loadSheet(doc, simRootName, realPathOf(filePath));
+    }
+  }, [doc, filePath, instancePath, rootCircuit, sheet, sim, simRootName, stress]);
 
   // Live re-sync on edit (UI_OVERHAUL §23): a structural change — placed part,
   // new wire, attribute edit — reloads the document once edits settle, so
@@ -1827,6 +1835,13 @@ export default function App() {
       setHistoryOpen(false);
       setWaveOpen(false);
       switchSheet(ci);
+      if (err.wire_idx !== undefined) {
+        // After the sheet switch has rendered (it clears the selection).
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => editorRef.current?.selectWire(err.wire_idx!)),
+        );
+        return;
+      }
       if (id === undefined || !c.components.some((x) => x.id === id)) return;
       // After the sheet switch has rendered (it clears the selection).
       requestAnimationFrame(() =>

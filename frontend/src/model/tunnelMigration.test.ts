@@ -51,6 +51,53 @@ describe("v12 → v13 named-wire migration", () => {
     ).toHaveLength(1);
   });
 
+  it("remaps a forward join through an earlier named-wire removal", () => {
+    const doc = CircuitDocument.fromJson(
+      v12(
+        "forward",
+        [
+          {
+            a: { comp: "c0", pin: "out" },
+            b: { comp: "c1", pin: "in" },
+            points: [
+              [3, 1],
+              [6, 1],
+            ],
+            name: "CLK",
+          },
+          {
+            a: { comp: "c2", pin: "out" },
+            b: { join: { wire: 2, segment: 0 } },
+            points: [
+              [3, 5],
+              [4.5, 5],
+            ],
+          },
+          {
+            a: { comp: "c4", pin: "out" },
+            b: { comp: "c5", pin: "in" },
+            points: [
+              [3, 9],
+              [6, 9],
+            ],
+          },
+        ],
+        [
+          { id: "c2", type: "wiring.constant", pos: [0, 4], attrs: { value: "1" } },
+          { id: "c3", type: "wiring.probe", pos: [8, 4] },
+          { id: "c4", type: "wiring.constant", pos: [0, 8], attrs: { value: "1" } },
+          { id: "c5", type: "wiring.probe", pos: [8, 8] },
+        ],
+      ),
+    );
+    const c = doc.circuit(0);
+    // The named wire is removed; the two plain wires keep their old order, so
+    // the branch's forward join must now point at the SECOND kept wire (1),
+    // not at the stale old index.
+    expect(c.wires[0]?.b).toEqual({ join: { wire: 1, segment: 0 } });
+    expect(c.wires[1]?.a).toEqual({ comp: "c4", pin: "out" });
+  });
+
   it("suffix-splits isolated old nets that shared a name", () => {
     const doc = CircuitDocument.fromJson(
       v12(

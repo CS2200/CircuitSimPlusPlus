@@ -78,6 +78,26 @@ describe("SimController", () => {
     expect(saves.at(-1)).toEqual({ autosave: true, label: "Placed gate.and" });
   });
 
+  it("passes a subcircuit simulation root and keeps it across resyncs", async () => {
+    const core = createMockCore();
+    const api = core.api as unknown as CoreApi;
+    const roots: (string | undefined)[] = [];
+    const realLoad = api.loadCircuit.bind(api);
+    api.loadCircuit = async (src) => {
+      roots.push(src.root);
+      return realLoad(src);
+    };
+    const ctl = new SimController(core, (cb) => cb());
+    const doc = buildMockDemoDoc();
+    expect(await ctl.loadSheet(doc, "sub1", null)).toBe(true);
+    expect(roots.at(-1)).toBe("sub1");
+    expect(ctl.currentRoot()).toBe("sub1");
+    // A re-sync after an edit keeps the same interactive root.
+    doc.updateComponent(0, doc.circuit(0).components[0].id, { name: "renamed" });
+    await ctl.resync(doc);
+    expect(roots.at(-1)).toBe("sub1");
+  });
+
   it("retries a FAILED load once the document changes, so a fixed error clears (§99)", async () => {
     // The engine refuses an unnamed pin; this core refuses until the pin has a name.
     const core = createMockCore();

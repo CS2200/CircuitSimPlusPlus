@@ -50,10 +50,11 @@ function reapplyPrefs<T>(result: T): T {
 }
 
 class TauriCore implements CoreApi {
-  loadCircuit(src: { path?: string; bytes?: Uint8Array }): Promise<LoadResult> {
+  loadCircuit(src: { path?: string; bytes?: Uint8Array; root?: string }): Promise<LoadResult> {
     return invoke<LoadResult>("load_circuit", {
       path: src.path ?? null,
       bytes: src.bytes !== undefined ? Array.from(src.bytes) : null,
+      root: src.root ?? null,
     }).then(reapplyPrefs);
   }
 

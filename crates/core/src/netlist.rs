@@ -361,7 +361,38 @@ pub fn build(doc: &Document) -> Result<Netlist, Vec<LoadError>> {
 
 /// As [`build`], with a caller-chosen instance cap (tests, §11 tuning).
 pub fn build_with_cap(doc: &Document, cap: usize) -> Result<Netlist, Vec<LoadError>> {
-    let Some(root) = root_circuit(doc) else {
+    build_from_root(doc, root_circuit(doc), cap)
+}
+
+/// Build a netlist for one chosen circuit as the interactive simulation root.
+/// The autograder always uses [`build`] (`main`); the editor uses this to let a
+/// subcircuit definition be simulated on its own, with its input pins poked as
+/// root inputs (the old CircuitSim behaviour).
+pub fn build_with_root(doc: &Document, root: Option<&str>) -> Result<Netlist, Vec<LoadError>> {
+    let root_index = match root {
+        Some(name) => match doc.circuits.iter().position(|circuit| circuit.name == name) {
+            Some(index) => Some(index),
+            None => {
+                return Err(vec![LoadError {
+                    kind: LoadErrorKind::Other,
+                    message: format!("simulation root circuit '{name}' does not exist"),
+                    circuit: String::new(),
+                    comp_id: None,
+                    wire_idx: None,
+                }])
+            }
+        },
+        None => root_circuit(doc),
+    };
+    build_from_root(doc, root_index, DEFAULT_INSTANCE_CAP)
+}
+
+fn build_from_root(
+    doc: &Document,
+    root: Option<usize>,
+    cap: usize,
+) -> Result<Netlist, Vec<LoadError>> {
+    let Some(root) = root else {
         return Err(vec![LoadError {
             kind: LoadErrorKind::Other,
             message: "document has no circuits".to_string(),

@@ -670,6 +670,53 @@ describe("wire ops", () => {
     ).toThrow("missing wire 99");
   });
 
+  it("repairs a saved self-join to a free end on load", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "loop",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [{ id: "c0", type: "wiring.constant", pos: [0, 0] }],
+            wires: [
+              {
+                a: { comp: "c0", pin: "out" },
+                b: { join: { wire: 0, segment: 0 } },
+                points: [
+                  [1, 1],
+                  [3, 3],
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(doc.circuit(0).wires[0].b).toEqual({ free: [3, 3] });
+  });
+
+  it("refuses to retarget a wire end onto the same wire", () => {
+    const doc = CircuitDocument.create();
+    const and = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { comp: and, pin: "out" },
+      b: { comp: and, pin: "in0" },
+      points: [
+        [2, 1],
+        [2, 4],
+      ],
+    });
+    expect(() =>
+      doc.retargetWireEnd(0, 0, "b", { join: { wire: 0, segment: 0 } }, [
+        [2, 1],
+        [3, 2],
+      ]),
+    ).toThrow("join itself");
+  });
+
   it("retargets one wire end and keeps the other", () => {
     const doc = CircuitDocument.create();
     const c = 0;

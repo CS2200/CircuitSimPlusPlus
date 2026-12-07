@@ -386,7 +386,7 @@ export default function SimBar({
 
 /** A load error the editor can point at: it names a component, by id or index. */
 function locatable(e: LoadError): boolean {
-  return e.comp_id !== undefined || /component '[^']+'/.test(e.message);
+  return e.wire_idx !== undefined || e.comp_id !== undefined || /component '[^']+'/.test(e.message);
 }
 
 /**

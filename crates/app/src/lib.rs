@@ -87,11 +87,13 @@ fn load_circuit(
     state: State<SimState>,
     path: Option<String>,
     bytes: Option<Vec<u8>>,
+    root: Option<String>,
 ) -> Result<LoadResult, String> {
     if path.is_none() && bytes.is_none() {
         return Err("load_circuit: a path or bytes is required".into());
     }
     let mut sim = new_session(TauriSink(app))?;
+    sim.set_simulation_root(root);
     let result = match (path, bytes) {
         // Both (contract v1.5): the bytes ARE the document, the path is where it
         // lives — the editor's current text, autoloads resolved next to the file.

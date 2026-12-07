@@ -1197,6 +1197,9 @@ export class ToolMachine {
         isPinEndpoint(wire.a) && wire.a.comp === compId && wire.a.pin === "local" ? "b" : "a";
       const far = end === "a" ? wire.a : wire.b;
       if (sameEndpoint(far, target)) return;
+      // A lead cannot join itself. Dropping a port back onto its own lead is a
+      // no-op, not a corrupt wire (the model guard would throw).
+      if (isJoinEndpoint(target) && target.join.wire === wireIdx) return;
       // `points` runs local → target; the wire's own order may be the reverse.
       const oriented = end === "b" ? points : [...points].reverse();
       this.doc.retargetWireEnd(this.circuitIdx(), wireIdx, end, target, oriented, key);

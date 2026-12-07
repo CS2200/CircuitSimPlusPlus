@@ -407,12 +407,21 @@ fn migrate_circuit(
 
     // ---- Kept old wires, with joins remapped and taps turned into port pins.
     let mut new_wires: Vec<Wire> = Vec::new();
+    // Pre-compute every kept wire's new index BEFORE rewriting joins. A join
+    // may point FORWARD to a wire later in the old array; assigning lazily
+    // would leave that index stale after earlier removals shifted the table.
     let mut kept_new_idx: Vec<Option<usize>> = vec![None; old_wires.len()];
+    let mut next_kept = 0usize;
+    for (i, _) in old_wires.iter().enumerate() {
+        if !removed[i] {
+            kept_new_idx[i] = Some(next_kept);
+            next_kept += 1;
+        }
+    }
     for (i, wire) in old_wires.iter().enumerate() {
         if removed[i] {
             continue;
         }
-        kept_new_idx[i] = Some(new_wires.len());
         let mut w = wire.clone();
         w.name = None;
         let mut taps: Vec<(usize, usize)> = Vec::new();
@@ -1042,6 +1051,41 @@ mod tests {
             0,
             "the generated backbone is pin-anchored; no free hub ends"
         );
+    }
+
+    #[test]
+    fn a_forward_join_remaps_through_an_earlier_removal() {
+        let json = header(
+            r#"{ "name":"main", "components":[
+                {"id":"c0","type":"wiring.constant","pos":[0,0],"attrs":{"value":"1"}},
+                {"id":"c1","type":"wiring.probe","pos":[8,0]},
+                {"id":"c2","type":"wiring.constant","pos":[0,4],"attrs":{"value":"1"}},
+                {"id":"c3","type":"wiring.probe","pos":[8,4]},
+                {"id":"c4","type":"wiring.constant","pos":[0,8],"attrs":{"value":"1"}},
+                {"id":"c5","type":"wiring.probe","pos":[8,8]}
+            ], "wires":[
+                {"a":{"comp":"c0","pin":"out"},"b":{"comp":"c1","pin":"in"},
+                 "points":[[3,1],[6,1]],"name":"CLK"},
+                {"a":{"comp":"c2","pin":"out"},"b":{"join":{"wire":2,"segment":0}},
+                 "points":[[3,5],[4.5,5]]},
+                {"a":{"comp":"c4","pin":"out"},"b":{"comp":"c5","pin":"in"},
+                 "points":[[3,9],[6,9]]}
+            ]}"#,
+        );
+        let doc = load(&json);
+        let wires = &doc.circuits[0].wires;
+        assert_eq!(
+            wires[0].b,
+            Endpoint::Join(JoinEndpoint {
+                join: JoinRef {
+                    wire: 1,
+                    segment: 0
+                }
+            }),
+            "the forward join follows the kept parent after the named wire is removed"
+        );
+        assert!(matches!(wires[1].a, Endpoint::Pin(_)));
+        crate::netlist::build(&doc).expect("migrated netlist must build");
     }
 
     #[test]

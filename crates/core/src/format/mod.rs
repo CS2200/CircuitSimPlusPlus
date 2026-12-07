@@ -399,7 +399,10 @@ pub struct JoinRef {
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
     if crate::history_file::is_history_container(bytes) {
         return match crate::history_file::open_document(bytes) {
-            Ok(document) => Ok(document.sealed()),
+            Ok(mut document) => {
+                repair_self_joins(&mut document);
+                Ok(document.sealed())
+            }
             Err(error) => Err(vec![parse_error(format!("invalid history file: {error}"))]),
         };
     }
@@ -417,6 +420,7 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
         let _warnings = tunnel_migration::migrate(&mut doc);
     }
     tunnel_migration::normalize_tunnel_labels(&mut doc);
+    repair_self_joins(&mut doc);
     let errors = validate::validate(&doc);
     if errors.is_empty() {
         // Return the sealed form (current notice + recomputed digest) so the
@@ -424,6 +428,40 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
         Ok(doc.sealed())
     } else {
         Err(errors)
+    }
+}
+
+/// Salvage a wire whose endpoint joins the wire it belongs to. A saved file can
+/// carry this from the pre-guard editor (dragging an endpoint onto its own
+/// wire); a self-join can never mean anything, so turn that end into a free stop
+/// at the drawn coordinate. The wire stays visible and the student can reattach
+/// it instead of being locked out of the file.
+fn repair_self_joins(doc: &mut Document) {
+    for circuit in &mut doc.circuits {
+        for (idx, wire) in circuit.wires.iter_mut().enumerate() {
+            for end in [0usize, 1usize] {
+                let self_join = match (end, &wire.a, &wire.b) {
+                    (0, Endpoint::Join(join), _) => join.join.wire as usize == idx,
+                    (1, _, Endpoint::Join(join)) => join.join.wire as usize == idx,
+                    _ => false,
+                };
+                if !self_join {
+                    continue;
+                }
+                let point = if end == 0 {
+                    wire.points.first().copied()
+                } else {
+                    wire.points.last().copied()
+                }
+                .unwrap_or([0.0, 0.0]);
+                let replacement = Endpoint::Free(FreeEndpoint { free: point });
+                if end == 0 {
+                    wire.a = replacement;
+                } else {
+                    wire.b = replacement;
+                }
+            }
+        }
     }
 }
 
@@ -1238,6 +1276,27 @@ mod tests {
             .any(|event| event.kind == crate::history::EventKind::Commit
                 && event.label == "Placed gate.and"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_saved_self_join_is_repaired_to_a_free_end_on_load() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus",
+            "version": 13,
+            "name": "loop",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } }
+            ], "wires": [
+                { "a": { "comp": "c0", "pin": "out" },
+                  "b": { "join": { "wire": 0, "segment": 0 } },
+                  "points": [[1, 1], [3, 3]] }
+            ]}]
+        }"#;
+        let doc = load_document(json.as_bytes()).expect("the bad self-join is salvaged on load");
+        let wire = &doc.circuits[0].wires[0];
+        assert_eq!(wire.b, Endpoint::Free(FreeEndpoint { free: [3.0, 3.0] }));
+        assert!(crate::netlist::build(&doc).is_ok());
     }
 
     /// v2 → v3 migration: a v2 file's `settings.delayModel` and any
