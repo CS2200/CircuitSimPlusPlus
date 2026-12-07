@@ -107,7 +107,8 @@ The hard part has moved into `crates/core/src/history.rs`:
 - schema-specific `encode_binary` / `decode_binary` (same field layout, varints,
   numeric component ids and shared string table);
 - `encode_file` / `decode_file` (magic + version + raw length + zstd);
-- zstd compression at level 12, with brotli/LZMA2 left as future modes;
+- zstd compression at level 12, with a `zstdmt` multi-worker encoder and
+  brotli/LZMA2 left as future modes;
 - four unit tests for diff/apply, array insertion/deletion, recorder/keyframes,
   and binary/file round-trip including events and keyframes.
 
@@ -115,22 +116,37 @@ A release-mode example builds an 800-component / 663-wire document and records
 24,001 states (`cargo run --release -p csim-core --example history_bench`):
 
 ```text
-states=24001 record=21.5s diff=0.70ms/state
-json=17.01MiB raw=3.63MiB file=0.563MiB
-json_enc=32ms json_parse=131ms
-binary_enc=397ms binary_dec=25ms
-file_enc=426ms file_dec=28ms
+states=24001 · record ≈22–60 s (machine load) · diff ≈0.7–1.9 ms/state
+json=17.01 MiB · raw=3.63 MiB · file=0.561 MiB
+json_enc=88 ms · json_parse=364 ms
+binary_enc=149 ms · binary_dec=82 ms
+file_enc=259 ms · file_enc(4 zstd workers)=244 ms · file_dec=62 ms
 ```
 
-That is a synthetic document (no attrs/strings), so its file size is not directly
-comparable to the realistic 0.93 MiB above; the important numbers are:
+Timings vary with machine load; the ratios are the useful part. This is a
+synthetic document (no attrs/strings), so its file size is not directly
+comparable to the realistic 0.93 MiB above.
 
-- Rust **binary decode 25 ms vs JSON parse 131 ms** — roughly **5× faster**;
-- the JS harness was ~245 ms JSON / ~133–150 ms binary, so Rust binary decode
-  is roughly **5–6× faster than the JS binary decoder**;
-- binary _encoding_ is slower than JSON encoding (397 ms vs 32 ms) because the
-  string table/bit-packing pass costs more than `serde_json`; the 0.70 ms/state
-  diff still dominates a save.
+- Rust **binary decode is ~3–6× faster than JSON parse** depending on load;
+  the JS harness was ~245 ms JSON vs ~133–150 ms binary, so Rust binary decode
+  is roughly **5–6× faster than the JS binary decoder**.
+- The first Rust encoder was ~397 ms because it built the string table through
+  `serde_json::to_value` (serializing the whole journal into a `Value` tree).
+  Manual string collection cut encoding to **~120–185 ms** with no format
+  change and no bloat.
+- Binary encode is now roughly comparable to JSON parse and ~2× decode; the
+  per-state diff is the bigger save-side cost.
+- zstd `multithread` (4 workers) only improved file encode from ~259 ms to
+  ~244 ms at this size; it is not a large win for a 3.6 MiB payload.
+
+Why not SIMD? The encoder is a branchy byte/varint/string stream, not a
+vector-friendly array pass. The expensive part was constructing a full JSON
+`Value` tree to discover strings; replacing it with a direct schema traversal
+was the 2–3× win. SIMD would not touch the remaining hash-table/string work.
+Parallel state encoding is possible (states are independent once the string
+table is built), but the current ~150 ms is already background-save-scale and
+would add thread/merge complexity for little gain. We did not need the 1–5%
+bloat trade: the faster encoder is also the smaller one.
 
 Production still needs Tauri command wiring and the append/compaction file
 writer around this module; the recorder and keyframe policy are now in Rust.

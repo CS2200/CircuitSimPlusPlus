@@ -12,7 +12,7 @@
 //! session events, and optional replay keyframes.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value as Json};
@@ -877,25 +877,203 @@ fn is_component_id(value: &str) -> bool {
     !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn collect_strings(value: &Json, counts: &mut BTreeMap<String, usize>) {
+fn collect_string(value: &str, counts: &mut BTreeMap<String, usize>) {
+    if !is_component_id(value) {
+        *counts.entry(value.to_string()).or_insert(0) += 1;
+    }
+}
+
+fn collect_json_strings(value: &Json, counts: &mut BTreeMap<String, usize>) {
     match value {
-        Json::String(s) => {
-            if !is_component_id(s) {
-                *counts.entry(s.clone()).or_insert(0) += 1;
-            }
-        }
+        Json::String(s) => collect_string(s, counts),
         Json::Array(items) => {
             for item in items {
-                collect_strings(item, counts);
+                collect_json_strings(item, counts);
             }
         }
-        Json::Object(map) => {
-            for (key, value) in map {
-                *counts.entry(key.clone()).or_insert(0) += 1;
-                collect_strings(value, counts);
-            }
-        }
+        Json::Object(map) => collect_map_strings(map, counts),
         _ => {}
+    }
+}
+
+fn collect_map_strings(map: &Map<String, Json>, counts: &mut BTreeMap<String, usize>) {
+    for (key, value) in map {
+        collect_string(key, counts);
+        collect_json_strings(value, counts);
+    }
+}
+
+fn collect_endpoint_strings(endpoint: &Endpoint, counts: &mut BTreeMap<String, usize>) {
+    match endpoint {
+        Endpoint::Pin(pin) => {
+            collect_string(&pin.comp, counts);
+            collect_string(&pin.pin, counts);
+        }
+        Endpoint::Join(_) => {}
+        Endpoint::Free(_) => {}
+    }
+}
+
+fn collect_component_strings(comp: &Component, counts: &mut BTreeMap<String, usize>) {
+    collect_string(&comp.id, counts);
+    collect_string(&comp.type_, counts);
+    collect_string(&comp.name, counts);
+    collect_map_strings(&comp.attrs, counts);
+}
+
+fn collect_wire_strings(wire: &Wire, counts: &mut BTreeMap<String, usize>) {
+    collect_endpoint_strings(&wire.a, counts);
+    collect_endpoint_strings(&wire.b, counts);
+    if let Some(color) = &wire.color {
+        collect_string(color, counts);
+    }
+    if let Some(name) = &wire.name {
+        collect_string(name, counts);
+    }
+}
+
+fn collect_circuit_strings(circuit: &Circuit, counts: &mut BTreeMap<String, usize>) {
+    collect_string(&circuit.name, counts);
+    for comp in &circuit.components {
+        collect_component_strings(comp, counts);
+    }
+    for wire in &circuit.wires {
+        collect_wire_strings(wire, counts);
+    }
+}
+
+fn collect_document_strings(doc: &Document, counts: &mut BTreeMap<String, usize>) {
+    collect_string(&doc.name, counts);
+    collect_string(&doc.notice, counts);
+    collect_string(&doc.signature.algo, counts);
+    collect_string(&doc.signature.digest, counts);
+    collect_string(&doc.settings.delay_table, counts);
+    for circuit in &doc.circuits {
+        collect_circuit_strings(circuit, counts);
+    }
+}
+
+fn collect_component_patch_strings(patch: &ComponentPatch, counts: &mut BTreeMap<String, usize>) {
+    if let Some(v) = &patch.type_ {
+        collect_string(v, counts);
+    }
+    if let Some(v) = &patch.name {
+        collect_string(v, counts);
+    }
+    if let Some(attrs) = &patch.attrs {
+        collect_map_strings(attrs, counts);
+    }
+}
+
+fn collect_wire_patch_strings(patch: &WirePatch, counts: &mut BTreeMap<String, usize>) {
+    if let Some(v) = &patch.a {
+        collect_endpoint_strings(v, counts);
+    }
+    if let Some(v) = &patch.b {
+        collect_endpoint_strings(v, counts);
+    }
+    if let Some(Some(v)) = &patch.color {
+        collect_string(v, counts);
+    }
+    if let Some(Some(v)) = &patch.name {
+        collect_string(v, counts);
+    }
+}
+
+fn collect_circuit_patch_strings(patch: &CircuitPatch, counts: &mut BTreeMap<String, usize>) {
+    if let Some(name) = &patch.name {
+        collect_string(name, counts);
+    }
+    if let Some(ops) = &patch.components {
+        for op in ops {
+            match op {
+                ArrayOp::Add(items) => {
+                    for comp in items {
+                        collect_component_strings(comp, counts);
+                    }
+                }
+                ArrayOp::Modify(patches) => {
+                    for patch in patches.iter().flatten() {
+                        collect_component_patch_strings(patch, counts);
+                    }
+                }
+                ArrayOp::Equal(_) | ArrayOp::Delete(_) => {}
+            }
+        }
+    }
+    if let Some(ops) = &patch.wires {
+        for op in ops {
+            match op {
+                ArrayOp::Add(items) => {
+                    for wire in items {
+                        collect_wire_strings(wire, counts);
+                    }
+                }
+                ArrayOp::Modify(patches) => {
+                    for patch in patches.iter().flatten() {
+                        collect_wire_patch_strings(patch, counts);
+                    }
+                }
+                ArrayOp::Equal(_) | ArrayOp::Delete(_) => {}
+            }
+        }
+    }
+}
+
+fn collect_document_patch_strings(patch: &DocumentPatch, counts: &mut BTreeMap<String, usize>) {
+    if let Some(v) = &patch.name {
+        collect_string(v, counts);
+    }
+    if let Some(v) = &patch.notice {
+        collect_string(v, counts);
+    }
+    if let Some(v) = &patch.settings {
+        collect_string(&v.delay_table, counts);
+    }
+    if let Some(v) = &patch.signature {
+        collect_string(&v.algo, counts);
+        collect_string(&v.digest, counts);
+    }
+    if let Some(ops) = &patch.circuits {
+        for op in ops {
+            match op {
+                ArrayOp::Add(items) => {
+                    for circuit in items {
+                        collect_circuit_strings(circuit, counts);
+                    }
+                }
+                ArrayOp::Modify(patches) => {
+                    for patch in patches.iter().flatten() {
+                        collect_circuit_patch_strings(patch, counts);
+                    }
+                }
+                ArrayOp::Equal(_) | ArrayOp::Delete(_) => {}
+            }
+        }
+    }
+}
+
+fn collect_journal_strings(journal: &HistoryJournal, counts: &mut BTreeMap<String, usize>) {
+    collect_document_strings(&journal.base, counts);
+    for state in &journal.states {
+        collect_string(&state.label, counts);
+        if let Some(patch) = &state.patch {
+            collect_document_patch_strings(patch, counts);
+        }
+    }
+    for event in &journal.events {
+        collect_string(&event.label, counts);
+        if let Some(meta) = &event.meta {
+            collect_map_strings(meta, counts);
+        }
+    }
+    if let Some(keyframes) = &journal.keyframes {
+        for keyframe in keyframes {
+            collect_document_strings(&keyframe.document, counts);
+        }
+    }
+    if let Some(metadata) = &journal.metadata {
+        collect_map_strings(metadata, counts);
     }
 }
 
@@ -906,9 +1084,8 @@ struct StringTable {
 
 impl StringTable {
     fn build(journal: &HistoryJournal) -> Result<Self, HistoryError> {
-        let value = serde_json::to_value(journal)?;
         let mut counts = BTreeMap::new();
-        collect_strings(&value, &mut counts);
+        collect_journal_strings(journal, &mut counts);
         let mut entries: Vec<(String, usize)> = counts.into_iter().collect();
         entries.sort_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
         let strings: Vec<String> = entries.into_iter().map(|(s, _)| s).collect();
@@ -1035,14 +1212,21 @@ fn write_json(table: &StringTable, w: &mut Writer, value: &Json) -> Result<(), H
                 write_json(table, w, item)?;
             }
         }
-        Json::Object(map) => {
-            w.u8(8);
-            w.vu(map.len() as u64);
-            for (key, value) in map {
-                table.write_required(w, key)?;
-                write_json(table, w, value)?;
-            }
-        }
+        Json::Object(map) => write_json_map(table, w, map)?,
+    }
+    Ok(())
+}
+
+fn write_json_map(
+    table: &StringTable,
+    w: &mut Writer,
+    map: &Map<String, Json>,
+) -> Result<(), HistoryError> {
+    w.u8(8);
+    w.vu(map.len() as u64);
+    for (key, value) in map {
+        table.write_required(w, key)?;
+        write_json(table, w, value)?;
     }
     Ok(())
 }
@@ -1197,7 +1381,7 @@ fn write_component(
         }
         None => w.u8(0),
     }
-    write_json(table, w, &Json::Object(comp.attrs.clone()))?;
+    write_json_map(table, w, &comp.attrs)?;
     Ok(())
 }
 
@@ -1425,7 +1609,7 @@ fn write_component_patch(
         }
     }
     if let Some(v) = &patch.attrs {
-        write_json(table, w, &Json::Object(v.clone()))?;
+        write_json_map(table, w, v)?;
     }
     Ok(())
 }
@@ -1855,7 +2039,7 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
         match &event.meta {
             Some(meta) => {
                 w.u8(1);
-                write_json(&table, &mut w, &Json::Object(meta.clone()))?;
+                write_json_map(&table, &mut w, meta)?;
             }
             None => w.u8(0),
         }
@@ -1875,7 +2059,7 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
     match &journal.metadata {
         Some(meta) => {
             w.u8(1);
-            write_json(&table, &mut w, &Json::Object(meta.clone()))?;
+            write_json_map(&table, &mut w, meta)?;
         }
         None => w.u8(0),
     }
@@ -1984,6 +2168,22 @@ pub fn compress(bytes: &[u8], level: i32) -> Result<Vec<u8>, HistoryError> {
     Ok(zstd::bulk::compress(bytes, level)?)
 }
 
+/// Compress a payload using zstd's multi-threaded encoder. `workers == 0`
+/// keeps the single-thread path.
+pub fn compress_with_workers(
+    bytes: &[u8],
+    level: i32,
+    workers: u32,
+) -> Result<Vec<u8>, HistoryError> {
+    if workers == 0 {
+        return compress(bytes, level);
+    }
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), level)?;
+    encoder.multithread(workers)?;
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
+}
+
 /// Decompress a zstd history payload.
 pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, HistoryError> {
     Ok(zstd::stream::decode_all(Cursor::new(bytes))?)
@@ -1991,8 +2191,17 @@ pub fn decompress(bytes: &[u8]) -> Result<Vec<u8>, HistoryError> {
 
 /// Encode one self-contained history file: magic, version, raw length, zstd.
 pub fn encode_file(journal: &HistoryJournal, level: i32) -> Result<Vec<u8>, HistoryError> {
+    encode_file_with_workers(journal, level, 0)
+}
+
+/// Like [`encode_file`], but lets zstd use `workers` compression threads.
+pub fn encode_file_with_workers(
+    journal: &HistoryJournal,
+    level: i32,
+    workers: u32,
+) -> Result<Vec<u8>, HistoryError> {
     let raw = encode_binary(journal)?;
-    let compressed = compress(&raw, level)?;
+    let compressed = compress_with_workers(&raw, level, workers)?;
     let mut out = Vec::with_capacity(4 + 1 + 8 + compressed.len());
     out.extend_from_slice(FILE_MAGIC);
     out.push(FILE_VERSION);

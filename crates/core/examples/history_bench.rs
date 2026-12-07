@@ -13,8 +13,9 @@ use csim_core::format::{
     FORMAT_NAME, FORMAT_VERSION,
 };
 use csim_core::history::{
-    decode_binary, decode_file, diff_document, encode_binary, encode_file, reconstruct,
-    HistoryEvent, HistoryJournal, HistoryKeyframe, HistoryState, DEFAULT_ZSTD_LEVEL,
+    decode_binary, decode_file, diff_document, encode_binary, encode_file,
+    encode_file_with_workers, reconstruct, HistoryEvent, HistoryJournal, HistoryKeyframe,
+    HistoryState, DEFAULT_ZSTD_LEVEL,
 };
 
 fn component(i: usize) -> Component {
@@ -151,6 +152,15 @@ fn main() {
     let compress_start = Instant::now();
     let file = encode_file(&journal, DEFAULT_ZSTD_LEVEL).expect("encode file");
     let compress_ms = compress_start.elapsed().as_secs_f64() * 1000.0;
+    let workers = std::thread::available_parallelism()
+        .map(|n| u32::try_from(n.get()).unwrap_or(4))
+        .unwrap_or(4)
+        .min(4);
+    let file_mt_start = Instant::now();
+    let file_mt =
+        encode_file_with_workers(&journal, DEFAULT_ZSTD_LEVEL, workers).expect("encode file mt");
+    let file_mt_ms = file_mt_start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(decode_file(&file_mt).expect("decode mt").head, journal.head);
     let decode_start = Instant::now();
     let decoded = decode_file(&file).expect("decode file");
     let decode_ms = decode_start.elapsed().as_secs_f64() * 1000.0;
@@ -158,7 +168,7 @@ fn main() {
     assert_eq!(head, current);
 
     println!(
-        "states={} record={:.0}ms diff={:.2}ms/state json={:.2}MiB raw={:.2}MiB file={:.3}MiB json_enc={:.0}ms json_parse={:.0}ms binary_enc={:.0}ms binary_dec={:.0}ms file_enc={:.0}ms file_dec={:.0}ms",
+        "states={} record={:.0}ms diff={:.2}ms/state json={:.2}MiB raw={:.2}MiB file={:.3}MiB json_enc={:.0}ms json_parse={:.0}ms binary_enc={:.0}ms binary_dec={:.0}ms file_enc={:.0}ms file_mt={:.0}ms file_dec={:.0}ms",
         journal.states.len(),
         record_ms,
         diff_ms / journal.states.len() as f64,
@@ -170,6 +180,7 @@ fn main() {
         encode_ms,
         binary_decode_ms,
         compress_ms,
+        file_mt_ms,
         decode_ms,
     );
 }
