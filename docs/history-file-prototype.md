@@ -102,12 +102,14 @@ diff keeps unchanged runs implicit and makes a drag a `pos` field plus a few
 The hard part has moved into `crates/core/src/history.rs`:
 
 - `diff_document` / `apply_document_patch` and `reconstruct`;
+- `HistoryRecorder` with one state per commit, undo/redo branching, session
+  events, and depth/time/session/max-state keyframe policy;
 - schema-specific `encode_binary` / `decode_binary` (same field layout, varints,
   numeric component ids and shared string table);
 - `encode_file` / `decode_file` (magic + version + raw length + zstd);
 - zstd compression at level 12, with brotli/LZMA2 left as future modes;
-- three unit tests for diff/apply, array insertion/deletion, and binary/file
-  round-trip including events and keyframes.
+- four unit tests for diff/apply, array insertion/deletion, recorder/keyframes,
+  and binary/file round-trip including events and keyframes.
 
 A release-mode example builds an 800-component / 663-wire document and records
 24,001 states (`cargo run --release -p csim-core --example history_bench`):
@@ -119,8 +121,9 @@ record=23.2s diff=0.75ms/state raw=3.63MiB file=0.563MiB encode=425ms decode=29m
 That is a synthetic document (no attrs/strings), so its file size is not directly
 comparable to the realistic 0.93 MiB above; the important number is Rust diff
 cost: **0.75 ms/state** at this size, roughly four times faster than the JS
-harness. Production still needs the recorder/keyframe policy and Tauri command
-wiring around this module.
+harness. Production still needs Tauri command wiring and the append/compaction
+file writer around this module; the recorder and keyframe policy are now in
+Rust.
 
 The renderer still carries the TypeScript harness for profiling and for the
 scenario generator; production saving must call the Rust module. The codec is
@@ -394,9 +397,9 @@ machine until submission” stance.
   exporter/debug mode and add fuzz/golden round-trip tests before shipping.
 - **Startup cost.** Parse the current block, not the whole history. The prototype
   proves the size is fine; the container is what keeps open fast.
-- **Memory.** The prototype’s recorder keeps one state document per commit for
-  diffing. The production recorder should keep only the current document (plus
-  the editor’s existing undo stack) and reconstruct ancestors on demand.
+- **Memory.** The TypeScript research recorder keeps one state document per
+  commit. The Rust recorder keeps only the current document plus keyframe
+  snapshots and reconstructs ancestors on demand.
 - **Undo-stack alignment.** A command that changes nothing has no patch. The
   real recorder must either skip it on both sides (document and journal) or the
   document layer must stop creating no-op commands; otherwise an undo could pop

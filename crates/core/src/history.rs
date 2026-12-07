@@ -552,6 +552,181 @@ pub fn reconstruct(journal: &HistoryJournal, state: usize) -> Result<Document, H
 }
 
 // -----------------------------------------------------------------------------
+// Recorder (undo-step boundary + keyframe policy)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RecorderOptions {
+    pub at_ms: u64,
+    /// Keyframe every N undo steps along the current branch (0 = off).
+    pub keyframe_every: usize,
+    /// Keyframe when work resumes after at least this gap (0 = off).
+    pub keyframe_gap_ms: u64,
+    /// Hard upper bound between keyframes (0 = off).
+    pub keyframe_max_states: usize,
+    /// Minimum steps between time-gap keyframes.
+    pub keyframe_min_states: usize,
+}
+
+/// Records one state per undo step. The caller should call `commit` once after
+/// a completed gesture/command, not for every pointer move.
+pub struct HistoryRecorder {
+    journal: HistoryJournal,
+    current: Document,
+    path: Vec<usize>,
+    redo: Vec<usize>,
+    depths: Vec<usize>,
+    last_keyframe_at: u64,
+    last_keyframe_depth: usize,
+    options: RecorderOptions,
+}
+
+impl HistoryRecorder {
+    pub fn new(base: Document, options: RecorderOptions) -> Self {
+        let wants_keyframes = options.keyframe_every > 0
+            || options.keyframe_gap_ms > 0
+            || options.keyframe_max_states > 0;
+        let journal = HistoryJournal {
+            base: base.clone(),
+            states: vec![HistoryState {
+                id: 0,
+                at_ms: options.at_ms,
+                label: "initial".into(),
+                parent: None,
+                patch: None,
+            }],
+            events: Vec::new(),
+            head: 0,
+            keyframes: if wants_keyframes {
+                Some(Vec::new())
+            } else {
+                None
+            },
+        };
+        Self {
+            journal,
+            current: base,
+            path: vec![0],
+            redo: Vec::new(),
+            depths: vec![0],
+            last_keyframe_at: options.at_ms,
+            last_keyframe_depth: 0,
+            options,
+        }
+    }
+
+    pub fn journal(&self) -> &HistoryJournal {
+        &self.journal
+    }
+
+    pub fn current(&self) -> &Document {
+        &self.current
+    }
+
+    /// Record `document` as a new state if it changed. Returns the state id.
+    pub fn commit(
+        &mut self,
+        document: &Document,
+        label: impl Into<String>,
+        at_ms: u64,
+    ) -> Option<usize> {
+        let patch = diff_document(&self.current, document)?;
+        let id = self.journal.states.len();
+        let parent = self.journal.head;
+        let depth = self.depths[parent] + 1;
+        let label = label.into();
+        self.journal.states.push(HistoryState {
+            id,
+            at_ms,
+            label: label.clone(),
+            parent: Some(parent),
+            patch: Some(patch),
+        });
+        self.journal.events.push(HistoryEvent {
+            at_ms,
+            kind: EventKind::Commit,
+            label,
+            state: id,
+        });
+        self.depths.push(depth);
+        self.path.push(id);
+        self.redo.clear();
+        self.journal.head = id;
+        self.current = document.clone();
+
+        let by_depth =
+            self.options.keyframe_every > 0 && depth.is_multiple_of(self.options.keyframe_every);
+        let by_gap = self.options.keyframe_gap_ms > 0
+            && at_ms.saturating_sub(self.last_keyframe_at) >= self.options.keyframe_gap_ms
+            && depth.saturating_sub(self.last_keyframe_depth) >= self.options.keyframe_min_states;
+        let by_max = self.options.keyframe_max_states > 0
+            && depth.saturating_sub(self.last_keyframe_depth) >= self.options.keyframe_max_states;
+        if by_depth || by_gap || by_max {
+            if let Some(keyframes) = &mut self.journal.keyframes {
+                keyframes.push(HistoryKeyframe {
+                    state: id,
+                    document: document.clone(),
+                });
+                self.last_keyframe_at = at_ms;
+                self.last_keyframe_depth = depth;
+            }
+        }
+        Some(id)
+    }
+
+    /// Move one step back. The document is reconstructed from the journal.
+    pub fn undo(&mut self, label: impl Into<String>, at_ms: u64) -> Result<bool, HistoryError> {
+        if self.path.len() <= 1 {
+            return Ok(false);
+        }
+        let leaving = self.path.pop().unwrap();
+        self.redo.push(leaving);
+        self.journal.head = *self.path.last().unwrap();
+        self.current = reconstruct(&self.journal, self.journal.head)?;
+        self.journal.events.push(HistoryEvent {
+            at_ms,
+            kind: EventKind::Undo,
+            label: label.into(),
+            state: self.journal.head,
+        });
+        Ok(true)
+    }
+
+    /// Move one step forward after an undo.
+    pub fn redo(&mut self, label: impl Into<String>, at_ms: u64) -> Result<bool, HistoryError> {
+        let Some(target) = self.redo.pop() else {
+            return Ok(false);
+        };
+        self.path.push(target);
+        self.journal.head = target;
+        self.current = reconstruct(&self.journal, target)?;
+        self.journal.events.push(HistoryEvent {
+            at_ms,
+            kind: EventKind::Redo,
+            label: label.into(),
+            state: target,
+        });
+        Ok(true)
+    }
+
+    /// Record an app/session boundary at the current head.
+    pub fn session(&mut self, kind: EventKind, at_ms: u64) {
+        debug_assert!(matches!(kind, EventKind::Open | EventKind::Close));
+        self.journal.events.push(HistoryEvent {
+            at_ms,
+            kind,
+            label: match kind {
+                EventKind::Open => "open",
+                EventKind::Close => "close",
+                _ => "session",
+            }
+            .into(),
+            state: self.journal.head,
+        });
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Schema-specific binary
 // -----------------------------------------------------------------------------
 
@@ -1860,6 +2035,49 @@ mod tests {
             .insert(1, component("c4", "gate.xor", 5, 5));
         let patch = diff_document(&before, &after).expect("diff");
         assert_eq!(apply_document_patch(&before, &patch), after);
+    }
+
+    #[test]
+    fn recorder_undo_redo_sessions_and_keyframes() {
+        let base = doc();
+        let mut recorder = HistoryRecorder::new(
+            base.clone(),
+            RecorderOptions {
+                at_ms: 0,
+                keyframe_every: 2,
+                keyframe_gap_ms: 1_000,
+                keyframe_max_states: 3,
+                keyframe_min_states: 1,
+            },
+        );
+        recorder.session(EventKind::Open, 0);
+        let mut a = base.clone();
+        a.circuits[0]
+            .components
+            .push(component("c1", "gate.and", 0, 0));
+        recorder.commit(&a, "place", 100).expect("first");
+        let mut b = a.clone();
+        b.circuits[0]
+            .components
+            .push(component("c2", "gate.or", 10, 0));
+        recorder
+            .commit(&b, "place 2", 2_000)
+            .expect("break keyframe");
+        let mut c = b.clone();
+        c.circuits[0].components[0].pos = [3, 4];
+        recorder.commit(&c, "move", 2_100).expect("move");
+        assert!(recorder.undo("move", 2_200).unwrap());
+        assert_eq!(recorder.current(), &b);
+        assert!(recorder.redo("move", 2_300).unwrap());
+        assert_eq!(recorder.current(), &c);
+        recorder.session(EventKind::Close, 2_400);
+        assert!(recorder
+            .journal()
+            .keyframes
+            .as_ref()
+            .is_some_and(|k| k.iter().any(|frame| frame.state == 2)));
+        assert_eq!(reconstruct(recorder.journal(), 2).unwrap(), b);
+        assert_eq!(recorder.journal().events.len(), 7);
     }
 
     #[test]
