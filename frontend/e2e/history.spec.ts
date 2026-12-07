@@ -130,8 +130,11 @@ test("version history: click a name to rename it, then clear from Settings", asy
   await settings.getByRole("tab", { name: "Autosave" }).click();
   await expect(settings).toContainText("across 1 unsaved document(s)");
 
-  page.once("dialog", (d) => void d.accept()); // the clear confirmation
   await settings.getByRole("button", { name: "Clear this file's history" }).click();
+  await page
+    .getByRole("dialog", { name: "Clear this file's version history?" })
+    .getByRole("button", { name: "Clear history" })
+    .click();
   await expect(settings).toContainText("Saved files keep their history inside the .csx");
 });
 

@@ -99,19 +99,24 @@ test("File menu: New / Open / Save-As round-trip", async ({ page }) => {
 
     // ---- dirty guard: Open asks for confirmation; cancel keeps the doc ----
     await openMenu(page, "File");
-    page.once("dialog", (d) => void d.dismiss());
     await page.getByRole("menuitem", { name: "Open…" }).click();
+    const discardAsk = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+    await expect(discardAsk).toBeVisible();
+    await discardAsk.getByRole("button", { name: "Cancel" }).click();
     // no file chooser appears (the confirm was dismissed) — doc unchanged
     await expect(page.getByRole("menu", { name: "File" })).toHaveCount(0);
     expect((await doc(page)).circuits[0].components).toHaveLength(1);
 
     // ---- Open (accepting the confirm) loads the file from disk ----
     await openMenu(page, "File");
-    // Register BEFORE the click: the chooser can fire before a post-click
-    // waitForEvent would be registered (confirm resolves fast → race).
+    // Register BEFORE the click: the chooser can fire as soon as the confirm
+    // resolves (otherwise the event can race a post-click registration).
     const chooserPromise = page.waitForEvent("filechooser");
-    page.once("dialog", (d) => void d.accept());
     await page.getByRole("menuitem", { name: "Open…" }).click();
+    await page
+      .getByRole("dialog", { name: "Discard unsaved changes?" })
+      .getByRole("button", { name: "Discard" })
+      .click();
     const chooser = await chooserPromise;
     await chooser.setFiles(savedPath);
     // The browser reads the file asynchronously — wait for the adopted
@@ -123,8 +128,11 @@ test("File menu: New / Open / Save-As round-trip", async ({ page }) => {
     // ---- New clears the canvas ----
     await placeAndGate(page);
     await openMenu(page, "File");
-    page.once("dialog", (d) => void d.accept());
     await page.getByRole("menuitem", { name: "New Circuit" }).click();
+    await page
+      .getByRole("dialog", { name: "Discard unsaved changes?" })
+      .getByRole("button", { name: "Discard" })
+      .click();
     await expect(page.locator(".app-title")).toHaveText("(unsaved)");
     await expect.poll(async () => (await doc(page)).circuits[0].components.length).toBe(0);
   } finally {

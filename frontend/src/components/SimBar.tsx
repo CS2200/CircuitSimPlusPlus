@@ -351,7 +351,7 @@ export default function SimBar({
                         type="button"
                         className="sim-err-fix"
                         onClick={() => onLocateError(e)}
-                        title="Go to the part this is about"
+                        title="Go to the part or wire this is about"
                       >
                         Fix
                       </button>

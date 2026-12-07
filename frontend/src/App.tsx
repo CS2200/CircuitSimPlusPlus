@@ -534,6 +534,7 @@ export default function App() {
     body: string;
     confirmLabel: string;
     onConfirm: () => void;
+    onCancel?: () => void;
   } | null>(null);
   /** Sheet index being renamed inline in its tab, or null (UI_OVERHAUL §60). */
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null);
@@ -816,9 +817,9 @@ export default function App() {
       void (async () => {
         if (!(await sim.resync(doc))) return;
         await sim.poke(idx, pin, { v: hex, x: "", z: "" });
-      })();
+      })().catch((err) => toast(`Could not poke ${pin}: ${String(err)}`));
     },
-    [doc, sheet, sim],
+    [doc, sheet, sim, toast],
   );
 
   /**
@@ -885,13 +886,32 @@ export default function App() {
     [setFilePathNow],
   );
 
-  const confirmDiscard = useCallback(() => {
-    if (!doc.dirty) return true;
-    return window.confirm(`Discard unsaved changes to ${filePath ?? doc.name}?`);
-  }, [doc, filePath]);
+  /** Ask a yes/no question in the app's own dialog; resolves true on confirm. */
+  const askConfirm = useCallback(
+    (title: string, body: string, confirmLabel: string): Promise<boolean> =>
+      new Promise((resolve) => {
+        setConfirmAsk({
+          title,
+          body,
+          confirmLabel,
+          onConfirm: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      }),
+    [],
+  );
 
-  const onNew = useCallback(() => {
-    if (!confirmDiscard()) return;
+  const confirmDiscard = useCallback(async () => {
+    if (!docRef.current.dirty) return true;
+    return askConfirm(
+      "Discard unsaved changes?",
+      `${filePath ?? docRef.current.name} has unsaved changes. Discarding them cannot be undone.`,
+      "Discard",
+    );
+  }, [askConfirm, filePath]);
+
+  const onNew = useCallback(async () => {
+    if (!(await confirmDiscard())) return;
     void discardRecovery();
     sim.unload();
     setHistoryOpen(false);
@@ -908,7 +928,7 @@ export default function App() {
   }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast]);
 
   const onOpen = useCallback(async () => {
-    if (!confirmDiscard()) return;
+    if (!(await confirmDiscard())) return;
     let opened;
     try {
       opened = await openCircuitFile();
@@ -1124,20 +1144,29 @@ export default function App() {
     (name: string) => {
       const clean = name.trim();
       if (clean === "") return;
-      doc.rename(clean);
-      editorRef.current?.refresh();
+      const commitName = () => {
+        doc.rename(clean);
+        editorRef.current?.refresh();
+      };
       const realPath = realPathOf(filePathRef.current);
       if (isTauri()) {
         if (realPath === null) {
           void pickSavePath(`${clean}.csx`, null)
             .then((path) => {
-              if (path !== null) void doSave(path);
+              if (path === null) return; // cancelled: keep the old name
+              commitName();
+              void doSave(path);
             })
-            .catch((err) => toast(`Save failed: ${String(err)}`));
+            .catch((err) =>
+              toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`),
+            );
           return;
         }
         void renameCircuitFile(realPath, siblingPath(realPath, `${clean}.csx`))
           .then((next) => {
+            // Only after the filesystem rename succeeds: a refused rename must
+            // leave the document name unchanged (no half-renamed state).
+            commitName();
             setFilePathNow(next);
             diskConflictRef.current = false;
             void recordWriteStat(next);
@@ -1145,13 +1174,16 @@ export default function App() {
             return next;
           })
           .then((next) => toast(`Renamed to ${baseName(next)}`))
-          .catch((err) => toast(`Rename failed: ${String(err)}`));
+          .catch((err) =>
+            toast(`Rename failed: ${err instanceof Error ? err.message : String(err)}`),
+          );
         return;
       }
       // A browser cannot rename a file, so the new name is written into the
       // file it already holds a handle for; only a first save asks where.
+      commitName();
       void saveInBrowser(`${clean}.csx`, false).catch((err) =>
-        toast(`Save failed: ${String(err)}`),
+        toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`),
       );
     },
     [doc, doSave, recordWriteStat, saveInBrowser, toast, setFilePathNow],
@@ -1586,9 +1618,11 @@ export default function App() {
 
   const clearHistory = useCallback(async () => {
     if (
-      !window.confirm(
-        "Clear this file's version history? The circuit is unchanged. For a saved file, old states stay in the .csx but are hidden; for an unsaved document, its scratch history is removed.",
-      )
+      !(await askConfirm(
+        "Clear this file's version history?",
+        "The circuit is unchanged. For a saved file, old states stay in the .csx but are hidden; for an unsaved document, its scratch history is removed.",
+        "Clear history",
+      ))
     ) {
       return;
     }
@@ -1605,7 +1639,7 @@ export default function App() {
           : "Scratch version history cleared"
         : "Version history is already empty",
     );
-  }, [historyTarget, recordWriteStat, refreshHistory, toast]);
+  }, [askConfirm, historyTarget, recordWriteStat, refreshHistory, toast]);
 
   /** Re-read the file from disk, discarding in-editor changes (conflict escape). */
   const reloadFromDisk = useCallback(async () => {
@@ -1616,7 +1650,7 @@ export default function App() {
     }
     // Reload READS the file over the in-memory document, so it discards edits
     // exactly like Open does — ask first (the tester found this surprising).
-    if (!confirmDiscard()) return;
+    if (!(await confirmDiscard())) return;
     try {
       const text = await readCircuitText(path);
       const reloaded = initDoc(CircuitDocument.fromJson(text));
@@ -2875,7 +2909,11 @@ export default function App() {
             setConfirmAsk(null);
             run();
           }}
-          onCancel={() => setConfirmAsk(null)}
+          onCancel={() => {
+            const cancel = confirmAsk.onCancel;
+            setConfirmAsk(null);
+            cancel?.();
+          }}
         />
       )}
       {recoveryOpen && recoveries.length > 0 && (
