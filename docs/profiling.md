@@ -48,16 +48,16 @@ for that use the fixtures below.
 
 ## 3. The real fixtures
 
-`tests/fixtures/pipeline5.csx` (5-stage CPU, ~120 components) and `multicycle.csx` are the
-realistic workloads. Time a fixed cycle count with the CLI:
+`tests/fixtures/multicycle.csx` is the public CPU workload. Time a fixed
+cycle count with the CLI:
 
 ```sh
-./target/release/csim run tests/fixtures/pipeline5.csx --cycles 100000 --json /tmp/opencode/rep.json
+./target/release/csim run tests/fixtures/multicycle.csx --cycles 100000 --json /tmp/opencode/rep.json
 # rep.json has wall_time_ms, peak_rss_bytes, cycles, t_obs
 
 # loop for stability:
 for i in 1 2 3; do /usr/bin/time -f '%e s' ./target/release/csim run \
-    tests/fixtures/pipeline5.csx --cycles 100000 >/dev/null; done
+    tests/fixtures/multicycle.csx --cycles 100000 >/dev/null; done
 ```
 
 Heavy designs are event-count-bound, not per-cycle bound: ~25 events/cycle on the synthetic
@@ -83,7 +83,7 @@ For the **real** path, profile the CLI instead (careful: `run`/`timing` differ s
 
 ```sh
 perf record -F 9999 -g -o /tmp/opencode/perf.data -- \
-    ./target/release/csim run tests/fixtures/pipeline5.csx --cycles 100000
+    ./target/release/csim run tests/fixtures/multicycle.csx --cycles 100000
 ```
 
 **Line-level attribution** needs debug info:
@@ -150,10 +150,10 @@ It **prints** the new table (it does not rewrite the file) — paste the values 
 
 ## 7. What has already been optimized (and what is left)
 
-From profiling the 100k-cycle pipeline and the real CLI (see `git log` for the commits).
+From profiling the 100k-cycle CPU fixture and the real CLI (see `git log` for the commits).
 Keeping this list saves the next person from re-deriving it.
 
-**Done (all verdict-neutral on the corpus; ~25–28% faster on `pipeline5`/`multicycle`,
+**Done (all verdict-neutral on the corpus; ~25–28% faster on the CPU fixture,
 ~42% on the synthetic probe):**
 
 * **Debug env reads off the hot path.** `CSIM_DEBUG_SETTLE` was `std::env::var(..).is_ok()`
@@ -218,7 +218,7 @@ a lesson in itself: `malloc`/`cfree` share is not time.
   (splitter InOut pins) or sit on nets with subcircuit boundaries, so the exclusion really
   applies. Don't re-attempt this without a counter.
 * **Allocation reduction — ~1%, low ROI.** A counting `#[global_allocator]` showed the run
-  does **~10 allocations per event** (25 M allocs / 100 k cycles on `pipeline5`). Removing the
+  does **~10 allocations per event** (25 M allocs / 100 k cycles on `multicycle`). Removing the
   per-`Fire` `pending_val` clone (kept; `Value` is `Copy`, so the commit reads it in place)
   cut allocations ~6% for **~1%** time. So the `malloc`/`cfree` rows do **not** justify the
   wide `Behavior::eval` output-buffer refactor — the allocations are cheap.
@@ -309,7 +309,7 @@ The **final** numbers: radix queue + evaluate-off-the-views + 32-byte `Copy` `Va
 same worker count, the new engine went **whole path 1227→675 s (−45%)** and **simulation
 1096→534 s (−51%)**; the corpus stayed verdict-neutral (0 rows moved) at every step. Old side:
 335/357 ran (one fresh JVM each), median ~19 s, max 408 s. Synthetic probe ~13.2 Mevents/s;
-`pipeline5`, 100k cycles ~1.1 s.
+`multicycle`, 100k cycles.
 
 ### Where the raw artifacts are
 

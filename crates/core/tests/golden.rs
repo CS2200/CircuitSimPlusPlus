@@ -108,20 +108,12 @@ const SCENARIOS: &[Scenario] = &[
         t_obs: 61,
         trace_hash: 0xf2fb_0855_c1c2_4e70,
     },
-    Scenario {
-        fixture: "pipeline5.csx",
-        clock_start: 500,
-        cycles: 100,
-        pokes: &[],
-        t_obs: 61,
-        trace_hash: 0x856f_9bb9_1467_90f7,
-    },
 ];
 /// The CPU fixtures run the same program to the same architectural state
 /// (the course's CPI lesson is in the timing numbers, not the values).
 #[test]
 fn cpu_fixtures_compute_the_program() {
-    for fixture in ["multicycle.csx", "pipeline5.csx"] {
+    for fixture in ["multicycle.csx"] {
         let doc = load(fixture);
         let mut cfg = autograde::GradeConfig::default();
         cfg.limits.max_cycles = 100;

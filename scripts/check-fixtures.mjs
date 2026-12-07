@@ -2,7 +2,7 @@
 // Fixture drift gate (BACKEND.md B11).
 //
 // The .csx fixtures in tests/fixtures/ are *generated* artifacts: nobody types a
-// 40-register pipeline by hand. But nothing forced them to stay in sync with
+// 40-register CPU by hand. But nothing forced them to stay in sync with
 // tests/gen/*.py, and they duly drifted — the generators were left emitting the
 // previous format header, so regenerating after a change would have silently
 // downgraded every fixture (and the golden traces pinned to them). This

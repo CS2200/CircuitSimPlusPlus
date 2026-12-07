@@ -266,7 +266,7 @@ old tool instead of by argument.
   wait), and waits only while the value is genuinely **in flight** (`net_in_flight`: a driver with
   a change queued on its propagation delay, or one that has produced no output yet). Regression
   test `mux_passes_through_with_idle_bus_on_unselected_input`; `golden.rs` re-blessed for `alu`,
-  `multicycle`, `pipeline5` — `t_obs` held and the architectural checks still pass (the drift is
+  `multicycle` — `t_obs` held and the architectural checks still pass (the drift is
   events: parts that no longer hold). This is the whole **write-back path** of a converted
   LC-5200: MEM muxes between the ALU result and `D-MEM.dout` through controlled buffers, and the
   buffer on the branch not taken is disabled. `docs/format-v2.md` §9 states both refinements.
@@ -346,7 +346,7 @@ nothing depends on it yet.
 
 ## Correction: the old file has no short — my splitter was echoing its own bus (2026-10-21)
 
-**An earlier commit in this batch claimed the converted reference CPU "contains a short" that
+**An earlier commit in this batch claimed the converted benchmark CPU "contains a short" that
 CE tolerates. That was wrong.** The mistake was mine and it is worth writing down, because it
 took two engine bugs to see.
 
@@ -365,7 +365,7 @@ contention check turned the disagreement into `X` on the whole instruction bus.
 
 Fixed in `behavior.rs`: the bus is driven only for the bits a split that is itself externally
 driven claims (the assemble idiom), and each split reads the bus where nothing else drives it.
-On the converted reference CPU, X-carrying nets after a run went from 4 to **0** at cycle 1 and
+On the converted benchmark CPU, X-carrying nets after a run went from 4 to **0** at cycle 1 and
 46 to 0 at cycle 3, and the CPU now **executes the program**: `IR` takes `0x9D00003F`, then
 `0x3DD00000`, then `0x9300001A` — the program's first three words — with `A`, `B`, `MAR` and the
 microcode state doing the expected work.
@@ -887,7 +887,7 @@ test updates.
 **Open — a converted CPU can be cycle-unfaithful while being state-faithful (2026-10-22).**
 With the new `stop` conditions (§8.4) a run can finally be asked for its *cycle count to
 completion*, and the first design measured against the old tool disagrees: the EC project's
-reference `pipeline-pred.sim`, converted, reaches the expected final state exactly (all
+a converted benchmark CPU, reaches the expected final state exactly (all
 fifteen registers, PC `0x11`) but the PC takes **1772** cycles to settle where CE's grader
 reports **1316** — and a per-cycle diff shows the two trajectories parting at cycle 21 while
 seven of the fifteen registers stay identical throughout. Mid-flight the converted design

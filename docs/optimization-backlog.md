@@ -19,7 +19,6 @@ Machine: a 4-core / 8-SMT i5-1135G7. Corpus: the two-semester EC export, 357 sub
 | per valid submission, normalized (uncontended) | **~1.2 s whole path; ~1.0 s simulation** |
 | speed-up vs the old JVM CircuitSim grader | **~11× whole path / ~12.6× simulation-only** |
 | synthetic probe (`pipeline_100k_cycles`) | **13.2 Mevents/s** |
-| `pipeline5`, 100k cycles | ~1.1 s |
 | peak RSS | ~6 MB |
 | tests | 247 core + 14 CLI + 9 golden |
 

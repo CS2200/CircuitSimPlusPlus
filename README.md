@@ -136,7 +136,7 @@ cargo clippy -p csim-core -p csim --all-targets -- -D warnings
 cargo fmt --all -- --check
 
 # The CLI
-cargo run -p csim -- run tests/fixtures/pipeline5.csx \
+cargo run -p csim -- run tests/fixtures/multicycle.csx \
     --load imem=tests/fixtures/program.hex \
     --cycles 500000 --timeout 60s \
     --assert "mem('dmem')[0] == 10" \
