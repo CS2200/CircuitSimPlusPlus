@@ -1512,11 +1512,11 @@ export default function App() {
         events: number;
         blocks: number;
         errors: string[];
-        recovered: boolean;
+        recovered_from_truncation: boolean;
       }>("history_verify", { path });
       toast(
         report.ok
-          ? `History verified: ${report.states} states, ${report.events} events${report.recovered ? " (recovered tail)" : ""}`
+          ? `History verified: ${report.states} states, ${report.events} events${report.recovered_from_truncation ? " (recovered tail)" : ""}`
           : `History problem: ${report.errors[0] ?? "unknown error"}`,
       );
     } catch (err) {

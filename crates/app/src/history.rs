@@ -686,15 +686,6 @@ fn hidden_states(
 /// States in the file, newest first.
 pub fn file_versions(path: &std::path::Path) -> Result<Vec<VersionMeta>, String> {
     let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
-    // A hidden-all marker empties the UI without dropping states from the file.
-    if image
-        .metadata()
-        .and_then(|m| m.get("app.historyHidden"))
-        .and_then(JsonValue::as_bool)
-        == Some(true)
-    {
-        return Ok(Vec::new());
-    }
     let journal = image.journal().map_err(|e| e.to_string())?;
     let renames = rename_map(&journal.events);
     let hidden = hidden_states(journal.metadata.as_ref());
@@ -774,11 +765,16 @@ pub fn file_hide(path: &std::path::Path, id: &str, at_ms: u64) -> Result<bool, S
     Ok(true)
 }
 
-/// Hide every state from the UI (explicit clear; the journal is preserved).
+/// Hide every *current* state from the UI (explicit clear; the journal is
+/// preserved, and states saved afterwards reappear).
 pub fn file_clear(path: &std::path::Path, at_ms: u64) -> Result<bool, String> {
     let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
     let mut metadata = image.metadata().cloned().unwrap_or_default();
-    metadata.insert("app.historyHidden".into(), JsonValue::Bool(true));
+    let hidden: Vec<JsonValue> = (0..image.state_count())
+        .map(|id| JsonValue::String(id.to_string()))
+        .collect();
+    metadata.insert("app.hiddenStates".into(), JsonValue::Array(hidden));
+    metadata.remove("app.historyHidden");
     image.set_metadata(Some(metadata));
     image.record_event(EventKind::Compaction, "history hidden by user", at_ms, None);
     image
