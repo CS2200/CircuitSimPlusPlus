@@ -166,7 +166,11 @@ jobs:
       # ship it alongside the desktop packages.
       - name: Build static autograder CLI (musl)
         if: runner.os == 'Linux'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
           cargo build -p csim --release --target x86_64-unknown-linux-musl
 

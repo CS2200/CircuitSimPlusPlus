@@ -126,6 +126,10 @@ The renderer still carries the TypeScript harness for profiling and for the
 scenario generator; production saving must call the Rust module. The codec is
 not yet exposed as a Tauri command or wired into Save, deliberately.
 
+`zstd-sys` builds bundled C, so the static musl CLI needs `musl-gcc`
+(`musl-tools` on Ubuntu) and `CC_x86_64_unknown_linux_musl=musl-gcc`; the musl
+and release workflows install/configure it.
+
 ---
 
 ## Measurements
