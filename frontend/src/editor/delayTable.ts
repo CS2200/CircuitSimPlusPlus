@@ -5,7 +5,7 @@
  * drift.
  *
  * What the Inspector shows are *table* values: what a part contributes by design
- * (and what STA bounds). The timing report's `top_paths` carry what a run
+ * (and what STA bounds). The timing report's `paths` carry what a run
  * actually observed (DTA). They are deliberately different numbers: one explains
  * the design, the other grades it.
  */

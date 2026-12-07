@@ -554,7 +554,7 @@ export default function InspectorPanel({
 
       {/* The part's own cost from the published delay table (docs/delay-table.md;
        * the values are read at build time, not copied). This is the DESIGN number
-       * — what the timing report's `top_paths` observed on a run is a different
+       * — what the timing report's `paths` observed on a run is a different
        * (measured) quantity, shown by the transport. */}
       {componentDelayText(comp.type) !== null && (
         <div className="inspector-row">

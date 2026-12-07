@@ -350,3 +350,39 @@ test("U5: 'Run until…' stops on a watch and reports a stop (contract v1.6)", a
     .toMatchObject({ halted: "stop" });
   await expect(page.locator(".sim-banner")).toContainText("Stop condition met");
 });
+
+test("DTA: the Timing tab lists the run's longest paths and replays one", async ({ page }) => {
+  // Two ticks = one clock cycle, which loads the mock document.
+  const tick = page.getByRole("button", { name: "tick", exact: true });
+  await tick.click();
+  await tick.click();
+
+  // Run to a cycle so the engine emits `timing_update` (the mock's paths are
+  // three chains with distinct delays: 42.5, 21.25, 10.625 ns).
+  await page.locator(".sim-runto input").fill("5");
+  await page.getByRole("button", { name: "run to" }).click();
+  await expect(page.locator(".sim-tobs")).toContainText("T_obs");
+
+  await page.getByRole("tab", { name: /Timing/ }).click();
+  const panel = page.locator(".timing-panel");
+  const rows = panel.locator(".timing-row");
+  await expect(panel).toContainText("Critical paths");
+  await expect(rows).toHaveCount(3);
+  // Longest settle first, and the chain is in flow order with a real name.
+  await expect(rows.first()).toContainText("42.5 ns");
+  await expect(rows.first()).toContainText("pc");
+  await expect(rows.nth(1)).toContainText("21.25 ns");
+
+  // Clicking a row selects it, turns the canvas highlight on, and replays the
+  // flow animation (the T_obs chip shows the highlight is armed).
+  await rows.nth(1).click();
+  await expect(rows.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".sim-tobs")).toHaveClass(/active/);
+
+  // Ctrl+Alt+P toggles the Timing tab from anywhere.
+  await page.keyboard.press("Control+Alt+P");
+  await expect(page.getByRole("tab", { name: "Inspector" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});

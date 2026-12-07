@@ -9,18 +9,22 @@ import {
   useSyncExternalStore,
 } from "react";
 import CanvasHost, { type CanvasHostProps } from "./CanvasHost";
-import type { CircuitDocument } from "../model/document";
+import { simulationRoot, type CircuitDocument } from "../model/document";
 import { SelectionModel } from "../model/selection";
 import type { Vec2 } from "../render/geom";
 import { DocScene, type SimOverlay } from "../editor/docScene";
 import { applyClockDefaults, nextPlaceSeq } from "../editor/clockDefaults";
 import { ToolMachine, type CanvasMenuState } from "../editor/tools";
 import { compSize } from "../editor/catalog";
+import { compLayout } from "../editor/layout";
 import type { SimController } from "../sim/controller";
 import { PULSE_MS, PulseTracker } from "../sim/pulses";
 
 /** Pulses animate up to this effective speed (U7). */
 const PULSE_MAX_EFF_HZ = 120;
+/** Duration of one critical-path flow replay (a few passes down the route). */
+const PATH_FLOW_MS = 2600;
+const PATH_FLOW_PASSES = 3;
 
 /**
  * EditorCanvas (FRONTEND.md U3): the circuit editor — CanvasHost plumbing
@@ -106,6 +110,8 @@ export default forwardRef<
     sim?: SimController;
     /** Observed critical path to highlight (U7), as document comp ids. */
     pathIds?: readonly string[] | null;
+    /** Bumped to replay the critical-path flow animation and frame the path. */
+    pathPlayKey?: number;
     /** Signal-pulse animation (Settings → Canvas); default on. */
     pulsesOn?: boolean;
     /** Pulse animation duration in ms (the user's speed pref; UI_OVERHAUL §70). */
@@ -135,7 +141,8 @@ export default forwardRef<
     onCanvasMenu,
     onNotify,
     sim,
-    pathIds,
+    pathIds = null,
+    pathPlayKey = 0,
     pulsesOn = true,
     pulseMs = PULSE_MS,
     gridOn = false,
@@ -153,6 +160,10 @@ export default forwardRef<
   const pulses = useMemo(() => new PulseTracker(pulseMs), [doc, pulseMs]);
   const [pulsesLive, setPulsesLive] = useState(false);
   const lastPulseChanges = useRef<readonly unknown[] | null>(null);
+  // Critical-path flow replay (Timing tab): a short, wall-clock animation, not
+  // sim state — clicking a path should teach the route without advancing time.
+  const [pathPlaying, setPathPlaying] = useState(false);
+  const pathAnimRef = useRef<{ start: number } | null>(null);
   // Blinking warnings (width mismatch, dangling pins) keep the canvas
   // animating while any is present (gated by the same animation pref as
   // signal pulses, §19).
@@ -162,6 +173,17 @@ export default forwardRef<
   // not rebuild the whole tool machine (doc identity still does).
   const sheetRef = useRef(sheetIdx);
   sheetRef.current = sheetIdx;
+  // Replay the critical-path flow whenever a Timing row is clicked.
+  useEffect(() => {
+    if (pathPlayKey <= 0) return;
+    pathAnimRef.current = { start: performance.now() };
+    setPathPlaying(true);
+    const timer = window.setTimeout(() => {
+      pathAnimRef.current = null;
+      setPathPlaying(false);
+    }, PATH_FLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [pathPlayKey]);
   const { scene, sel, tool } = useMemo(() => {
     const scene = new DocScene();
     const sel = new SelectionModel();
@@ -231,6 +253,32 @@ export default forwardRef<
     return scene.bounds;
   }, [doc, scene]);
 
+  // Frame the selected critical path when its row is clicked (Timing tab). The
+  // canvas owns the camera, so hand it a world rect + a replay key instead of
+  // poking at internal state.
+  const pathFocus = useMemo(() => {
+    if (pathPlayKey <= 0 || pathIds === null || pathIds.length === 0) return null;
+    const circuit = doc.circuit(sheetIdx);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const id of pathIds) {
+      const comp = circuit.components.find((c) => c.id === id);
+      if (comp === undefined) continue;
+      const { rect } = compLayout(comp, doc.circuits);
+      minX = Math.min(minX, rect.x);
+      minY = Math.min(minY, rect.y);
+      maxX = Math.max(maxX, rect.x + rect.w);
+      maxY = Math.max(maxY, rect.y + rect.h);
+    }
+    if (!Number.isFinite(minX)) return null;
+    return {
+      rect: { x: minX - 2, y: minY - 2, w: maxX - minX + 4, h: maxY - minY + 4 },
+      key: pathPlayKey,
+    };
+  }, [doc, sheetIdx, pathIds, pathPlayKey]);
+
   const bump = useCallback(() => setTick((t) => t + 1), []);
   const cursorRef = useRef<Vec2 | null>(null);
 
@@ -262,12 +310,18 @@ export default forwardRef<
       // (non-empty `instancePath`). A bare definition sheet has none — which is
       // exactly why it used to read "no sim loaded" everywhere.
       const viewInstance = instancePath;
-      const showOverlay =
-        sim !== undefined && sim.store.loaded && (viewInstance !== "" || sheetRef.current === 0);
+      // The viewed sheet is the one whose values these are — including a
+      // subcircuit DEFINITION sheet that is being simulated standalone (it is
+      // the engine's root, so its nets are the root net map). Compare against
+      // the engine's actual root so the frame where a sheet switch has not
+      // loaded yet does not paint one circuit's nets on another.
+      const viewCircuit = doc.circuit(sheetRef.current);
+      const realRoot = doc.circuits[simulationRoot(doc.circuits)];
+      const engineRootName = sim?.currentRoot() ?? realRoot?.name ?? viewCircuit.name;
+      const isSimulatedRoot = viewInstance !== "" || viewCircuit.name === engineRootName;
+      const showOverlay = sim !== undefined && sim.store.loaded && isSimulatedRoot;
       if (showOverlay) {
         const store = sim.store!;
-        const viewCircuitIdx = viewInstance === "" ? 0 : sheetRef.current;
-        const viewCircuit = doc.circuit(viewCircuitIdx);
         const wireMap =
           viewInstance === ""
             ? store.wireToNet
@@ -307,6 +361,13 @@ export default forwardRef<
           const wanted = viewInstance === "" ? comp.name : `${viewInstance}/${comp.name}`;
           if (n.name === wanted) namedValueNets.set(comp.id, n.value_net);
         }
+        // Flow playhead for the selected critical path (Timing tab). Purely
+        // wall-clock: three passes across the route in ~2.6 s.
+        const anim = pathAnimRef.current;
+        const pathFlow =
+          anim === null || pathIds === null || pathIds.length < 2
+            ? null
+            : (((tMs - anim.start) / PATH_FLOW_MS) * PATH_FLOW_PASSES) % 1;
         simOverlay = {
           cycle: store.cycle,
           valueForWire: (i) => {
@@ -326,6 +387,7 @@ export default forwardRef<
               ? (viewCircuit.components[highlight]?.id ?? null)
               : null,
           path: viewInstance === "" ? (pathIds ?? null) : null,
+          pathFlow: viewInstance === "" ? pathFlow : null,
           pulses:
             viewInstance === ""
               ? activePulses?.flatMap((p) =>
@@ -526,13 +588,14 @@ export default forwardRef<
     <CanvasHost
       draw={draw}
       revision={tick + simVersion}
-      animate={pulsesLive || (pulsesOn && warningLive)}
+      animate={pulsesLive || pathPlaying || (pulsesOn && warningLive)}
       showPerf={showPerf}
       classicNav={classicNav}
       invertTouchpad={invertTouchpad}
       invertZoom={invertZoom}
       themeName={themeName}
       sceneBounds={initialBounds}
+      focusRect={pathFocus}
       onPointerDown={(w, info) => tool.down(w, info)}
       onPointerMove={(w) => tool.move(w)}
       onPointerUp={(w, info) => tool.up(info, w)}

@@ -75,6 +75,11 @@ export interface CanvasHostProps {
   themeName?: string;
   /** World-space bounds used to center the camera initially and for the bench sweep. */
   sceneBounds?: Rect;
+  /**
+   * Frame this world rect (a critical-path reveal). `key` makes a repeat click
+   * re-frame even when the rect is unchanged.
+   */
+  focusRect?: { rect: Rect; key: number } | null;
   /** Install the DEV `__circuitBench(frames)` hook (scripted camera sweep + render timing). */
   bench?: boolean;
   onPointerDown?: (world: Vec2, info: PointerInfo) => void;
@@ -171,6 +176,7 @@ export default function CanvasHost({
   revision = 0,
   themeName = "dark",
   sceneBounds,
+  focusRect = null,
   bench = false,
   onPointerDown,
   onPointerMove,
@@ -266,6 +272,24 @@ export default function CanvasHost({
     setZoom(cam.scale);
     dirtyRef.current = true;
   }, [sceneBounds, alignToGrid]);
+
+  // Frame a revealed critical path (Timing tab). Fit it with a little air, but
+  // never zoom in so far that a two-part path fills the screen.
+  useEffect(() => {
+    if (focusRect === null) return;
+    const view = viewportRef.current;
+    if (view.width <= 0 || view.height <= 0) return;
+    const cam = cameraRef.current;
+    const rect = focusRect.rect;
+    const pad = 6;
+    const fit = Math.min(view.width / (rect.w + pad), view.height / (rect.h + pad), 64);
+    cam.scale = Math.min(Camera.MAX_SCALE, Math.max(Camera.MIN_SCALE, fit));
+    cam.x = rect.x + rect.w / 2;
+    cam.y = rect.y + rect.h / 2;
+    setZoom(cam.scale);
+    dirtyRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the replay signal
+  }, [focusRect?.key]);
 
   // Theme resolution.
   useEffect(() => {

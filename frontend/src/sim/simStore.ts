@@ -47,7 +47,14 @@ export class SimStore {
   loadErrors: readonly LoadError[] = [];
   status: SimStatus | null = null;
   halted: SimHalted | null = null;
+  /** The current session's latest DTA report (cleared by load/reset). */
   timing: TimingUpdate | null = null;
+  /**
+   * The most recent DTA report for this DOCUMENT. It survives a load that only
+   * changes the interactive root (a subcircuit sheet switch), so the Timing
+   * table does not vanish when you jump to the circuit a path lives on.
+   */
+  lastTiming: TimingUpdate | null = null;
 
   /** Nets changed by the latest flushed frame (U7 pulse animations). */
   lastChanged: readonly NetChangeEvent[] = [];
@@ -164,6 +171,14 @@ export class SimStore {
 
   onTiming(timing: TimingUpdate): void {
     this.timing = timing;
+    this.lastTiming = timing;
+    this.bump();
+  }
+
+  /** A new document has no observed run: drop both live and remembered reports. */
+  forgetTiming(): void {
+    this.timing = null;
+    this.lastTiming = null;
     this.bump();
   }
 
@@ -183,8 +198,12 @@ export class SimStore {
     this.bump();
   }
 
-  /** Unload: everything back to the pre-load state. */
-  reset(): void {
+  /**
+   * Unload: everything back to the pre-load state. `keepLastTiming` is set for
+   * a load of the SAME document (a root/sheet switch) — the last observed
+   * report still describes that document and should stay in the Timing table.
+   */
+  reset(keepLastTiming = false): void {
     this.netValues.clear();
     this._contended.clear();
     this.lastChanged = [];
@@ -196,6 +215,7 @@ export class SimStore {
     this.status = null;
     this.halted = null;
     this.timing = null;
+    if (!keepLastTiming) this.lastTiming = null;
     this._loaded = false;
     this._cycle = 0;
     this.bump();

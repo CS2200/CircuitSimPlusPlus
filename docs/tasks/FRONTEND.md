@@ -114,6 +114,7 @@ Execute in order. U9 (mock core) comes before anything that needs a running simu
 
 - Propagation animation: signals visibly travel wires (transport delay is in the engine; render edge-positioned pulses from event timestamps at low sim speeds).
 - `timing_update` → observed-critical-path highlight on canvas (component IDs from the report); setup/hold violation markers on the offending registers.
+- **Timing dock tab (contract v1.8):** the last run's observed paths, longest settle first — top 10 by default with "Show all" (the engine keeps up to 50). Each row lists the component chain by name; clicking it goes to the circuit it runs on (preferring `main`), frames it, and replays a flow animation. `Ctrl+Alt+P`/View ▸ Critical paths toggles the tab. A same-document sheet switch keeps the report (it is a root switch, not a new run).
 
 **Done when:** demo fixture `multicycle.csx`: run → `t_obs` banner updates → clicking it highlights the path; human sign-off on clarity.
 

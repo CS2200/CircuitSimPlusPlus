@@ -288,14 +288,18 @@ impl SimState {
         let update = TimingUpdate {
             t_obs,
             est_time: cycles.saturating_mul(t_obs),
-            top_paths: self
+            paths: self
                 .last_report
                 .as_ref()
                 .map(|r| {
                     r.top_paths
                         .iter()
-                        .flat_map(|(settle, path)| {
-                            crate::autograde::api_path(&self.netlist, *settle, path)
+                        .filter_map(|(settle, path)| {
+                            let segments = crate::autograde::api_path(&self.netlist, *settle, path);
+                            (!segments.is_empty()).then_some(crate::api::ObservedPath {
+                                delay_ns: *settle,
+                                segments,
+                            })
                         })
                         .collect()
                 })
@@ -1170,6 +1174,11 @@ mod tests {
         let t = r.timings.last().expect("timing_update on run_until");
         assert!(t.t_obs > 0);
         assert_eq!(t.est_time, 4 * t.t_obs);
+        // v1.8: each observed path is a group of per-circuit runs, longest
+        // first, and no empty group is emitted (the table shows a real chain).
+        assert!(!t.paths.is_empty());
+        assert!(t.paths.iter().all(|p| !p.segments.is_empty()));
+        assert!(t.paths.windows(2).all(|w| w[0].delay_ns >= w[1].delay_ns));
         // r1 toggles every cycle: q = 0 after 4 cycles → register value 0.
     }
 

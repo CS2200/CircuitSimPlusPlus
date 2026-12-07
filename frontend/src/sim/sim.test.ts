@@ -162,6 +162,27 @@ describe("SimStore", () => {
     expect(store.netValues.size).toBe(0);
   });
 
+  it("keeps the last DTA report across a same-document root load", () => {
+    const store = new SimStore();
+    const timing = { t_obs: 10, est_time: 20, paths: [] };
+    store.onTiming(timing);
+    // A load clears the live report (the session restarted) but a same-document
+    // root switch keeps the last one for the Timing table.
+    store.onLoaded(new Map([["", new Map()]]), []);
+    expect(store.timing).toBeNull();
+    expect(store.lastTiming).toBe(timing);
+    store.reset(true);
+    expect(store.lastTiming).toBe(timing);
+    // A new document (or unload) starts clean.
+    store.reset();
+    expect(store.lastTiming).toBeNull();
+    // `forgetTiming` is the explicit "new document" signal.
+    store.onTiming(timing);
+    store.forgetTiming();
+    expect(store.timing).toBeNull();
+    expect(store.lastTiming).toBeNull();
+  });
+
   it("tracks shorted nets from the diffs (contract v1.2)", () => {
     const store = new SimStore();
     store.onLoaded(new Map([["", new Map([[0, 7]])]]), []);

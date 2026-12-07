@@ -755,14 +755,42 @@ export class MockCore implements CoreApi {
     this.events.emit(IpcEvents.TimingUpdate, {
       t_obs: MOCK_T_OBS_NS,
       est_time: this.cycle * MOCK_T_OBS_NS,
-      top_paths:
+      paths:
         layout === null
           ? []
           : [
               {
-                circuit: this.circuitName,
-                comps: [layout.pcComp, layout.adderComp, layout.pcComp],
                 delay_ns: MOCK_T_OBS_NS,
+                segments: [
+                  {
+                    circuit: this.circuitName,
+                    comps: [layout.pcComp, layout.adderComp, layout.pcComp],
+                    delay_ns: MOCK_T_OBS_NS,
+                  },
+                ],
+              },
+              // Shorter paths make the dock's table demonstrably a *list*; the
+              // mock's only other real parts are the instruction memory and
+              // buffer, so these are deliberately simple chains.
+              {
+                delay_ns: MOCK_T_OBS_NS / 2,
+                segments: [
+                  {
+                    circuit: this.circuitName,
+                    comps: [layout.pcComp, layout.bufferComp],
+                    delay_ns: MOCK_T_OBS_NS / 2,
+                  },
+                ],
+              },
+              {
+                delay_ns: MOCK_T_OBS_NS / 4,
+                segments: [
+                  {
+                    circuit: this.circuitName,
+                    comps: [layout.bufferComp, layout.pcComp],
+                    delay_ns: MOCK_T_OBS_NS / 4,
+                  },
+                ],
               },
             ],
     });

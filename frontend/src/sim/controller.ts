@@ -22,6 +22,7 @@ import type {
 import { IpcEvents } from "../ipc/types";
 import type { Unlisten } from "../ipc/events";
 import { CircuitDocument } from "../model/document";
+import { pathSegmentIds } from "../model/timing";
 import { isJoinEndpoint, isPinEndpoint, type CsxCircuit, type CsxEndpoint } from "../model/csx";
 import { DiffPump } from "./diffPump";
 import { SimStore } from "./simStore";
@@ -218,6 +219,7 @@ export class SimController {
     invokeLoad: () => Promise<LoadResult>,
     path: string | null,
   ): Promise<boolean> {
+    const sameDocument = this.doc === doc;
     this.doc = doc;
     this.loadedPath = path;
     this.loadedSig = null;
@@ -230,8 +232,9 @@ export class SimController {
     this.waves.clear();
     // Reset BEFORE the call: cores emit the initial full-state batch during
     // loadCircuit, and those diffs must land on a clean store (onLoaded
-    // below must not wipe them).
-    this.store.reset();
+    // below must not wipe them). A same-document load is only a root switch
+    // (main ↔ a subcircuit sheet), so its last DTA report stays useful.
+    this.store.reset(sameDocument);
     let result: LoadResult;
     try {
       result = await invokeLoad();
@@ -491,36 +494,33 @@ export class SimController {
   }
 
   /**
-   * Observed settle time of that same critical path (ns) — the *measured* number
-   * beside a part's design cost (UI_OVERHAUL §74). Null when the path is not on
-   * the viewed sheet, the same contract v1.1 filter `topPathIds` applies.
+   * Observed settle time of the longest critical path (ns) — the *measured*
+   * number beside a part's design cost (UI_OVERHAUL §74). Null when the path is
+   * not on the viewed sheet, the same contract v1.1 filter `topPathIds` applies.
    */
   topPathDelay(sheetName?: string): number | null {
     const timing = this.store.timing;
     if (timing === null || this.doc === null) return null;
-    const top = timing.top_paths[0];
-    if (top === undefined || top.comps.length === 0) return null;
+    const top = timing.paths[0];
+    if (top === undefined) return null;
     const name = sheetName ?? this.rootCircuit().name;
-    return top.circuit === name ? top.delay_ns : null;
+    return top.segments.some((s) => s.circuit === name && s.comps.length > 0) ? top.delay_ns : null;
   }
 
   /**
-   * The top observed critical path as document comp ids — only when the
-   * path's `circuit` is the viewed sheet (contract v1.1 filter).
+   * The longest observed critical path as document comp ids, for the viewed
+   * sheet only (contract v1.1 filter). A path that crosses circuits contributes
+   * the run(s) that live on this sheet.
    */
   topPathIds(sheetName?: string): string[] | null {
     const timing = this.store.timing;
     if (timing === null || this.doc === null) return null;
-    const top = timing.top_paths[0];
-    if (top === undefined || top.comps.length === 0) return null;
+    const top = timing.paths[0];
+    if (top === undefined) return null;
     const name = sheetName ?? this.rootCircuit().name;
-    if (top.circuit !== name) return null;
     const idx = this.doc.circuitIdxByName(name);
     if (idx < 0) return null; // stale sheet name (e.g. mid-open)
-    const sheet = this.doc.circuit(idx);
-    return top.comps
-      .map((idx) => sheet.components[idx]?.id)
-      .filter((id): id is string => id !== undefined);
+    return pathSegmentIds(this.doc, idx, top);
   }
 }
 

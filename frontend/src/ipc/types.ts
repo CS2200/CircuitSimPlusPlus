@@ -173,11 +173,22 @@ export interface TimingPath {
   delay_ns: number;
 }
 
+/**
+ * One whole observed critical path (contract v1.8): its settle time and the
+ * ordered per-circuit runs that make it up. A path wholly within one circuit
+ * has a single segment.
+ */
+export interface ObservedPath {
+  delay_ns: number;
+  segments: TimingPath[];
+}
+
 /** DTA timing results (DESIGN.md §4.4). */
 export interface TimingUpdate {
   t_obs: number;
   est_time: number;
-  top_paths: TimingPath[];
+  /** Observed paths, longest settle first. */
+  paths: ObservedPath[];
 }
 
 /** Tauri event names (Rust → frontend). */

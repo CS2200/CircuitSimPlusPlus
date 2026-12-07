@@ -382,19 +382,33 @@ pub struct TimingPath {
     pub delay_ns: u64,
 }
 
+/// One whole observed critical path (contract v1.8): its settle time and the
+/// ordered per-circuit runs that make it up. The engine keeps the top paths of
+/// a run; wrapping each path as a unit lets the UI list them (longest first)
+/// without inferring boundaries from repeated `delay_ns` values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedPath {
+    /// Observed settle time (ns) of the whole path.
+    pub delay_ns: u64,
+    /// Consecutive per-circuit runs, endpoint side first (the order
+    /// [`TimingPath`] documents). A path wholly within one circuit is a
+    /// single run.
+    pub segments: Vec<TimingPath>,
+}
+
 /// Event: DTA timing results (DESIGN.md §4.4), emitted after `run_until` and
 /// on pause. `t_obs` is the derived **period** — the maximum rise-to-rise interval, i.e.
 /// `depth + setup` (`docs/derived-clock.md` §3) — in delay-table
-/// units (ns); `est_time` is `cycles × t_obs` (saturating); `top_paths` are
-/// the observed critical paths for UI highlighting.
+/// units (ns); `est_time` is `cycles × t_obs` (saturating); `paths` are the
+/// observed critical paths, longest first, for the UI's path table/highlight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimingUpdate {
     /// The derived period in delay-table units (ns): `depth + setup`.
     pub t_obs: u64,
     /// `cycles × t_obs` (saturating).
     pub est_time: u64,
-    /// Observed critical paths, grouped per circuit, for UI highlighting.
-    pub top_paths: Vec<TimingPath>,
+    /// Observed critical paths, longest settle first (contract v1.8).
+    pub paths: Vec<ObservedPath>,
 }
 
 /// Sink for engine events. The Tauri shell implements this by emitting Tauri
@@ -645,16 +659,19 @@ mod tests {
         let update = TimingUpdate {
             t_obs: 39,
             est_time: 117,
-            top_paths: vec![TimingPath {
-                circuit: "main".into(),
-                comps: vec![CompId(4), CompId(2)],
+            paths: vec![ObservedPath {
                 delay_ns: 39,
+                segments: vec![TimingPath {
+                    circuit: "main".into(),
+                    comps: vec![CompId(4), CompId(2)],
+                    delay_ns: 39,
+                }],
             }],
         };
         let json = serde_json::to_string(&update).unwrap();
         assert_eq!(
             json,
-            r#"{"t_obs":39,"est_time":117,"top_paths":[{"circuit":"main","comps":[4,2],"delay_ns":39}]}"#
+            r#"{"t_obs":39,"est_time":117,"paths":[{"delay_ns":39,"segments":[{"circuit":"main","comps":[4,2],"delay_ns":39}]}]}"#
         );
         assert_eq!(update, serde_json::from_str(&json).unwrap());
     }

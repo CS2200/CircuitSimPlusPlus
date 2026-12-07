@@ -283,7 +283,12 @@ describe("SimController", () => {
     const foreign = ctl.store.timing!;
     ctl.store.onTiming({
       ...foreign,
-      top_paths: [{ circuit: "alu", comps: [0, 1], delay_ns: 9 }],
+      paths: [
+        {
+          delay_ns: 9,
+          segments: [{ circuit: "alu", comps: [0, 1], delay_ns: 9 }],
+        },
+      ],
     });
     expect(ctl.topPathIds()).toBeNull(); // filtered out
     expect(ctl.topPathDelay()).toBeNull(); // …delay too (same sheet filter)

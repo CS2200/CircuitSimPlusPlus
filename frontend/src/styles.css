@@ -2646,8 +2646,8 @@ body.resizing-panel * {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 10px 12px 14px;
-  overflow-y: auto;
+  padding: 0;
+  overflow: hidden;
   background: var(--surface-1);
   border-left: 1px solid var(--border);
 }
@@ -4707,6 +4707,10 @@ body.resizing-panel * {
 .dock-tab {
   flex: 1;
   height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
   color: var(--text-dim);
   border: none;
@@ -4725,11 +4729,192 @@ body.resizing-panel * {
   background: var(--accent-soft);
 }
 
+.dock-tab-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
 .dock-panel {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px;
+  padding: 10px 12px 14px;
+}
+
+/* ---- Timing tab: the DTA critical-path table (contract v1.8) ---- */
+
+.timing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.timing-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.timing-title {
+  font-weight: 600;
+}
+
+.timing-count {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-sub {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.timing-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-stat-label {
+  color: var(--text-dim);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.timing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timing-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.timing-row:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.timing-row.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.timing-row-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.timing-rank {
+  min-width: 22px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-delay {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-len {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  line-height: 1.5;
+}
+
+.timing-chip {
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: var(--surface-1);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.timing-arrow {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.timing-chain-empty {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+
+.timing-more {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.timing-more:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.timing-empty {
+  padding: 22px 4px;
+  color: var(--text-dim);
+  text-align: center;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.timing-empty p {
+  margin: 0 0 8px;
+}
+
+.timing-empty-hint {
+  color: var(--text-dim);
 }
 
 .watch-panel {

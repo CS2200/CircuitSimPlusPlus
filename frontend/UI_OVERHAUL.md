@@ -1765,7 +1765,7 @@ an adder `prop 15 ns + 4/bit`, an AND `prop 10 ns`; parts with no published cost
 (pins, subcircuits, text) show no row at all.
 
 This is the **design** number — what the part contributes and what STA bounds.
-The transport's `top_paths`/`t_obs` remain the _measured_ (DTA) quantity, and the
+The transport's `paths`/`t_obs` remain the _measured_ (DTA) quantity, and the
 row deliberately does not try to be a simulation result. A wire's own readout
 (path length × the table's per-unit wire delay) and the animation pulse-rate
 slider are the follow-ups.
@@ -1794,7 +1794,7 @@ A selected wire now shows its own per-path delay — the drawn length in grid un
 times the published table's per-unit wire fraction (0.1 ns), from the same
 build-time table the part readouts use (docs/delay-table.md, §67). A routed wire
 of 5.5 units reads `≈ 0.6 ns (5.5 units × 0.10 ns)`. Like a part's row, this is
-the **design** number: the transport's `t_obs` and `top_paths` remain what a run
+the **design** number: the transport's `t_obs` and `paths` remain what a run
 observed.
 
 ## 70. Follow-up batch BI (2026-10-19): pulse speed, and where it stops
@@ -1863,8 +1863,8 @@ commit in the delay engine is scheduled at `input_arrival + t_pd` (inertial), so
 part's observed delay **is** its table delay by construction — a per-part field
 would re-serialize the table into every `timing_update`. What is genuinely observed
 is the path (`TimingPath.delay_ns`), which the UI already received for the canvas
-highlight. `topPathDelay()` reads that same `top_paths[0]`, and App passes it only
-for a part that is on the path.
+highlight. `topPathDelay()` reads that same `paths[0]` (the longest path), and App passes it
+only for a part that is on the path.
 
 ## 75. The canvas context menu
 

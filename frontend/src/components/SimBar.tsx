@@ -297,7 +297,7 @@ export default function SimBar({
           <button
             className={`sim-tobs${pathOn ? " active" : ""}`}
             aria-pressed={pathOn}
-            title="Observed critical path (DTA) — click to highlight it on the canvas"
+            title="Observed critical path (DTA) — click to highlight it; Ctrl+Alt+P for the path table"
             onClick={onTogglePath}
           >
             T_obs {s.timing.t_obs} ns

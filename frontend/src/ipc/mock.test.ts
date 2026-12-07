@@ -208,17 +208,40 @@ describe("mock core (U9)", () => {
     it("advances to the target cycle and emits a timing update (v1.1 shapes)", async () => {
       await mock.api.runUntil(5);
       expect(timings).toHaveLength(1);
-      expect(timings[0]).toEqual({
-        t_obs: 42.5,
-        est_time: 5 * 42.5,
-        top_paths: [
-          {
-            circuit: "main",
-            comps: [MOCK_COMP.pc, MOCK_COMP.adder, MOCK_COMP.pc],
-            delay_ns: 42.5,
-          },
-        ],
-      });
+      expect(timings[0].t_obs).toBe(42.5);
+      expect(timings[0].est_time).toBe(5 * 42.5);
+      expect(timings[0].paths).toEqual([
+        {
+          delay_ns: 42.5,
+          segments: [
+            {
+              circuit: "main",
+              comps: [MOCK_COMP.pc, MOCK_COMP.adder, MOCK_COMP.pc],
+              delay_ns: 42.5,
+            },
+          ],
+        },
+        {
+          delay_ns: 21.25,
+          segments: [
+            {
+              circuit: "main",
+              comps: [MOCK_COMP.pc, MOCK_COMP.buffer],
+              delay_ns: 21.25,
+            },
+          ],
+        },
+        {
+          delay_ns: 10.625,
+          segments: [
+            {
+              circuit: "main",
+              comps: [MOCK_COMP.buffer, MOCK_COMP.pc],
+              delay_ns: 10.625,
+            },
+          ],
+        },
+      ]);
       expect(lastVal(diffs, MOCK_NET.pcQ)).toMatchObject({ v: "00000005" });
     });
 

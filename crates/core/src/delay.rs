@@ -76,7 +76,7 @@
 //! (its own view's arrival), measured from cycle start; `T_obs` is the
 //! maximum over the run — **including the final in-progress cycle, which
 //! is closed out at run end** (§4.4, F7) — and `est_time = cycles ×
-//! T_obs`. The top-k (10) longest distinct observed paths are kept as
+//! T_obs`. The top-k (50) longest distinct observed paths are kept as
 //! component-ID chains for UI highlighting, reconstructed from per-net
 //! causal back-pointers (`net → (comp, triggering input net)`).
 //!
@@ -154,7 +154,10 @@ pub const DEFAULT_CLOCK_START_NS: u64 = 1000;
 /// period no longer decides where any edge after the first one goes.
 pub const MIN_STEP: u64 = 1;
 
-const TOP_K: usize = 10;
+/// How many distinct observed paths the engine keeps per run (settle first).
+/// The UI's table shows the top 10 by default and can reveal the rest; keeping
+/// a modest 50 makes that "show all" useful without bloating snapshots.
+const TOP_K: usize = 50;
 
 /// What a run produced (also the engine's observable state).
 #[derive(Debug, Clone, PartialEq, Eq)]

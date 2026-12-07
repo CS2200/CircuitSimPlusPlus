@@ -81,6 +81,11 @@ export interface SimOverlay {
   haltCompId?: string | null;
   /** Ordered component ids of the observed critical path (U7 highlight). */
   path?: readonly string[] | null;
+  /**
+   * Flow playhead (0..1) for the critical-path bubbles: where along the route
+   * the leading dot is, source→sink. Null/absent draws only the static route.
+   */
+  pathFlow?: number | null;
   /** Signal-travel pulses: wire index + phase ∈ [0,1) (U7). */
   pulses?: readonly { wireIdx: number; phase: number }[] | null;
   /** Engine cycle count (a clock's phase when its own output is unwired, §51). */
@@ -2888,6 +2893,27 @@ export class DocScene {
       }
       for (const c of centers) {
         renderer.drawPath(circlePath(c.x, c.y, 0.5), { stroke: theme.accent, lineWidth: 0.18 });
+      }
+      // Flow bubbles: the Timing table's replay. A short train of dots travels
+      // driver→endpoint along the same route, so the path reads as electricity
+      // flowing rather than a static line.
+      if (sim.pathFlow != null && centers.length > 1) {
+        const points = centers.map((c): [number, number] => [c.x, c.y]);
+        const phase = sim.pathFlow;
+        for (let i = 0; i < 4; i++) {
+          const t = (phase - i * 0.045 + 1) % 1;
+          const p = pointAlong(points, t);
+          renderer.drawPath(circlePath(p.x, p.y, 0.34 - i * 0.05), {
+            fill: theme.accent,
+            alpha: 1 - i * 0.2,
+          });
+        }
+        // A soft head glow makes the leading dot pop.
+        const head = pointAlong(points, phase);
+        renderer.drawPath(circlePath(head.x, head.y, 0.62), {
+          fill: theme.accent,
+          alpha: 0.22,
+        });
       }
       renderer.flush();
     }

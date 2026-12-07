@@ -26,6 +26,7 @@ import {
   UndoIcon,
 } from "./components/icons";
 import InspectorPanel from "./components/InspectorPanel";
+import TimingPanel from "./components/TimingPanel";
 import MenuBar, { type MenuDef } from "./components/MenuBar";
 
 import HistoryDrawer from "./components/HistoryDrawer";
@@ -43,6 +44,7 @@ import { AboutCard, UpdateNudge } from "./components/UpdateNudge";
 import { StressScene } from "./render/stressScene";
 import { AutosaveController } from "./model/autosave";
 import { CircuitDocument, simulationRoot } from "./model/document";
+import { pathSegmentIds } from "./model/timing";
 import type { CsxCircuit, CsxComponent } from "./model/csx";
 import { formatRadixValue, parseRadixValueMasked } from "./lib/radix";
 import { saveToastText } from "./lib/saveMessage";
@@ -255,6 +257,7 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
       ["Ctrl+Shift+K", "run until a condition holds"],
       ["Ctrl+R", "reset (autoload re-applies)"],
       ["Ctrl+Alt+W", "waveform viewer (trace the run)"],
+      ["Ctrl+Alt+P", "critical-path table (DTA)"],
     ],
   },
   {
@@ -374,6 +377,12 @@ export default function App() {
   const [animate, setAnimate] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [pathOn, setPathOn] = useState(false);
+  /** Right-dock tab: the Inspector, or the DTA critical-path table. */
+  const [dockTab, setDockTab] = useState<"inspector" | "timing">("inspector");
+  /** Row selected in the Timing tab, or null (the top path is still highlightable). */
+  const [selectedPath, setSelectedPath] = useState<number | null>(null);
+  /** Bumped when a row is clicked: replays the canvas flow animation. */
+  const [pathPlayKey, setPathPlayKey] = useState(0);
   // File state: real path in the Tauri shell; a bare file name after a
   // browser-mode open/download (browsers never expose real paths).
   const [filePath, setFilePath] = useState<string | null>(null);
@@ -672,28 +681,91 @@ export default function App() {
   const inspectorWireIdx =
     selectedComps.length === 0 && selectedWires.length === 1 ? selectedWires[0] : null;
 
-  // U7: the observed critical path (top-1) as document component ids —
-  // only when its circuit is the current sheet (contract v1.1 filter).
-  const pathIds = useMemo(() => {
-    if (!pathOn || !sim.store.loaded) return null;
-    return sim.topPathIds(sheetName);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
-  }, [pathOn, sim, doc, sheetName, simVersion]);
+  // -- DTA critical paths (contract v1.8) -------------------------------
+  const liveTiming = sim.store.timing;
+  // `timing_update` describes a *run*, but a load clears the live store (a
+  // sheet switch reloads the engine). SimStore keeps the last report for this
+  // document alongside it, so the table survives that load while a genuinely
+  // new document starts clean.
+  const timing = liveTiming ?? sim.store.lastTiming;
+  const timingPaths = timing?.paths ?? [];
+  const timingStale = liveTiming === null && timing !== null;
+
+  // Keep the selected row valid when a fresh report has fewer rows. Adjust
+  // during render (the compiler forbids setState in an effect).
+  if (selectedPath !== null && selectedPath >= timingPaths.length) {
+    setSelectedPath(timingPaths.length > 0 ? 0 : null);
+  }
+
+  // The chip/table selection: no path selected means the longest one.
+  const activePathIndex = pathOn
+    ? selectedPath !== null && selectedPath < timingPaths.length
+      ? selectedPath
+      : timingPaths.length > 0
+        ? 0
+        : null
+    : null;
+  const activePath = activePathIndex === null ? null : timingPaths[activePathIndex];
+
+  // The selected path as document component ids on the *viewed* sheet — only
+  // when it has a run there (the contract v1.1 circuit filter).
+  const pathIds = useMemo(
+    () => (activePath === null ? null : pathSegmentIds(doc, sheet, activePath)),
+    [activePath, doc, sheet],
+  );
 
   // §74: the same path's *observed* settle time, offered only for a selected part
   // that is on it — a path's delay is not a property of an arbitrary part.
   const criticalPathNs =
     pathIds !== null && inspectorCompId !== null && pathIds.includes(inspectorCompId)
-      ? sim.topPathDelay(sheetName)
+      ? (activePath?.delay_ns ?? null)
       : null;
 
-  // A fresh load invalidates any path highlight. Adjust during render (the
-  // compiler forbids setState inside an effect).
-  const [pathLoaded, setPathLoaded] = useState(sim.store.loaded);
-  if (pathLoaded !== sim.store.loaded) {
-    setPathLoaded(sim.store.loaded);
-    if (!sim.store.loaded && pathOn) setPathOn(false);
-  }
+  /**
+   * Show one observed path from the Timing table: select it, turn the highlight
+   * on, go to the circuit it runs on (preferring the main/root circuit, so the
+   * animation is seen "back through main") and replay the flow animation.
+   */
+  const showTimingPath = useCallback(
+    (index: number) => {
+      const path = timing?.paths[index];
+      if (path === undefined) return;
+      setSelectedPath(index);
+      setPathOn(true);
+      setPathPlayKey((k) => k + 1);
+      const rootName = doc.circuit(rootCircuit).name;
+      // A path wholly inside a subcircuit opens that definition sheet instead.
+      const target =
+        path.segments.find((s) => s.circuit === rootName && s.comps.length > 0)?.circuit ??
+        [...path.segments].reverse().find((s) => s.comps.length > 0)?.circuit;
+      if (target !== undefined) {
+        const idx = doc.circuitIdxByName(target);
+        if (idx >= 0 && (idx !== sheet || instancePath !== "")) {
+          setInstancePath("");
+          setSheet(idx);
+        }
+      }
+    },
+    [timing, doc, rootCircuit, sheet, instancePath],
+  );
+
+  /** The T_obs chip's toggle: highlight the selected path, or the longest one. */
+  const togglePathHighlight = useCallback(() => {
+    if (pathOn) {
+      setPathOn(false);
+      return;
+    }
+    setPathOn(true);
+    // Select the longest path, but leave the replay to a Timing-table row
+    // click — the chip is a quick highlight.
+    if (selectedPath === null && timingPaths.length > 0) setSelectedPath(0);
+  }, [pathOn, selectedPath, timingPaths.length]);
+
+  // With no observed report there is no path to highlight. A sheet switch
+  // keeps this document's report (SimStore.lastTiming), so a click-to-replay
+  // survives the load it triggers. Adjust during render (the compiler forbids
+  // setState inside an effect).
+  if (timing === null && pathOn) setPathOn(false);
 
   const toast = useCallback((text: string) => {
     setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
@@ -885,8 +957,11 @@ export default function App() {
       setFilePathNow(path);
       setSheet(0);
       setClosedSheets(new Set()); // a new file opens with every tab
+      // A new document has no observed run: do not briefly show the old
+      // file's Timing table while the new load lands.
+      sim.store.forgetTiming();
     },
-    [setFilePathNow],
+    [setFilePathNow, sim],
   );
 
   /** Ask a yes/no question in the app's own dialog; resolves true on confirm. */
@@ -1463,6 +1538,20 @@ export default function App() {
     setHistoryOpen(false);
     setHistorySelectedId(null);
   }, []);
+
+  /**
+   * Show/hide the Timing tab. Opening it closes the full-canvas views first —
+   * the table lives on the dock, so it would otherwise be hidden behind them.
+   */
+  const toggleTimingTab = useCallback(() => {
+    if (dockTab === "timing") {
+      setDockTab("inspector");
+      return;
+    }
+    setWaveOpen(false);
+    closeHistory();
+    setDockTab("timing");
+  }, [dockTab, closeHistory]);
 
   /** The version the drawer has selected. */
   const selectedVersion = useMemo(
@@ -2057,7 +2146,14 @@ export default function App() {
           {
             label: "Highlight critical path",
             checked: pathOn,
-            onSelect: () => setPathOn((v) => !v),
+            onSelect: togglePathHighlight,
+            disabled: timingPaths.length === 0,
+          },
+          {
+            label: "Critical paths (DTA)…",
+            shortcut: "Ctrl+Alt+P",
+            checked: dockTab === "timing",
+            onSelect: toggleTimingTab,
           },
         ],
       },
@@ -2090,6 +2186,10 @@ export default function App() {
     pulsesOn,
     showPerf,
     pathOn,
+    togglePathHighlight,
+    toggleTimingTab,
+    timingPaths.length,
+    dockTab,
     sim,
     simVersion,
     waveOpen,
@@ -2244,6 +2344,11 @@ export default function App() {
         else void openWaveform();
         return;
       }
+      if (mod && e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        toggleTimingTab();
+        return;
+      }
       if (e.key === "?") setShowHelp((v) => !v);
       if (e.key === "Escape") {
         setShowHelp(false);
@@ -2264,6 +2369,7 @@ export default function App() {
     onSaveAs,
     openHistory,
     openWaveform,
+    toggleTimingTab,
     waveOpen,
     inspectorCompId,
     instancePath,
@@ -2437,7 +2543,7 @@ export default function App() {
               doc={doc}
               onReset={onReset}
               pathOn={pathOn}
-              onTogglePath={() => setPathOn((v) => !v)}
+              onTogglePath={togglePathHighlight}
               hzExp={hzExp}
               onHzExp={setHzExp}
               waveOpen={waveOpen}
@@ -2645,6 +2751,7 @@ export default function App() {
                   onNotify={toast}
                   sim={sim}
                   pathIds={pathIds}
+                  pathPlayKey={pathPlayKey}
                   pulsesOn={pulsesOn}
                   gridOn={gridOn}
                   classicNav={classicNav}
@@ -2743,28 +2850,75 @@ export default function App() {
               </div>
             </div>
             <aside className="right-dock" aria-label="Details" style={{ width: panelWidths.dock }}>
-              <InspectorPanel
-                // Remount per selection so the panel's per-part editing state
-                // resets (React's recommended reset mechanism — see the panel).
-                key={`${sheet}:${inspectorCompId ?? selectedComps.join(",")}:${inspectorWireIdx ?? ""}`}
-                doc={doc}
-                compId={inspectorCompId}
-                selectedCompIds={selectedComps}
-                criticalPathNs={criticalPathNs}
-                selectionCount={selectedComps.length}
-                circuitIdx={sheet}
-                circuits={doc.circuits
-                  .filter((_, i) => i !== sheet && i !== rootCircuit)
-                  .map((c) => c.name)}
-                sheetCircuits={doc.circuits}
-                wireIdx={inspectorWireIdx}
-                filePath={filePath}
-                onEdit={() => editorRef.current?.refresh()}
-                onOpenCircuit={onOpenSubcircuit}
-                onNotify={toast}
-                focusField={inspectorFocus}
-                onFocusHandled={() => setInspectorFocus(null)}
-              />
+              <div className="dock-tabs" role="tablist" aria-label="Details panel">
+                <button
+                  type="button"
+                  role="tab"
+                  id="dock-tab-inspector"
+                  aria-controls="dock-panel"
+                  aria-selected={dockTab === "inspector"}
+                  className={`dock-tab${dockTab === "inspector" ? " active" : ""}`}
+                  onClick={() => setDockTab("inspector")}
+                >
+                  Inspector
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="dock-tab-timing"
+                  aria-controls="dock-panel"
+                  aria-selected={dockTab === "timing"}
+                  className={`dock-tab${dockTab === "timing" ? " active" : ""}`}
+                  onClick={() => setDockTab("timing")}
+                  title="Observed critical paths (DTA) — Ctrl+Alt+P"
+                >
+                  Timing
+                  {timingPaths.length > 0 && (
+                    <span className="dock-tab-badge" aria-label={`${timingPaths.length} paths`}>
+                      {timingPaths.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <div
+                className="dock-panel"
+                id="dock-panel"
+                role="tabpanel"
+                aria-labelledby={dockTab === "inspector" ? "dock-tab-inspector" : "dock-tab-timing"}
+              >
+                {dockTab === "inspector" ? (
+                  <InspectorPanel
+                    // Remount per selection so the panel's per-part editing state
+                    // resets (React's recommended reset mechanism — see the panel).
+                    key={`${sheet}:${inspectorCompId ?? selectedComps.join(",")}:${inspectorWireIdx ?? ""}`}
+                    doc={doc}
+                    compId={inspectorCompId}
+                    selectedCompIds={selectedComps}
+                    criticalPathNs={criticalPathNs}
+                    selectionCount={selectedComps.length}
+                    circuitIdx={sheet}
+                    circuits={doc.circuits
+                      .filter((_, i) => i !== sheet && i !== rootCircuit)
+                      .map((c) => c.name)}
+                    sheetCircuits={doc.circuits}
+                    wireIdx={inspectorWireIdx}
+                    filePath={filePath}
+                    onEdit={() => editorRef.current?.refresh()}
+                    onOpenCircuit={onOpenSubcircuit}
+                    onNotify={toast}
+                    focusField={inspectorFocus}
+                    onFocusHandled={() => setInspectorFocus(null)}
+                  />
+                ) : (
+                  <TimingPanel
+                    doc={doc}
+                    timing={timing}
+                    stale={timingStale}
+                    selected={activePathIndex}
+                    onSelectPath={showTimingPath}
+                  />
+                )}
+              </div>
             </aside>
           </>
         )}
