@@ -114,6 +114,9 @@ enum HistoryCmd {
     Verify {
         /// History `.csx` file.
         file: PathBuf,
+        /// Optional HMAC key file to check a submission seal.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
     },
     /// Print the file's identity, state/event counts, and provenance events.
     Inspect {
@@ -142,6 +145,19 @@ enum HistoryCmd {
     Compact {
         /// History `.csx` file.
         file: PathBuf,
+    },
+    /// Repair a damaged journal from its last good snapshot (backup first).
+    Repair {
+        /// History `.csx` file.
+        file: PathBuf,
+    },
+    /// Seal the current history with an HMAC-SHA256 key file.
+    Seal {
+        /// History `.csx` file.
+        file: PathBuf,
+        /// Key file (raw bytes; trailing whitespace is ignored).
+        #[arg(long)]
+        key_file: PathBuf,
     },
 }
 
@@ -734,12 +750,21 @@ fn history(cmd: &HistoryCmd) -> ExitCode {
         ExitCode::from(exit::MALFORMED_FILE)
     }
     match cmd {
-        HistoryCmd::Verify { file } => {
+        HistoryCmd::Verify { file, key_file } => {
             let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
                 Ok(image) => image,
                 Err(error) => return bad(error),
             };
             let report = image.verify();
+            let seal = key_file.as_ref().and_then(|key_file| {
+                std::fs::read(key_file).ok().map(|key| {
+                    csim_core::history_file::verify_seal(
+                        &std::fs::read(file).unwrap_or_default(),
+                        &key,
+                    )
+                    .unwrap_or(false)
+                })
+            });
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -752,6 +777,7 @@ fn history(cmd: &HistoryCmd) -> ExitCode {
                     "keyframes": report.keyframes,
                     "bytes": report.bytes,
                     "recovered": report.recovered_from_truncation,
+                    "seal": seal,
                     "errors": report.errors,
                 }))
                 .expect("JSON")
@@ -840,6 +866,80 @@ fn history(cmd: &HistoryCmd) -> ExitCode {
                             "ok": true,
                             "out": out,
                             "uuid": image.file.uuid_hex(),
+                            "states": image.state_count(),
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
+        HistoryCmd::Seal { file, key_file } => {
+            let key = match std::fs::read(key_file) {
+                Ok(mut key) => {
+                    while key.last().is_some_and(|b| b.is_ascii_whitespace()) {
+                        key.pop();
+                    }
+                    key
+                }
+                Err(error) => return bad(error),
+            };
+            if key.is_empty() {
+                return bad("the key file is empty");
+            }
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            match image.seal_to_path(file, &key, at_ms) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "file": file,
+                            "sealed": true,
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
+        HistoryCmd::Repair { file } => {
+            let bytes = match std::fs::read(file) {
+                Ok(bytes) => bytes,
+                Err(error) => return bad(error),
+            };
+            let backup = file.with_file_name(format!(
+                "{}.backup",
+                file.file_name()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_else(|| "circuit.csx".into())
+            ));
+            if let Err(error) = std::fs::copy(file, &backup) {
+                return bad(error);
+            }
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            let mut image = match csim_core::history_file::repair_from_snapshot(&bytes, at_ms) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            match image.save_to_path(file, false, at_ms) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "file": file,
+                            "backup": backup,
                             "states": image.state_count(),
                         })
                     );

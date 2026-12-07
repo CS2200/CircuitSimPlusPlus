@@ -69,6 +69,8 @@ pub enum HistoryError {
     Json(#[from] serde_json::Error),
     #[error("history format: {0}")]
     Format(String),
+    #[error("history conflict: {0}")]
+    Conflict(String),
 }
 
 /// A field-level patch for a component. `None` means unchanged; for optional
@@ -254,6 +256,14 @@ impl EventKind {
 /// Schema version stamped on newly written events.
 pub const EVENT_SCHEMA_VERSION: u16 = 1;
 
+/// Reserved event-metadata keys (formal provenance contract).
+pub mod meta_keys {
+    /// `"app"`, `"editor"`, `"import"`, `"migration"`, `"staff"`.
+    pub const ACTOR: &str = "app.actor";
+    /// Numeric session id for one editor run.
+    pub const SESSION: &str = "app.session";
+}
+
 fn default_event_schema() -> u16 {
     EVENT_SCHEMA_VERSION
 }
@@ -321,6 +331,9 @@ pub struct HistoryBlock {
     pub base: Option<Document>,
     pub states: Vec<HistoryState>,
     pub events: Vec<HistoryEvent>,
+    /// Optional, skippable extension fields for this block. Unknown keys are
+    /// preserved across a rewrite.
+    pub ext: Option<Map<String, Json>>,
 }
 
 // -----------------------------------------------------------------------------
@@ -1280,6 +1293,7 @@ impl StringTable {
         base: Option<&Document>,
         states: &[HistoryState],
         events: &[HistoryEvent],
+        ext: Option<&Map<String, Json>>,
         documents: &[&Document],
     ) -> Result<Self, HistoryError> {
         let mut counts = BTreeMap::new();
@@ -1297,6 +1311,9 @@ impl StringTable {
             if let Some(meta) = &event.meta {
                 collect_map_strings(meta, &mut counts);
             }
+        }
+        if let Some(ext) = ext {
+            collect_map_strings(ext, &mut counts);
         }
         for document in documents {
             collect_document_strings(document, &mut counts);
@@ -2294,7 +2311,7 @@ fn check_payload_version(version: u8) -> Result<(), HistoryError> {
 /// string table. The payload starts with the schema version so it can be
 /// converted independently of the enclosing container.
 pub fn encode_document_payload(document: &Document) -> Result<Vec<u8>, HistoryError> {
-    let table = StringTable::build_parts(Some(document), &[], &[], &[])?;
+    let table = StringTable::build_parts(Some(document), &[], &[], None, &[])?;
     let mut w = Writer::new();
     w.u8(PAYLOAD_VERSION);
     table.write(&mut w);
@@ -2334,7 +2351,13 @@ pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryErro
             )));
         }
     }
-    let table = StringTable::build_parts(block.base.as_ref(), &block.states, &block.events, &[])?;
+    let table = StringTable::build_parts(
+        block.base.as_ref(),
+        &block.states,
+        &block.events,
+        block.ext.as_ref(),
+        &[],
+    )?;
     let mut w = Writer::new();
     w.u8(PAYLOAD_VERSION);
     table.write(&mut w);
@@ -2347,8 +2370,10 @@ pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryErro
         None => w.u8(0),
     }
     w.vu(block.states.len() as u64);
+    let mut state_at = 0i64;
     for state in &block.states {
-        w.vu(state.at_ms);
+        w.sv(state.at_ms as i64 - state_at);
+        state_at = state.at_ms as i64;
         table.write_required(&mut w, &state.label)?;
         match state.parent {
             Some(parent) => {
@@ -2366,9 +2391,11 @@ pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryErro
         }
     }
     w.vu(block.events.len() as u64);
+    let mut event_at = 0i64;
     for event in &block.events {
         w.vu(u64::from(event.schema));
-        w.vu(event.at_ms);
+        w.sv(event.at_ms as i64 - event_at);
+        event_at = event.at_ms as i64;
         write_event_kind(&mut w, event.kind);
         table.write_required(&mut w, &event.label)?;
         w.vu(event.state as u64);
@@ -2380,6 +2407,13 @@ pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryErro
             }
             None => w.u8(0),
         }
+    }
+    match &block.ext {
+        Some(ext) => {
+            w.u8(1);
+            write_json_map(&table, &mut w, ext)?;
+        }
+        None => w.u8(0),
     }
     Ok(w.finish())
 }
@@ -2397,11 +2431,15 @@ pub fn decode_history_block(bytes: &[u8]) -> Result<HistoryBlock, HistoryError> 
     };
     let state_count = read_count(&mut r, MAX_STATES, "states")?;
     let mut states = Vec::with_capacity(state_count.min(8192));
+    let mut state_at = 0i64;
     for offset in 0..state_count {
         let id = first_state
             .checked_add(offset)
             .ok_or_else(|| HistoryError::Format("history state id overflow".into()))?;
-        let at_ms = r.vu()?;
+        state_at = state_at
+            .checked_add(r.sv()?)
+            .ok_or_else(|| HistoryError::Format("state timestamp overflow".into()))?;
+        let at_ms = state_at as u64;
         let label = read_string(&table, &mut r)?;
         let parent = if r.u8()? == 0 {
             None
@@ -2423,10 +2461,14 @@ pub fn decode_history_block(bytes: &[u8]) -> Result<HistoryBlock, HistoryError> 
     }
     let event_count = read_count(&mut r, MAX_EVENTS, "events")?;
     let mut events = Vec::with_capacity(event_count.min(8192));
+    let mut event_at = 0i64;
     for _ in 0..event_count {
         let schema = u16::try_from(r.vu()?)
             .map_err(|_| HistoryError::Format("event schema does not fit u16".into()))?;
-        let at_ms = r.vu()?;
+        event_at = event_at
+            .checked_add(r.sv()?)
+            .ok_or_else(|| HistoryError::Format("event timestamp overflow".into()))?;
+        let at_ms = event_at as u64;
         let kind = read_event_kind(&mut r)?;
         let label = read_string(&table, &mut r)?;
         let state = read_count(&mut r, MAX_STATES, "event state")?;
@@ -2450,6 +2492,14 @@ pub fn decode_history_block(bytes: &[u8]) -> Result<HistoryBlock, HistoryError> 
             meta,
         });
     }
+    let ext = if r.u8()? == 0 {
+        None
+    } else {
+        Some(match read_json(&table, &mut r)? {
+            Json::Object(map) => map,
+            _ => return Err(HistoryError::Format("block ext is not an object".into())),
+        })
+    };
     if !r.at_end() {
         return Err(HistoryError::Format(
             "trailing bytes after history block".into(),
@@ -2460,6 +2510,7 @@ pub fn decode_history_block(bytes: &[u8]) -> Result<HistoryBlock, HistoryError> 
         base,
         states,
         events,
+        ext,
     })
 }
 

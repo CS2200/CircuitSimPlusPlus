@@ -408,6 +408,12 @@ fn history_compact(path: String) -> Result<String, String> {
     history::file_compact(std::path::Path::new(&path)).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Repair a damaged history from its last good snapshot, with a backup.
+#[tauri::command]
+fn history_repair(path: String) -> Result<String, String> {
+    history::file_repair(std::path::Path::new(&path)).map(|p| p.to_string_lossy().into_owned())
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -614,6 +620,7 @@ pub fn run() {
             history_clear,
             history_verify,
             history_compact,
+            history_repair,
             history_usage,
             file_stat,
             rename_circuit_file,

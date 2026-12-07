@@ -913,7 +913,7 @@ pub fn save_history_atomic_with_mode(
     let mut image = if target.exists() {
         let bytes = std::fs::read(target).map_err(io_error)?;
         if crate::history_file::is_history_container(&bytes) {
-            crate::history_file::HistoryFileImage::open(bytes).map_err(|error| {
+            crate::history_file::HistoryFileImage::open_path(target).map_err(|error| {
                 vec![parse_error(format!(
                     "{path}: refusing to overwrite a damaged history file: {error}"
                 ))]
@@ -929,6 +929,7 @@ pub fn save_history_atomic_with_mode(
     } else {
         crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
     };
+    image.set_context(Some("editor"), Some(u64::from(std::process::id())));
     image
         .commit(&doc, "save", at_ms)
         .map_err(|error| vec![parse_error(error.to_string())])?;

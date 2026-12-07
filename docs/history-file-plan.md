@@ -442,8 +442,21 @@ Implemented and covered by tests:
 - [x] unit + integration edge tests, truncation/corruption tests, JSON import,
       autosave-snapshot tests
 - [x] append benchmark (`crates/core/examples/history_append_bench.rs`):
-      100,000-state file opens in ~0.5 ms; the next 1,000 autosave appends
-      average ~2.4 ms each (worst ~5.8 ms), with the old byte prefix intact
+      100,000-state file opens in ~0.5 ms; appends are now tens of
+      microseconds, with the old byte prefix intact
+- [x] advisory `.csx.lock` around open/append/compact and core-level
+      external-change conflict errors
+- [x] footerless rebuild, automatic `recovery` event, and `history repair`
+      from the last good snapshot with a backup
+- [x] stored + decoded CRC32C, zstd content checksums, per-block SHA-256 and a
+      footer `history_root` for selective integrity
+- [x] hash-chain continuity across compaction (`chain_seed`/`generation`) and
+      keyframe thinning during compaction
+- [x] skippable block extension objects, delta-coded timestamps, incremental
+      INDEX deltas, state/event page APIs
+- [x] reserved actor/session event metadata (`app.actor`, `app.session`)
+- [x] shared trained zstd dictionary (DICT frame) for larger journals
+- [x] optional HMAC-SHA256 submission seal (`history seal`/`verify --key-file`)
 
 Release gates still to run before merging to master:
 

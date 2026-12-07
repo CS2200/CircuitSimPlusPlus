@@ -789,6 +789,27 @@ pub fn file_verify(path: &std::path::Path) -> Result<history_file::VerifyReport,
     Ok(image.verify())
 }
 
+/// Repair a damaged journal from its last good snapshot, keeping a backup.
+pub fn file_repair(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let backup = path.with_file_name(format!(
+        "{}.backup",
+        path.file_name()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_else(|| "circuit.csx".into())
+    ));
+    std::fs::copy(path, &backup).map_err(|e| e.to_string())?;
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    let mut image = history_file::repair_from_snapshot(&bytes, at_ms).map_err(|e| e.to_string())?;
+    image
+        .save_to_path(path, false, at_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(backup)
+}
+
 /// Compact a file, keeping a `.csx.backup`.
 pub fn file_compact(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;

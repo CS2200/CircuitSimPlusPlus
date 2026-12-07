@@ -188,19 +188,24 @@ varint first_state
 u8 base_present   [1 + document]
 varint state_count
 state ×:
-  varint at_ms
+  i64 zigzag at_ms delta (first: absolute from 0)
   label                                             (table ref)
   u8 has_parent [varint parent]
   u8 has_patch  [document patch]
 varint event_count
 event ×:
   varint schema
-  varint at_ms
+  i64 zigzag at_ms delta (first: absolute from 0)
   u8 event_kind
   label                                             (table ref)
   varint state
   u8 has_meta [JSON object]
+u8 has_ext [JSON object]        skippable block extensions
 ```
+
+The block extension object is the forward-compatible extension point for this
+record: unknown keys are preserved by compaction. Event metadata is the
+equivalent for individual events; file metadata lives in INDEX.
 
 State ids are implicit and sequential from `first_state`. State 0 has no patch;
 its document is the `base` in block 0. `at_ms` is absolute in blocks (delta
@@ -269,13 +274,21 @@ reconstructed from the snapshot plus patches.
 
 ```text
 u8 schema = 1
-u64/u64 block_count; block ×:
+u64 prev_index_offset        (0 = oldest index)
+u64 block_count; block ×:
   u64 frame offset, u64 stored length, u32 CRC,
-  u64 first_state, u64 state_count, u64 event_count
+  u64 first_state, u64 state_count, u64 event_count,
+  32-byte SHA-256 of the complete HISTORY frame
 u64 keyframe_count; keyframe ×:
   u64 state, u64 frame offset, u64 stored length, u32 CRC
 u8 has_metadata [u64 JSON byte length + JSON object]
 ```
+
+INDEX frames form a backwards-linked chain. A normal append writes only the
+new block/keyframe rows and points `prev_index_offset` at the previous index;
+opening walks the chain backwards and concatenates the rows. Compaction writes
+one complete index with `prev_index_offset = 0`. The metadata is read from the
+newest index.
 
 ### 5.3 FOOTER payload
 
@@ -289,19 +302,36 @@ u64 head
 u64 snapshot_offset, u64 snapshot_len, u32 snapshot_crc
 u64 snapshot_state
 u64 index_offset,    u64 index_len,    u32 index_crc
+[32] history_root
+u8   seal_algo        (0 = none, 1 = HMAC-SHA256)
+[32] seal
 [32] prev_chain
 [32] footer_hash
 ```
 
+`history_root = SHA-256(concat(block hashes in order))`. It lets an opener
+check that the index’s block table is consistent without reading every block.
+Each block hash is checked again when that block is decoded.
+
 `footer_hash = SHA-256(prev_chain || footer_bytes_before_hash)`.
 `prev_chain` is the SHA-256 frame chain over every frame since the previous
 footer; frames appended after an older footer are chained from that footer's
-`footer_hash`. Verification replays this chain. The chain is an integrity
-deterrent, not cryptographic proof of authorship.
+`footer_hash`. Verification replays this chain. When `seal_algo = 1`,
+`seal = HMAC-SHA256(key, prev_chain || history_root)`. The seal is optional and
+only as strong as the secrecy of the key; any later unsealed save invalidates
+it. Neither the chain nor the seal is proof of authorship.
 
 ---
 
 ## 6. Save, append, recovery, compaction
+
+### Locking and external changes
+
+Open, append and compaction take an advisory lock on a sibling `.csx.lock`
+file. An image remembers the length and mtime of the file it opened; if either
+changes before a save, the save fails with a conflict instead of overwriting
+another writer’s work. Saving to a different path is an explicit Save-As and
+writes a complete new image.
 
 ### Normal save
 
@@ -328,8 +358,13 @@ states costs `O(N + blocks + document)`, not `O(entire history)`.
 ### Recovery
 
 A torn tail loses only the last append. `open` returns the previous footer and
-marks the handle `recovered`; the app records a `recovery` event before saving.
-A file with no valid footer fails with a clear diagnostic.
+marks the handle `recovered`; the app records a `recovery` event automatically
+on the next save. If the final footer is missing entirely, the reader scans
+frames from HEAD, rebuilds the block table, keeps the newest snapshot, and uses
+the last state as the head. If history blocks are damaged but a snapshot is
+intact, `csim history repair FILE` rewrites the file from that snapshot after
+keeping `FILE.backup`; it records a `recovery` event and links the new chain to
+the old head.
 
 ### Compaction
 
@@ -357,10 +392,13 @@ explicit; the app warns at the soft threshold and never silently drops states.
 
 ```bash
 csim history verify FILE.csx        # checksums, chain, payloads (JSON report)
+csim history verify FILE.csx --key-file KEY  # also check an HMAC seal
 csim history inspect FILE.csx       # UUID, states, head, provenance events
 csim history export-json FILE.csx   # debug/export only
 csim history import-json OLD.csx NEW.csx
 csim history compact FILE.csx       # writes FILE.csx.backup first
+csim history repair FILE.csx        # rebuilds from last snapshot + backup
+csim history seal FILE.csx --key-file KEY    # HMAC seal (optional)
 ```
 
 A valid file exits 0; a malformed/corrupt file exits 6 (`MALFORMED_FILE`).
