@@ -1,7 +1,10 @@
 # History file — remaining implementation plan
 
-> **Status: planned.** The prototype is on `history-file-prototype` and is not
-> wired into the app. Master remains the current JSON `.csx` editor.
+> **Status: implemented on `history-file-prototype`.** The wire specification is
+> [`format-history.md`](format-history.md). The live `.csx` is now the binary
+> container: save/open/autosave, in-file history, verify, recovery, compaction,
+> JSON import and the CLI are wired. Master is not merged until the manual
+> Windows/macOS gates and the release checklist below pass.
 >
 > Research and measurements: [`history-file-prototype.md`](history-file-prototype.md).
 
@@ -47,23 +50,22 @@ JSON is a developer tool, not a save format.
 - schema-aware document diff/apply/reconstruct;
 - `HistoryRecorder` with one state per undo step, undo/redo branching,
   open/close events, and depth/time/session/max-state keyframes;
-- schema-specific binary v2 encoding for the journal, including metadata and
-  `Migration` events;
+- schema-specific binary payload encoding (**payload v1**) for the journal,
+  including metadata and `Migration` events;
 - zstd one-file encode/decode plus optional zstd multi-worker compression;
 - 4 unit tests + 13 integration edge tests + a release benchmark.
 
-What it does **not** have yet:
+What was added after the prototype:
 
-- block/frame container (it currently encodes one whole-journal blob);
-- append-only writes or an index;
-- a current-document snapshot block;
-- a real migration registry from payload v1 → vN;
-- Tauri commands, save/open integration, or a viewer;
-- integrity chain, compaction, backup/recovery, or resource caps.
+- the frame container, append-only history blocks, lazy index and snapshot;
+- CRC32C frames, SHA-256 hash chain, dual/torn-tail recovery and backup;
+- compaction and `csim history verify/inspect/export-json/import-json/compact`;
+- the payload event registry, metadata caps and unknown-optional-frame handling;
+- Tauri save/open/autosave integration and file-backed version history;
+- JSON import with a persisted `migration` event.
 
-The prototype's `BINARY_VERSION = 2` is provisional. **Freeze the first shipped
-payload as v1** and renumber the current prototype before beta; do not ship a
-“v2” whose v1 never existed.
+The prototype's provisional payload v2 was renumbered to the first shipped
+**payload v1**; there is no on-disk v2 with a missing v1.
 
 ---
 
@@ -417,3 +419,35 @@ The prototype already proves the two hard parts: the diff is small and the
 binary codec is compact. The remaining work is mostly mechanical container and
 wiring work. Doing it now, before the current JSON history cache grows more
 dependents, keeps the migration to one format change instead of several.
+
+---
+
+## 13. Implementation status (branch)
+
+Implemented and covered by tests:
+
+- [x] container v1 / payload v1, frame CRC32C, footer trailer, torn-tail recovery
+- [x] append-only HISTORY blocks, block-local string tables/zstd, lazy INDEX
+- [x] current SNAPSHOT, snapshot-lag autosave, head reconstruction on open
+- [x] SHA-256 frame chain, backup-before-compaction, `history verify`
+- [x] event registry (commit/undo/redo/open/close/save/autosave/recovery/
+      import/export/migration/compaction/copy/fork/rename/move/submission/seal)
+- [x] metadata/attrs size, depth, item and string caps; unknown event kinds and
+      unknown optional frames are preserved/round-tripped
+- [x] JSON `.csx` import with a persisted `migration` event; no JSON save path
+      in the app save command
+- [x] Tauri save/open/autosave use the container; version history reads states
+      from the file; rename keeps the document UUID
+- [x] `csim history verify|inspect|export-json|import-json|compact`
+- [x] unit + integration edge tests, truncation/corruption tests, JSON import,
+      autosave-snapshot tests
+- [x] append benchmark (`crates/core/examples/history_append_bench.rs`):
+      100,000-state file opens in ~0.5 ms; the next 1,000 autosave appends
+      average ~2.4 ms each (worst ~5.8 ms), with the old byte prefix intact
+
+Release gates still to run before merging to master:
+
+- [ ] manual Windows and macOS save/open/recovery smoke test
+- [ ] 1M-state / 5,000-component append benchmark on the target laptop class
+- [ ] decoder fuzz campaign in CI with a committed seed corpus
+- [ ] desktop UI pass for the compaction warning and history/recovery messages

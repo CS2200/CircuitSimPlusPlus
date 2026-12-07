@@ -10,8 +10,15 @@
 //! Retention: named versions are never evicted; automatic versions are capped
 //! by count and by a per-document byte budget, oldest first.
 //!
+//! A **saved** document keeps its history inside the binary `.csx` itself
+//! (see `crates/core/src/history_file.rs`); the functions at the bottom of
+//! this file expose those states to the same UI. The app-data store here is
+//! now the scratch history for unnamed/browser documents only.
+//!
 //! Filesystem-only and Tauri-free on purpose (the commands in `lib.rs` resolve
 //! the base directory), so this stays unit-testable.
+
+#![allow(clippy::items_after_test_module)]
 
 use std::path::{Path, PathBuf};
 
@@ -610,5 +617,255 @@ mod tests {
         assert_eq!(u.documents, 2);
         assert!(u.bytes > 0);
         std::fs::remove_dir_all(&base).ok();
+    }
+}
+
+// -- in-file history (.csx container) ---------------------------------------
+//
+// The live `.csx` is a binary history container. These helpers expose its
+// states to the existing Version history UI without rewriting the file into a
+// second, app-data store.
+
+use serde_json::Value as JsonValue;
+
+use csim_core::history::{EventKind, HistoryEvent};
+use csim_core::history_file::{self, HistoryFileImage};
+
+/// True when `path` starts with the history-container magic.
+pub fn is_history_file(path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 8];
+    matches!(file.read(&mut magic), Ok(n) if n == magic.len())
+        && &magic[..4] == history_file::FILE_MAGIC
+        && magic[4] >= 1
+}
+
+fn rename_map(events: &[HistoryEvent]) -> std::collections::BTreeMap<String, String> {
+    let mut names = std::collections::BTreeMap::new();
+    for event in events {
+        if event.kind != EventKind::Rename {
+            continue;
+        }
+        let Some(meta) = &event.meta else { continue };
+        let Some(state) = meta.get("targetState").and_then(|v| match v {
+            JsonValue::String(s) => Some(s.clone()),
+            JsonValue::Number(n) => Some(n.to_string()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if let Some(label) = meta.get("label").and_then(JsonValue::as_str) {
+            names.insert(state, label.to_string());
+        }
+    }
+    names
+}
+
+fn hidden_states(
+    metadata: Option<&serde_json::Map<String, JsonValue>>,
+) -> std::collections::BTreeSet<String> {
+    metadata
+        .and_then(|m| m.get("app.hiddenStates"))
+        .and_then(JsonValue::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| match v {
+                    JsonValue::String(s) => Some(s.clone()),
+                    JsonValue::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// States in the file, newest first.
+pub fn file_versions(path: &std::path::Path) -> Result<Vec<VersionMeta>, String> {
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    // A hidden-all marker empties the UI without dropping states from the file.
+    if image
+        .metadata()
+        .and_then(|m| m.get("app.historyHidden"))
+        .and_then(JsonValue::as_bool)
+        == Some(true)
+    {
+        return Ok(Vec::new());
+    }
+    let journal = image.journal().map_err(|e| e.to_string())?;
+    let renames = rename_map(&journal.events);
+    let hidden = hidden_states(journal.metadata.as_ref());
+    let mut out: Vec<VersionMeta> = journal
+        .states
+        .iter()
+        .filter(|state| !hidden.contains(&state.id.to_string()))
+        .map(|state| VersionMeta {
+            id: state.id.to_string(),
+            at_ms: state.at_ms,
+            label: renames
+                .get(&state.id.to_string())
+                .cloned()
+                .unwrap_or_else(|| state.label.clone()),
+            named: renames.contains_key(&state.id.to_string()),
+            hash: String::new(),
+            bytes: 0,
+        })
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+/// Reconstruct one state as canonical JSON text.
+pub fn file_read(path: &std::path::Path, id: &str) -> Result<Option<String>, String> {
+    let state: usize = id
+        .parse()
+        .map_err(|_| format!("bad history state id: {id}"))?;
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    match image.reconstruct(state) {
+        Ok(document) => Ok(Some(csim_core::format::to_canonical_json(&document))),
+        Err(csim_core::history::HistoryError::Format(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Record a rename event (a label for a state) and save.
+pub fn file_name(
+    path: &std::path::Path,
+    id: &str,
+    label: &str,
+    at_ms: u64,
+) -> Result<bool, String> {
+    let state: usize = id
+        .parse()
+        .map_err(|_| format!("bad history state id: {id}"))?;
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    if state >= image.state_count() {
+        return Ok(false);
+    }
+    let mut meta = serde_json::Map::new();
+    meta.insert("targetState".into(), JsonValue::from(state));
+    meta.insert("label".into(), JsonValue::String(label.to_string()));
+    image.record_event(EventKind::Rename, "renamed version", at_ms, Some(meta));
+    image
+        .save_to_path(path, false, at_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Hide one state from the UI (never drops it from the journal).
+pub fn file_hide(path: &std::path::Path, id: &str, at_ms: u64) -> Result<bool, String> {
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    let mut metadata = image.metadata().cloned().unwrap_or_default();
+    let mut hidden: Vec<JsonValue> = hidden_states(Some(&metadata))
+        .into_iter()
+        .map(JsonValue::String)
+        .collect();
+    if !hidden.iter().any(|v| v.as_str() == Some(id)) {
+        hidden.push(JsonValue::String(id.to_string()));
+    }
+    metadata.insert("app.hiddenStates".into(), JsonValue::Array(hidden));
+    image.set_metadata(Some(metadata));
+    image
+        .save_to_path(path, false, at_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Hide every state from the UI (explicit clear; the journal is preserved).
+pub fn file_clear(path: &std::path::Path, at_ms: u64) -> Result<bool, String> {
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    let mut metadata = image.metadata().cloned().unwrap_or_default();
+    metadata.insert("app.historyHidden".into(), JsonValue::Bool(true));
+    image.set_metadata(Some(metadata));
+    image.record_event(EventKind::Compaction, "history hidden by user", at_ms, None);
+    image
+        .save_to_path(path, false, at_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Verify a file without changing it.
+pub fn file_verify(path: &std::path::Path) -> Result<history_file::VerifyReport, String> {
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    Ok(image.verify())
+}
+
+/// Compact a file, keeping a `.csx.backup`.
+pub fn file_compact(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let mut image = HistoryFileImage::open_path(path).map_err(|e| e.to_string())?;
+    image.compact_to_path(path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod file_history_tests {
+    use super::*;
+    use csim_core::format::{Circuit, Document, Settings, Signature, FORMAT_NAME, FORMAT_VERSION};
+
+    fn doc(name: &str) -> Document {
+        Document {
+            format: FORMAT_NAME.into(),
+            version: FORMAT_VERSION,
+            name: name.into(),
+            notice: "notice".into(),
+            signature: Signature::default(),
+            settings: Settings {
+                clock_hz: 1,
+                delay_table: "mips-r2000-2um-v1".into(),
+            },
+            circuits: vec![Circuit {
+                name: "main".into(),
+                components: vec![],
+                wires: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn file_history_lists_reads_names_hides_and_clears() {
+        let path =
+            std::env::temp_dir().join(format!("csim-app-file-history-{}.csx", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut image = HistoryFileImage::from_document(
+            doc("one"),
+            csim_core::history_file::FileOptions::default(),
+        );
+        let mut changed = doc("two");
+        changed.circuits[0]
+            .components
+            .push(csim_core::format::Component {
+                id: "c1".into(),
+                type_: "gate.and".into(),
+                pos: [1, 2],
+                rot: csim_core::format::Rotation::E,
+                name: String::new(),
+                name_pos: None,
+                attrs: serde_json::Map::new(),
+            });
+        image.commit(&changed, "edit", 2).unwrap();
+        image.save_to_path(&path, false, 2).unwrap();
+        assert!(is_history_file(&path));
+
+        let versions = file_versions(&path).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].id, "1");
+        assert!(file_read(&path, "1").unwrap().unwrap().contains("c1"));
+
+        assert!(file_name(&path, "1", "Milestone", 3).unwrap());
+        let versions = file_versions(&path).unwrap();
+        assert_eq!(versions[0].label, "Milestone");
+        assert!(versions[0].named);
+
+        assert!(file_hide(&path, "1", 4).unwrap());
+        assert_eq!(file_versions(&path).unwrap().len(), 1);
+
+        assert!(file_clear(&path, 5).unwrap());
+        assert!(file_versions(&path).unwrap().is_empty());
+        // The journal is still there (clear hides, never drops states).
+        assert_eq!(HistoryFileImage::open_path(&path).unwrap().state_count(), 2);
+        assert!(file_verify(&path).unwrap().ok);
+        let _ = std::fs::remove_file(&path);
     }
 }

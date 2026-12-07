@@ -93,6 +93,7 @@ fn main() {
             patch: None,
         }],
         events: vec![HistoryEvent {
+            schema: csim_core::history::EVENT_SCHEMA_VERSION,
             at_ms: 0,
             kind: csim_core::history::EventKind::Open,
             label: "open".into(),

@@ -595,11 +595,19 @@ impl Sim for Session {
     }
 
     fn save_circuit(&mut self, path: &str, document: &serde_json::Value) -> SaveResult {
-        // One shared implementation: parse → canonicalize → atomic write
-        // (autosave uses the same path, so bytes are identical). Validation
-        // problems do NOT block the write — they ride back as warnings, so a
-        // mid-edit draft is never lost (the last clean save stays in history).
-        match format::save_json_atomic(path, document) {
+        self.save_circuit_with_mode(path, document, false)
+    }
+
+    fn save_circuit_with_mode(
+        &mut self,
+        path: &str,
+        document: &serde_json::Value,
+        autosave: bool,
+    ) -> SaveResult {
+        // One shared implementation: parse → seal → append to the history
+        // container. Validation problems do NOT block the write — they ride
+        // back as warnings, so a mid-edit draft is never lost.
+        match format::save_history_atomic_with_mode(path, document, autosave) {
             Ok(warnings) => SaveResult {
                 ok: true,
                 errors: warnings,

@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type DragEvent,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { PULSE_MS } from "./sim/pulses";
 import AppHeader from "./components/AppHeader";
 import StressCanvas from "./components/StressCanvas";
@@ -74,7 +75,7 @@ import {
   openCircuitFile,
   pickSavePath,
   saveImageFile,
-  readFileText,
+  readCircuitText,
   renameCircuitFile,
   saveTextFile,
   siblingPath,
@@ -136,6 +137,9 @@ function realPathOf(path: string | null): string | null {
  * editing becomes one history entry; an explicit Save always makes a new one.
  */
 const VERSION_COALESCE_MS = 60_000;
+
+/** Soft threshold for the "history is large" compaction warning. */
+const COMPACT_WARN_BYTES = 16 * 1024 * 1024;
 
 /**
  * Width of the version-history drawer (UI_OVERHAUL §34). The canvas preview
@@ -448,6 +452,8 @@ export default function App() {
   const guardCloseRef = useRef<(() => Promise<boolean>) | null>(null);
   const autosaveFileRef = useRef(autosaveFileOn);
   const undoLabelRef = useRef<string | null>(null);
+  /** Warn about a large history once per session, not on every save. */
+  const compactWarnedRef = useRef(false);
   const docKeyRef = useRef(newDocKey());
   const recoveryKeyRef = useRef<string | null>(null);
   /** Size+mtime we last wrote, for the external-change guard. */
@@ -490,12 +496,17 @@ export default function App() {
   const takeVersion = useCallback(
     async (coalesceMs: number) => {
       const d = docRef.current;
+      const target = historyTarget();
+      // A saved document keeps its history inside the binary `.csx` itself
+      // (Rust appends the state on the same save). Only unnamed/browser
+      // documents need the scratch store.
+      if (target.path !== null) return;
       try {
         // Pass the live data object: both history backends serialize it
         // synchronously at the call boundary, so the old toJson→parse
         // round-trip only doubled the work on large memory images.
         await historyStore().snapshot(
-          historyTarget(),
+          target,
           d.data,
           undoLabelRef.current ?? "Edit",
           Date.now(),
@@ -932,6 +943,16 @@ export default function App() {
           // Record the write even if newer edits exist: the file's on-disk stat
           // is ours, which is what the external-change guard must compare to.
           void recordWriteStat(path);
+          if (!compactWarnedRef.current) {
+            void statFile(path).then((stat) => {
+              if (stat !== null && stat.size >= COMPACT_WARN_BYTES) {
+                compactWarnedRef.current = true;
+                toast(
+                  "This file's history is getting large — use Version history ▸ Compact to shrink it (a .csx.backup is kept).",
+                );
+              }
+            });
+          }
           // The engine writes even when the document fails validation — losing a
           // draft is worse than saving one — and reports the problems as
           // warnings, so this says "saved" and names them (the previous clean
@@ -1154,7 +1175,7 @@ export default function App() {
           }
         }
         const revision = d.revision;
-        const res = await sim.save(d, realPath);
+        const res = await sim.save(d, realPath, true);
         if (!res.ok) {
           setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
           return;
@@ -1442,16 +1463,18 @@ export default function App() {
       const version = versions.find((v) => v.id === id);
       const label =
         version?.label !== undefined && version.label !== "" ? version.label : "version";
-      try {
-        await historyStore().snapshot(
-          target,
-          JSON.parse(text) as unknown,
-          `Restored ${label}`,
-          Date.now(),
-          0,
-        );
-      } catch {
-        /* best-effort */
+      if (target.path === null) {
+        try {
+          await historyStore().snapshot(
+            target,
+            JSON.parse(text) as unknown,
+            `Restored ${label}`,
+            Date.now(),
+            0,
+          );
+        } catch {
+          /* best-effort */
+        }
       }
       // Comes back dirty: the snapshot is unsaved work until the next save.
       restored.markDirty();
@@ -1476,6 +1499,46 @@ export default function App() {
     [historyTarget, refreshHistory],
   );
 
+  const verifyHistory = useCallback(async () => {
+    const path = realPathOf(filePathRef.current);
+    if (path === null) {
+      toast("Verify needs a saved file — use File ▸ Save first");
+      return;
+    }
+    try {
+      const report = await invoke<{
+        ok: boolean;
+        states: number;
+        events: number;
+        blocks: number;
+        errors: string[];
+        recovered: boolean;
+      }>("history_verify", { path });
+      toast(
+        report.ok
+          ? `History verified: ${report.states} states, ${report.events} events${report.recovered ? " (recovered tail)" : ""}`
+          : `History problem: ${report.errors[0] ?? "unknown error"}`,
+      );
+    } catch (err) {
+      toast(`Could not verify history: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [toast]);
+
+  const compactHistory = useCallback(async () => {
+    const path = realPathOf(filePathRef.current);
+    if (path === null) {
+      toast("Compaction needs a saved file — use File ▸ Save first");
+      return;
+    }
+    try {
+      const backup = await invoke<string>("history_compact", { path });
+      toast(`History compacted (backup: ${baseName(backup)})`);
+      await refreshHistory();
+    } catch (err) {
+      toast(`Could not compact history: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [refreshHistory, toast]);
+
   const clearHistory = useCallback(async () => {
     if (!window.confirm("Delete this file's version history? The file itself is not affected.")) {
       return;
@@ -1498,7 +1561,7 @@ export default function App() {
     // exactly like Open does — ask first (the tester found this surprising).
     if (!confirmDiscard()) return;
     try {
-      const text = await readFileText(path);
+      const text = await readCircuitText(path);
       const reloaded = initDoc(CircuitDocument.fromJson(text));
       adoptDoc(reloaded, path);
       void sim.loadFromPath(reloaded, path);
@@ -2619,6 +2682,8 @@ export default function App() {
               onRename={renameVersion}
               onClose={closeHistory}
               onNotify={toast}
+              onVerify={() => void verifyHistory()}
+              onCompact={() => void compactHistory()}
             />
           </div>
         )}

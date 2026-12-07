@@ -4897,3 +4897,16 @@ body.resizing-panel * {
     transition-duration: 0.01ms !important;
   }
 }
+
+.history-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.history-action {
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--fs-xs);
+  box-shadow: none;
+}

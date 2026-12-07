@@ -137,6 +137,7 @@ fn deep_metadata_and_every_event_kind_round_trip() {
     ]
     .into_iter()
     .map(|(label, kind, at)| HistoryEvent {
+        schema: csim_core::history::EVENT_SCHEMA_VERSION,
         at_ms: at,
         kind,
         label: label.into(),
@@ -415,6 +416,7 @@ fn json_debug_round_trip_includes_metadata_and_events() {
             .collect(),
     );
     j.events.push(HistoryEvent {
+        schema: csim_core::history::EVENT_SCHEMA_VERSION,
         at_ms: 7,
         kind: EventKind::Migration,
         label: "json -> binary".into(),

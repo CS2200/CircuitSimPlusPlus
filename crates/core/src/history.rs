@@ -1,11 +1,11 @@
-//! History journal prototype — Rust implementation of the hard saving path.
+//! History journal: schema-aware document diffs and the payload codec.
 //!
-//! This is the production-side home for the history-file experiment described
-//! in `docs/history-file-prototype.md`: schema-aware document diffs, the
-//! schema-specific binary codec, and zstd-compressed one-file encoding. The
-//! TypeScript code under `frontend/src/model/history*.ts` remains the research
-//! harness; the app should call this module rather than reimplement the format
-//! in the renderer.
+//! This module owns the document patch model, the state/event/keyframe
+//! structures, and the schema-specific payload encoding (payload v1). The
+//! production frame container in [`crate::history_file`] wraps these payloads
+//! in CRC-checked, hash-chained, append-only frames. The TypeScript code under
+//! `frontend/src/model/history*.ts` remains the research harness; the app calls
+//! this Rust module rather than reimplementing the format in the renderer.
 //!
 //! The format is deliberately self-contained and versioned. A journal is a base
 //! [`Document`] plus states whose patches apply to their parent, undo/redo and
@@ -23,15 +23,43 @@ use crate::format::{
     FORMAT_VERSION,
 };
 
-/// On-disk history container magic/version.
+/// On-disk history container magic/version (legacy single-blob wrapper; the
+/// production frame container lives in [`crate::history_file`]).
 const FILE_MAGIC: &[u8; 4] = b"CSXH";
 const FILE_VERSION: u8 = 1;
-/// Binary payload schema version (separate from the `.csx` format version).
-const BINARY_VERSION: u8 = 2;
+/// Binary payload schema version (separate from the `.csx` format version and
+/// from the container version). The first shipped payload is **v1**.
+pub const PAYLOAD_VERSION: u8 = 1;
+/// Backwards-compatible alias used by the prototype codec.
+const BINARY_VERSION: u8 = PAYLOAD_VERSION;
 /// Default zstd level for the interactive path.
 pub const DEFAULT_ZSTD_LEVEL: i32 = 12;
 /// Array diff quadratic-work cap; larger changes fall back to a replacement run.
 const LCS_LIMIT: usize = 1_000_000;
+
+// -----------------------------------------------------------------------------
+// Untrusted-input limits
+// -----------------------------------------------------------------------------
+//
+// A history file is student-controlled. Every count, length and depth read from
+// disk must be bounded before it drives an allocation or recursion.
+
+/// Largest accepted string in a payload.
+pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// Largest accepted metadata/attrs JSON tree (serialized bytes).
+pub const MAX_JSON_BYTES: usize = 4 << 20;
+/// Largest accepted JSON nesting depth.
+pub const MAX_JSON_DEPTH: usize = 64;
+/// Largest accepted JSON array/object member count.
+pub const MAX_JSON_ITEMS: usize = 1_000_000;
+/// Largest accepted journal state count.
+pub const MAX_STATES: usize = 1_000_000;
+/// Largest accepted journal event count.
+pub const MAX_EVENTS: usize = 1_000_000;
+/// Largest accepted per-event metadata object.
+pub const MAX_EVENT_META_BYTES: usize = 64 << 10;
+/// Largest accepted document/circuit array count.
+pub const MAX_DOCUMENT_ITEMS: usize = 1_000_000;
 
 #[derive(Debug, Error)]
 pub enum HistoryError {
@@ -116,6 +144,11 @@ pub enum ArrayOp<T, P> {
     Add(Vec<T>),
 }
 
+/// The provenance event registry.
+///
+/// Numeric codes are part of payload v1 and must never be reused. Unknown
+/// optional codes survive a round-trip as [`EventKind::Other`] so a newer file
+/// can pass through an older reader without losing its hidden events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     Commit,
@@ -123,8 +156,110 @@ pub enum EventKind {
     Redo,
     Open,
     Close,
-    /// Old JSON-based file converted to this binary history container.
+    /// Old JSON-based (or older binary) file converted to this container.
     Migration,
+    Save,
+    Autosave,
+    Recovery,
+    Import,
+    Export,
+    Compaction,
+    Copy,
+    Fork,
+    Rename,
+    Move,
+    Submission,
+    Seal,
+    /// An event kind this reader does not know. Preserved verbatim.
+    Other(u8),
+}
+
+impl EventKind {
+    /// Stable payload-v1 wire code.
+    pub fn code(self) -> u8 {
+        match self {
+            EventKind::Commit => 0,
+            EventKind::Undo => 1,
+            EventKind::Redo => 2,
+            EventKind::Open => 3,
+            EventKind::Close => 4,
+            EventKind::Migration => 5,
+            EventKind::Save => 6,
+            EventKind::Autosave => 7,
+            EventKind::Recovery => 8,
+            EventKind::Import => 9,
+            EventKind::Export => 10,
+            EventKind::Compaction => 11,
+            EventKind::Copy => 12,
+            EventKind::Fork => 13,
+            EventKind::Rename => 14,
+            EventKind::Move => 15,
+            EventKind::Submission => 16,
+            EventKind::Seal => 17,
+            EventKind::Other(code) => code,
+        }
+    }
+
+    /// Decode a wire code; unrecognised codes become [`EventKind::Other`].
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            0 => EventKind::Commit,
+            1 => EventKind::Undo,
+            2 => EventKind::Redo,
+            3 => EventKind::Open,
+            4 => EventKind::Close,
+            5 => EventKind::Migration,
+            6 => EventKind::Save,
+            7 => EventKind::Autosave,
+            8 => EventKind::Recovery,
+            9 => EventKind::Import,
+            10 => EventKind::Export,
+            11 => EventKind::Compaction,
+            12 => EventKind::Copy,
+            13 => EventKind::Fork,
+            14 => EventKind::Rename,
+            15 => EventKind::Move,
+            16 => EventKind::Submission,
+            17 => EventKind::Seal,
+            other => EventKind::Other(other),
+        }
+    }
+
+    /// Lower-case registry name for viewers and diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            EventKind::Commit => "commit",
+            EventKind::Undo => "undo",
+            EventKind::Redo => "redo",
+            EventKind::Open => "open",
+            EventKind::Close => "close",
+            EventKind::Migration => "migration",
+            EventKind::Save => "save",
+            EventKind::Autosave => "autosave",
+            EventKind::Recovery => "recovery",
+            EventKind::Import => "import",
+            EventKind::Export => "export",
+            EventKind::Compaction => "compaction",
+            EventKind::Copy => "copy",
+            EventKind::Fork => "fork",
+            EventKind::Rename => "rename",
+            EventKind::Move => "move",
+            EventKind::Submission => "submission",
+            EventKind::Seal => "seal",
+            EventKind::Other(_) => "other",
+        }
+    }
+}
+
+/// Schema version stamped on newly written events.
+pub const EVENT_SCHEMA_VERSION: u16 = 1;
+
+fn default_event_schema() -> u16 {
+    EVENT_SCHEMA_VERSION
+}
+
+fn is_default_event_schema(value: &u16) -> bool {
+    *value == EVENT_SCHEMA_VERSION
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,11 +274,19 @@ pub struct HistoryState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEvent {
+    /// Event schema version. New events are stamped with
+    /// [`EVENT_SCHEMA_VERSION`]; readers accept older ones.
+    #[serde(
+        default = "default_event_schema",
+        skip_serializing_if = "is_default_event_schema"
+    )]
+    pub schema: u16,
     pub at_ms: u64,
     pub kind: EventKind,
     pub label: String,
     pub state: usize,
     /// Arbitrary event details (migration source/version, staff note, …).
+    /// Bounded on read/write (see the `MAX_*` constants).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<Map<String, Json>>,
 }
@@ -166,6 +309,18 @@ pub struct HistoryJournal {
     /// details). Kept out of the document so it never affects `.csx` semantics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Json>>,
+}
+
+/// One append-only history block: a base document (first block only), a run of
+/// sequential states, and the events recorded alongside them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryBlock {
+    /// The id the first state must have; ids are sequential within a block.
+    pub first_state: usize,
+    /// Present only on the first block (state 0): the journal's root document.
+    pub base: Option<Document>,
+    pub states: Vec<HistoryState>,
+    pub events: Vec<HistoryEvent>,
 }
 
 // -----------------------------------------------------------------------------
@@ -662,6 +817,7 @@ impl HistoryRecorder {
             patch: Some(patch),
         });
         self.journal.events.push(HistoryEvent {
+            schema: EVENT_SCHEMA_VERSION,
             at_ms,
             kind: EventKind::Commit,
             label,
@@ -704,6 +860,7 @@ impl HistoryRecorder {
         self.journal.head = *self.path.last().unwrap();
         self.current = reconstruct(&self.journal, self.journal.head)?;
         self.journal.events.push(HistoryEvent {
+            schema: EVENT_SCHEMA_VERSION,
             at_ms,
             kind: EventKind::Undo,
             label: label.into(),
@@ -722,6 +879,7 @@ impl HistoryRecorder {
         self.journal.head = target;
         self.current = reconstruct(&self.journal, target)?;
         self.journal.events.push(HistoryEvent {
+            schema: EVENT_SCHEMA_VERSION,
             at_ms,
             kind: EventKind::Redo,
             label: label.into(),
@@ -741,6 +899,7 @@ impl HistoryRecorder {
         meta: Option<Map<String, Json>>,
     ) {
         self.journal.events.push(HistoryEvent {
+            schema: EVENT_SCHEMA_VERSION,
             at_ms,
             kind,
             label: label.into(),
@@ -850,25 +1009,43 @@ impl<'a> Reader<'a> {
     }
 
     fn f64(&mut self) -> Result<f64, HistoryError> {
+        let end = self
+            .pos
+            .checked_add(8)
+            .ok_or_else(|| HistoryError::Format("f64 offset overflow".into()))?;
         let bytes = self
             .buf
-            .get(self.pos..self.pos + 8)
+            .get(self.pos..end)
             .ok_or_else(|| HistoryError::Format("truncated f64".into()))?;
-        self.pos += 8;
+        self.pos = end;
         let mut arr = [0u8; 8];
         arr.copy_from_slice(bytes);
         Ok(f64::from_le_bytes(arr))
     }
 
     fn str(&mut self) -> Result<String, HistoryError> {
-        let n = self.vu()? as usize;
+        let n = usize::try_from(self.vu()?)
+            .map_err(|_| HistoryError::Format("string length does not fit usize".into()))?;
+        if n > MAX_STRING_BYTES {
+            return Err(HistoryError::Format(format!(
+                "history string is too large ({n} bytes)"
+            )));
+        }
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| HistoryError::Format("string length overflow".into()))?;
         let bytes = self
             .buf
-            .get(self.pos..self.pos + n)
+            .get(self.pos..end)
             .ok_or_else(|| HistoryError::Format("truncated string".into()))?;
-        self.pos += n;
+        self.pos = end;
         String::from_utf8(bytes.to_vec())
             .map_err(|_| HistoryError::Format("history string is not UTF-8".into()))
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos == self.buf.len()
     }
 }
 
@@ -1096,6 +1273,41 @@ impl StringTable {
     fn build(journal: &HistoryJournal) -> Result<Self, HistoryError> {
         let mut counts = BTreeMap::new();
         collect_journal_strings(journal, &mut counts);
+        Self::from_counts(counts)
+    }
+
+    fn build_parts(
+        base: Option<&Document>,
+        states: &[HistoryState],
+        events: &[HistoryEvent],
+        documents: &[&Document],
+    ) -> Result<Self, HistoryError> {
+        let mut counts = BTreeMap::new();
+        if let Some(base) = base {
+            collect_document_strings(base, &mut counts);
+        }
+        for state in states {
+            collect_string(&state.label, &mut counts);
+            if let Some(patch) = &state.patch {
+                collect_document_patch_strings(patch, &mut counts);
+            }
+        }
+        for event in events {
+            collect_string(&event.label, &mut counts);
+            if let Some(meta) = &event.meta {
+                collect_map_strings(meta, &mut counts);
+            }
+        }
+        for document in documents {
+            collect_document_strings(document, &mut counts);
+        }
+        Self::from_counts(counts)
+    }
+
+    fn from_counts(counts: BTreeMap<String, usize>) -> Result<Self, HistoryError> {
+        if counts.len() > MAX_JSON_ITEMS {
+            return Err(HistoryError::Format("too many distinct strings".into()));
+        }
         let mut entries: Vec<(String, usize)> = counts.into_iter().collect();
         entries.sort_by(|(a, ac), (b, bc)| bc.cmp(ac).then_with(|| a.cmp(b)));
         let strings: Vec<String> = entries.into_iter().map(|(s, _)| s).collect();
@@ -1115,8 +1327,8 @@ impl StringTable {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Vec<String>, HistoryError> {
-        let n = r.vu()? as usize;
-        let mut strings = Vec::with_capacity(n);
+        let n = read_count(r, MAX_JSON_ITEMS, "strings")?;
+        let mut strings = Vec::with_capacity(n.min(4096));
         for _ in 0..n {
             strings.push(r.str()?);
         }
@@ -1138,10 +1350,21 @@ impl StringTable {
 
 fn read_string(table: &[String], r: &mut Reader<'_>) -> Result<String, HistoryError> {
     let i = r.vu()? as usize;
-    table
-        .get(i)
-        .cloned()
-        .ok_or_else(|| HistoryError::Format("string index out of range".into()))
+    table.get(i).cloned().ok_or_else(|| {
+        HistoryError::Format(format!(
+            "string index {i} out of range (table has {})",
+            table.len()
+        ))
+    })
+}
+
+fn read_count(r: &mut Reader<'_>, max: usize, what: &str) -> Result<usize, HistoryError> {
+    let n = usize::try_from(r.vu()?)
+        .map_err(|_| HistoryError::Format(format!("{what} count does not fit usize")))?;
+    if n > max {
+        return Err(HistoryError::Format(format!("too many {what}: {n}")));
+    }
+    Ok(n)
 }
 
 fn write_optional_string(
@@ -1188,7 +1411,17 @@ fn read_id(table: &[String], r: &mut Reader<'_>) -> Result<String, HistoryError>
     })
 }
 
-fn write_json(table: &StringTable, w: &mut Writer, value: &Json) -> Result<(), HistoryError> {
+fn write_json_at(
+    table: &StringTable,
+    w: &mut Writer,
+    value: &Json,
+    depth: usize,
+) -> Result<(), HistoryError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(HistoryError::Format(format!(
+            "metadata nesting exceeds {MAX_JSON_DEPTH}"
+        )));
+    }
     match value {
         Json::Null => w.u8(0),
         Json::Bool(false) => w.u8(1),
@@ -1208,17 +1441,23 @@ fn write_json(table: &StringTable, w: &mut Writer, value: &Json) -> Result<(), H
             }
         }
         Json::String(s) => {
+            if s.len() > MAX_STRING_BYTES {
+                return Err(HistoryError::Format("metadata string is too large".into()));
+            }
             w.u8(6);
             table.write_required(w, s)?;
         }
         Json::Array(items) => {
+            if items.len() > MAX_JSON_ITEMS {
+                return Err(HistoryError::Format("metadata array is too large".into()));
+            }
             w.u8(7);
             w.vu(items.len() as u64);
             for item in items {
-                write_json(table, w, item)?;
+                write_json_at(table, w, item, depth + 1)?;
             }
         }
-        Json::Object(map) => write_json_map(table, w, map)?,
+        Json::Object(map) => write_json_map_at(table, w, map, depth + 1)?,
     }
     Ok(())
 }
@@ -1228,16 +1467,50 @@ fn write_json_map(
     w: &mut Writer,
     map: &Map<String, Json>,
 ) -> Result<(), HistoryError> {
+    let start = w.buf.len();
+    write_json_map_at(table, w, map, 1)?;
+    if w.buf.len().saturating_sub(start) > MAX_JSON_BYTES {
+        return Err(HistoryError::Format("metadata is too large".into()));
+    }
+    Ok(())
+}
+
+fn write_json_map_at(
+    table: &StringTable,
+    w: &mut Writer,
+    map: &Map<String, Json>,
+    depth: usize,
+) -> Result<(), HistoryError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(HistoryError::Format(format!(
+            "metadata nesting exceeds {MAX_JSON_DEPTH}"
+        )));
+    }
+    if map.len() > MAX_JSON_ITEMS {
+        return Err(HistoryError::Format("metadata object is too large".into()));
+    }
     w.u8(8);
     w.vu(map.len() as u64);
     for (key, value) in map {
+        if key.len() > MAX_STRING_BYTES {
+            return Err(HistoryError::Format("metadata key is too large".into()));
+        }
         table.write_required(w, key)?;
-        write_json(table, w, value)?;
+        write_json_at(table, w, value, depth + 1)?;
     }
     Ok(())
 }
 
 fn read_json(table: &[String], r: &mut Reader<'_>) -> Result<Json, HistoryError> {
+    read_json_at(table, r, 0)
+}
+
+fn read_json_at(table: &[String], r: &mut Reader<'_>, depth: usize) -> Result<Json, HistoryError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(HistoryError::Format(format!(
+            "metadata nesting exceeds {MAX_JSON_DEPTH}"
+        )));
+    }
     Ok(match r.u8()? {
         0 => Json::Null,
         1 => Json::Bool(false),
@@ -1250,19 +1523,27 @@ fn read_json(table: &[String], r: &mut Reader<'_>) -> Result<Json, HistoryError>
         ),
         6 => Json::String(read_string(table, r)?),
         7 => {
-            let n = r.vu()? as usize;
-            let mut items = Vec::with_capacity(n);
+            let n = usize::try_from(r.vu()?)
+                .map_err(|_| HistoryError::Format("array length does not fit usize".into()))?;
+            if n > MAX_JSON_ITEMS {
+                return Err(HistoryError::Format("metadata array is too large".into()));
+            }
+            let mut items = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
-                items.push(read_json(table, r)?);
+                items.push(read_json_at(table, r, depth + 1)?);
             }
             Json::Array(items)
         }
         8 => {
-            let n = r.vu()? as usize;
+            let n = usize::try_from(r.vu()?)
+                .map_err(|_| HistoryError::Format("object length does not fit usize".into()))?;
+            if n > MAX_JSON_ITEMS {
+                return Err(HistoryError::Format("metadata object is too large".into()));
+            }
             let mut map = Map::new();
             for _ in 0..n {
                 let key = read_string(table, r)?;
-                map.insert(key, read_json(table, r)?);
+                map.insert(key, read_json_at(table, r, depth + 1)?);
             }
             Json::Object(map)
         }
@@ -1361,8 +1642,8 @@ fn write_points(w: &mut Writer, points: &[[f64; 2]]) {
 }
 
 fn read_points(r: &mut Reader<'_>) -> Result<Vec<[f64; 2]>, HistoryError> {
-    let n = r.vu()? as usize;
-    let mut points = Vec::with_capacity(n);
+    let n = read_count(r, MAX_DOCUMENT_ITEMS, "points")?;
+    let mut points = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         points.push([read_coord(r)?, read_coord(r)?]);
     }
@@ -1510,13 +1791,13 @@ fn write_circuit(
 
 fn read_circuit(table: &[String], r: &mut Reader<'_>) -> Result<Circuit, HistoryError> {
     let name = read_string(table, r)?;
-    let n_comp = r.vu()? as usize;
-    let mut components = Vec::with_capacity(n_comp);
+    let n_comp = read_count(r, MAX_DOCUMENT_ITEMS, "components")?;
+    let mut components = Vec::with_capacity(n_comp.min(16384));
     for _ in 0..n_comp {
         components.push(read_component(table, r)?);
     }
-    let n_wire = r.vu()? as usize;
-    let mut wires = Vec::with_capacity(n_wire);
+    let n_wire = read_count(r, MAX_DOCUMENT_ITEMS, "wires")?;
+    let mut wires = Vec::with_capacity(n_wire.min(16384));
     for _ in 0..n_wire {
         wires.push(read_wire(table, r)?);
     }
@@ -1548,8 +1829,8 @@ fn read_document(table: &[String], r: &mut Reader<'_>) -> Result<Document, Histo
     let digest = read_string(table, r)?;
     let clock_hz = r.vu()?;
     let delay_table = read_string(table, r)?;
-    let n = r.vu()? as usize;
-    let mut circuits = Vec::with_capacity(n);
+    let n = read_count(r, MAX_DOCUMENT_ITEMS, "circuits")?;
+    let mut circuits = Vec::with_capacity(n.min(1024));
     for _ in 0..n {
         circuits.push(read_circuit(table, r)?);
     }
@@ -1813,23 +2094,23 @@ fn read_array_ops<T, P>(
     read_item: impl Fn(&[String], &mut Reader<'_>) -> Result<T, HistoryError>,
     read_patch: impl Fn(&[String], &mut Reader<'_>) -> Result<P, HistoryError>,
 ) -> Result<Vec<ArrayOp<T, P>>, HistoryError> {
-    let n = r.vu()? as usize;
-    let mut ops = Vec::with_capacity(n);
+    let n = read_count(r, MAX_DOCUMENT_ITEMS, "array operations")?;
+    let mut ops = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         match r.u8()? {
             0 => ops.push(ArrayOp::Equal(r.vu()? as usize)),
             1 => ops.push(ArrayOp::Delete(r.vu()? as usize)),
             2 => {
-                let count = r.vu()? as usize;
-                let mut items = Vec::with_capacity(count);
+                let count = read_count(r, MAX_DOCUMENT_ITEMS, "inserted items")?;
+                let mut items = Vec::with_capacity(count.min(4096));
                 for _ in 0..count {
                     items.push(read_item(table, r)?);
                 }
                 ops.push(ArrayOp::Add(items));
             }
             3 => {
-                let count = r.vu()? as usize;
-                let mut patches = Vec::with_capacity(count);
+                let count = read_count(r, MAX_DOCUMENT_ITEMS, "modified items")?;
+                let mut patches = Vec::with_capacity(count.min(4096));
                 for _ in 0..count {
                     patches.push(if r.u8()? == 0 {
                         None
@@ -1981,27 +2262,220 @@ fn read_document_patch(
     })
 }
 
+fn check_event_meta(meta: &Map<String, Json>) -> Result<(), HistoryError> {
+    let len = serde_json::to_vec(meta)?.len();
+    if len > MAX_EVENT_META_BYTES {
+        return Err(HistoryError::Format(format!(
+            "event metadata is too large ({len} bytes)"
+        )));
+    }
+    Ok(())
+}
+
 fn write_event_kind(w: &mut Writer, kind: EventKind) {
-    w.u8(match kind {
-        EventKind::Commit => 0,
-        EventKind::Undo => 1,
-        EventKind::Redo => 2,
-        EventKind::Open => 3,
-        EventKind::Close => 4,
-        EventKind::Migration => 5,
-    });
+    w.u8(kind.code());
 }
 
 fn read_event_kind(r: &mut Reader<'_>) -> Result<EventKind, HistoryError> {
-    Ok(match r.u8()? {
-        0 => EventKind::Commit,
-        1 => EventKind::Undo,
-        2 => EventKind::Redo,
-        3 => EventKind::Open,
-        4 => EventKind::Close,
-        5 => EventKind::Migration,
-        v => return Err(HistoryError::Format(format!("invalid event kind {v}"))),
+    Ok(EventKind::from_code(r.u8()?))
+}
+
+fn check_payload_version(version: u8) -> Result<(), HistoryError> {
+    if version == PAYLOAD_VERSION {
+        Ok(())
+    } else {
+        Err(HistoryError::Format(format!(
+            "unsupported history payload version {version} (this build reads v{PAYLOAD_VERSION})"
+        )))
+    }
+}
+
+/// Encode one document (the current snapshot or a keyframe) with its own
+/// string table. The payload starts with the schema version so it can be
+/// converted independently of the enclosing container.
+pub fn encode_document_payload(document: &Document) -> Result<Vec<u8>, HistoryError> {
+    let table = StringTable::build_parts(Some(document), &[], &[], &[])?;
+    let mut w = Writer::new();
+    w.u8(PAYLOAD_VERSION);
+    table.write(&mut w);
+    write_document(&table, &mut w, document)?;
+    Ok(w.finish())
+}
+
+/// Decode a standalone document payload produced by
+/// [`encode_document_payload`].
+pub fn decode_document_payload(bytes: &[u8]) -> Result<Document, HistoryError> {
+    let mut r = Reader::new(bytes);
+    check_payload_version(r.u8()?)?;
+    let table = StringTable::read(&mut r)?;
+    let document = read_document(&table, &mut r)?;
+    if !r.at_end() {
+        return Err(HistoryError::Format(
+            "trailing bytes after document payload".into(),
+        ));
+    }
+    Ok(document)
+}
+
+/// Encode one append-only history block.
+pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryError> {
+    if block.states.len() > MAX_STATES || block.events.len() > MAX_EVENTS {
+        return Err(HistoryError::Format("history block is too large".into()));
+    }
+    for (offset, state) in block.states.iter().enumerate() {
+        let expected = block
+            .first_state
+            .checked_add(offset)
+            .ok_or_else(|| HistoryError::Format("history state id overflow".into()))?;
+        if state.id != expected {
+            return Err(HistoryError::Format(format!(
+                "history block state {} is not sequential (expected {expected})",
+                state.id
+            )));
+        }
+    }
+    let table = StringTable::build_parts(block.base.as_ref(), &block.states, &block.events, &[])?;
+    let mut w = Writer::new();
+    w.u8(PAYLOAD_VERSION);
+    table.write(&mut w);
+    w.vu(block.first_state as u64);
+    match &block.base {
+        Some(document) => {
+            w.u8(1);
+            write_document(&table, &mut w, document)?;
+        }
+        None => w.u8(0),
+    }
+    w.vu(block.states.len() as u64);
+    for state in &block.states {
+        w.vu(state.at_ms);
+        table.write_required(&mut w, &state.label)?;
+        match state.parent {
+            Some(parent) => {
+                w.u8(1);
+                w.vu(parent as u64);
+            }
+            None => w.u8(0),
+        }
+        match &state.patch {
+            Some(patch) => {
+                w.u8(1);
+                write_document_patch(&table, &mut w, patch)?;
+            }
+            None => w.u8(0),
+        }
+    }
+    w.vu(block.events.len() as u64);
+    for event in &block.events {
+        w.vu(u64::from(event.schema));
+        w.vu(event.at_ms);
+        write_event_kind(&mut w, event.kind);
+        table.write_required(&mut w, &event.label)?;
+        w.vu(event.state as u64);
+        match &event.meta {
+            Some(meta) => {
+                check_event_meta(meta)?;
+                w.u8(1);
+                write_json_map(&table, &mut w, meta)?;
+            }
+            None => w.u8(0),
+        }
+    }
+    Ok(w.finish())
+}
+
+/// Decode one append-only history block.
+pub fn decode_history_block(bytes: &[u8]) -> Result<HistoryBlock, HistoryError> {
+    let mut r = Reader::new(bytes);
+    check_payload_version(r.u8()?)?;
+    let table = StringTable::read(&mut r)?;
+    let first_state = read_count(&mut r, MAX_STATES, "first state id")?;
+    let base = if r.u8()? == 0 {
+        None
+    } else {
+        Some(read_document(&table, &mut r)?)
+    };
+    let state_count = read_count(&mut r, MAX_STATES, "states")?;
+    let mut states = Vec::with_capacity(state_count.min(8192));
+    for offset in 0..state_count {
+        let id = first_state
+            .checked_add(offset)
+            .ok_or_else(|| HistoryError::Format("history state id overflow".into()))?;
+        let at_ms = r.vu()?;
+        let label = read_string(&table, &mut r)?;
+        let parent = if r.u8()? == 0 {
+            None
+        } else {
+            Some(read_count(&mut r, MAX_STATES, "parent state")?)
+        };
+        let patch = if r.u8()? == 0 {
+            None
+        } else {
+            Some(read_document_patch(&table, &mut r)?)
+        };
+        states.push(HistoryState {
+            id,
+            at_ms,
+            label,
+            parent,
+            patch,
+        });
+    }
+    let event_count = read_count(&mut r, MAX_EVENTS, "events")?;
+    let mut events = Vec::with_capacity(event_count.min(8192));
+    for _ in 0..event_count {
+        let schema = u16::try_from(r.vu()?)
+            .map_err(|_| HistoryError::Format("event schema does not fit u16".into()))?;
+        let at_ms = r.vu()?;
+        let kind = read_event_kind(&mut r)?;
+        let label = read_string(&table, &mut r)?;
+        let state = read_count(&mut r, MAX_STATES, "event state")?;
+        let meta = if r.u8()? == 0 {
+            None
+        } else {
+            Some(match read_json(&table, &mut r)? {
+                Json::Object(map) => {
+                    check_event_meta(&map)?;
+                    map
+                }
+                _ => return Err(HistoryError::Format("event meta is not an object".into())),
+            })
+        };
+        events.push(HistoryEvent {
+            schema,
+            at_ms,
+            kind,
+            label,
+            state,
+            meta,
+        });
+    }
+    if !r.at_end() {
+        return Err(HistoryError::Format(
+            "trailing bytes after history block".into(),
+        ));
+    }
+    Ok(HistoryBlock {
+        first_state,
+        base,
+        states,
+        events,
     })
+}
+
+/// Decode a journal payload of any supported version, running the forward
+/// converter chain (currently only v1 exists).
+pub fn decode_payload(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
+    let version = *bytes
+        .first()
+        .ok_or_else(|| HistoryError::Format("empty history payload".into()))?;
+    check_payload_version(version)?;
+    decode_binary(bytes)
+}
+
+/// The payload version inside a whole-journal payload.
+pub fn payload_version(bytes: &[u8]) -> Option<u8> {
+    bytes.first().copied()
 }
 
 /// Encode a journal as the schema-specific binary payload.
@@ -2039,11 +2513,13 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
     for event in &journal.events {
         w.sv(event.at_ms as i64 - event_at);
         event_at = event.at_ms as i64;
+        w.vu(u64::from(event.schema));
         write_event_kind(&mut w, event.kind);
         table.write_required(&mut w, &event.label)?;
         w.vu(event.state as u64);
         match &event.meta {
             Some(meta) => {
+                check_event_meta(meta)?;
                 w.u8(1);
                 write_json_map(&table, &mut w, meta)?;
             }
@@ -2084,8 +2560,8 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
     let table = StringTable::read(&mut r)?;
     let base = read_document(&table, &mut r)?;
 
-    let state_count = r.vu()? as usize;
-    let mut states = Vec::with_capacity(state_count);
+    let state_count = read_count(&mut r, MAX_STATES, "states")?;
+    let mut states = Vec::with_capacity(state_count.min(8192));
     let mut at = 0i64;
     for id in 0..state_count {
         at += r.sv()?;
@@ -2109,11 +2585,13 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
         });
     }
 
-    let event_count = r.vu()? as usize;
-    let mut events = Vec::with_capacity(event_count);
+    let event_count = read_count(&mut r, MAX_EVENTS, "events")?;
+    let mut events = Vec::with_capacity(event_count.min(8192));
     let mut event_at = 0i64;
     for _ in 0..event_count {
         event_at += r.sv()?;
+        let schema = u16::try_from(r.vu()?)
+            .map_err(|_| HistoryError::Format("event schema does not fit u16".into()))?;
         let kind = read_event_kind(&mut r)?;
         let label = read_string(&table, &mut r)?;
         let state = r.vu()? as usize;
@@ -2121,11 +2599,15 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
             None
         } else {
             Some(match read_json(&table, &mut r)? {
-                Json::Object(map) => map,
+                Json::Object(map) => {
+                    check_event_meta(&map)?;
+                    map
+                }
                 _ => return Err(HistoryError::Format("event meta is not an object".into())),
             })
         };
         events.push(HistoryEvent {
+            schema,
             at_ms: event_at as u64,
             kind,
             label,
@@ -2137,8 +2619,8 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
     let keyframes = if r.u8()? == 0 {
         None
     } else {
-        let n = r.vu()? as usize;
-        let mut keyframes = Vec::with_capacity(n);
+        let n = read_count(&mut r, MAX_STATES, "keyframes")?;
+        let mut keyframes = Vec::with_capacity(n.min(1024));
         for _ in 0..n {
             keyframes.push(HistoryKeyframe {
                 state: r.vu()? as usize,
@@ -2159,6 +2641,11 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
             }
         })
     };
+    if !r.at_end() {
+        return Err(HistoryError::Format(
+            "trailing bytes after history payload".into(),
+        ));
+    }
     Ok(HistoryJournal {
         base,
         states,
@@ -2404,6 +2891,7 @@ mod tests {
             ],
             events: vec![
                 HistoryEvent {
+                    schema: EVENT_SCHEMA_VERSION,
                     at_ms: 0,
                     kind: EventKind::Open,
                     label: "open".into(),
@@ -2411,6 +2899,7 @@ mod tests {
                     meta: None,
                 },
                 HistoryEvent {
+                    schema: EVENT_SCHEMA_VERSION,
                     at_ms: 10,
                     kind: EventKind::Commit,
                     label: "edit".into(),
@@ -2418,6 +2907,7 @@ mod tests {
                     meta: None,
                 },
                 HistoryEvent {
+                    schema: EVENT_SCHEMA_VERSION,
                     at_ms: 11,
                     kind: EventKind::Migration,
                     label: "v13 JSON -> history binary v2".into(),

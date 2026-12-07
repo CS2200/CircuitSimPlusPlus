@@ -458,6 +458,18 @@ pub trait Sim {
         unimplemented!("csim-core engine — BACKEND.md task B2")
     }
 
+    /// Save with an explicit autosave flag. Autosaves may reuse the previous
+    /// snapshot block so the history file does not grow by a full document on
+    /// every quiet flush. Defaults to a normal save for old implementations.
+    fn save_circuit_with_mode(
+        &mut self,
+        path: &str,
+        document: &serde_json::Value,
+        _autosave: bool,
+    ) -> SaveResult {
+        self.save_circuit(path, document)
+    }
+
     /// Run continuously at `hz` sim speed.
     fn play(&mut self, hz: u64) {
         unimplemented!("csim-core engine — BACKEND.md task B5/B6")

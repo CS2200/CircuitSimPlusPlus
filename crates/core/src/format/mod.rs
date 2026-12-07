@@ -397,6 +397,12 @@ pub struct JoinRef {
 /// v12 → v13 turns named wires into `wiring.tunnel` ports and retires
 /// `wire.name` (see [`tunnel_migration`]).
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
+    if crate::history_file::is_history_container(bytes) {
+        return match crate::history_file::open_document(bytes) {
+            Ok(document) => Ok(document.sealed()),
+            Err(error) => Err(vec![parse_error(format!("invalid history file: {error}"))]),
+        };
+    }
     let mut raw: Json = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
@@ -787,6 +793,37 @@ fn canonical_text(doc: &Document) -> String {
 ///
 /// The temp file lives in the target's own directory so the rename stays on
 /// one filesystem (rename is only atomic within one).
+/// Byte-oriented sibling of [`write_atomic`] for the binary history container.
+pub fn write_atomic_bytes(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let tmp: std::path::PathBuf = match dir {
+        Some(d) => d.join(temp_file_name(path)),
+        None => std::path::PathBuf::from(temp_file_name(path)),
+    };
+    let do_write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        Ok(())
+    };
+    if let Err(e) = do_write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(d) = dir {
+        if let Ok(f) = std::fs::File::open(d) {
+            let _ = f.sync_all();
+        }
+    }
+    Ok(())
+}
+
 pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
@@ -843,7 +880,80 @@ fn temp_file_name(path: &std::path::Path) -> String {
 /// draft, and the last *clean* save is still recoverable from version history.
 /// A document that does not even parse is refused outright, so a broken
 /// in-memory value can never clobber a good file with garbage.
-pub fn save_json_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>, Vec<LoadError>> {
+pub fn save_history_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>, Vec<LoadError>> {
+    save_history_atomic_with_mode(path, document, false)
+}
+
+/// [`save_history_atomic`] with the autosave flag: an autosave appends the new
+/// state but may leave the full-document snapshot block untouched.
+pub fn save_history_atomic_with_mode(
+    path: &str,
+    document: &Json,
+    autosave: bool,
+) -> Result<Vec<LoadError>, Vec<LoadError>> {
+    let doc: Document = serde_json::from_value(document.clone())
+        .map_err(|e| vec![parse_error(format!("invalid document: {e}"))])?;
+    let warnings = validate::validate(&doc);
+    let doc = doc.sealed();
+    let target = std::path::Path::new(path);
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    let io_error = |e: std::io::Error| {
+        vec![LoadError {
+            kind: LoadErrorKind::Io,
+            message: format!("{path}: {e}"),
+            circuit: String::new(),
+            comp_id: None,
+            wire_idx: None,
+        }]
+    };
+    let options = csim_history_options();
+    let mut image = if target.exists() {
+        let bytes = std::fs::read(target).map_err(io_error)?;
+        if crate::history_file::is_history_container(&bytes) {
+            crate::history_file::HistoryFileImage::open(bytes).map_err(|error| {
+                vec![parse_error(format!(
+                    "{path}: refusing to overwrite a damaged history file: {error}"
+                ))]
+            })?
+        } else {
+            // An old JSON circuit becomes the container's state 0, with a
+            // migration event. A file that is not a circuit at all starts a
+            // fresh history for the document being saved.
+            crate::history_file::from_json_bytes(&bytes, options, at_ms).unwrap_or_else(|_| {
+                crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
+            })
+        }
+    } else {
+        crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
+    };
+    image
+        .commit(&doc, "save", at_ms)
+        .map_err(|error| vec![parse_error(error.to_string())])?;
+    image
+        .save_to_path(target, autosave, at_ms)
+        .map_err(|error| io_error(std::io::Error::other(error.to_string())))?;
+    Ok(warnings)
+}
+
+fn csim_history_options() -> crate::history_file::FileOptions {
+    crate::history_file::FileOptions {
+        block_states: crate::history_file::DEFAULT_BLOCK_STATES,
+        keyframe_every: 0,
+        keyframe_gap_ms: 20 * 60 * 1000,
+        keyframe_max_states: 500,
+        keyframe_min_states: 1,
+    }
+}
+
+/// Debug-only JSON writer. The live save path is [`save_history_atomic`];
+/// no application command should call this.
+pub fn save_json_atomic_debug(
+    path: &str,
+    document: &Json,
+) -> Result<Vec<LoadError>, Vec<LoadError>> {
     let (text, warnings) = canonical_document_lenient(document)?;
     write_atomic(std::path::Path::new(path), &text).map_err(|e| {
         vec![LoadError {
@@ -1055,7 +1165,7 @@ mod tests {
     /// does not even parse is refused, so a broken in-memory value cannot
     /// clobber a good file with garbage.
     #[test]
-    fn save_json_atomic_writes_with_warnings_but_refuses_garbage() {
+    fn save_history_atomic_writes_with_warnings_but_refuses_garbage() {
         let dir = std::env::temp_dir().join(format!("csim-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("c.csx");
@@ -1064,9 +1174,9 @@ mod tests {
 
         // Unparseable (a foreign document): refused, target untouched.
         let garbage = serde_json::json!({ "format": "not-circuitsim" });
-        let errors = save_json_atomic(path.to_str().unwrap(), &garbage).unwrap_err();
+        let errors = save_history_atomic(path.to_str().unwrap(), &garbage).unwrap_err();
         assert!(!errors.is_empty());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
 
         // Parseable but invalid (an unnamed `wiring.pin`): written, reported.
         let mut draft = serde_json::to_value(sample_doc()).unwrap();
@@ -1074,13 +1184,17 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({ "id": "pin1", "type": "wiring.pin", "pos": [0, 0] }));
-        let warnings = save_json_atomic(path.to_str().unwrap(), &draft).unwrap();
+        let warnings = save_history_atomic(path.to_str().unwrap(), &draft).unwrap();
         assert!(!warnings.is_empty(), "the unnamed pin is reported");
         assert!(warnings[0].message.contains("wiring.pin"), "{warnings:?}");
-        // The draft DID reach the file.
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("wiring.pin"));
+        // The draft DID reach the file (as the binary snapshot).
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(crate::history_file::is_history_container(&bytes));
+        let saved = crate::history_file::open_document(&bytes).unwrap();
+        assert!(saved.circuits[0]
+            .components
+            .iter()
+            .any(|component| component.id == "pin1" && component.type_ == "wiring.pin"));
 
         // …while a history snapshot of the same draft is still refused (history
         // records clean states only).

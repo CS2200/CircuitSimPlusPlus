@@ -201,7 +201,7 @@ export interface CoreApi {
    * to it, and the file itself is not read.
    */
   loadCircuit(src: { path?: string; bytes?: Uint8Array }): Promise<LoadResult>;
-  saveCircuit(path: string, document: unknown): Promise<SaveResult>;
+  saveCircuit(path: string, document: unknown, autosave?: boolean): Promise<SaveResult>;
 
   play(hz: number): Promise<void>;
   pause(): Promise<void>;

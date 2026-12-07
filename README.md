@@ -20,6 +20,7 @@ CLI for Gradescope, and a Tauri + React desktop app.
 | [`docs/profiling.md`](docs/profiling.md) | Profiling/benchmarking the engine: perf, the probe, HEAD A/B, what's already optimized |
 | [`docs/optimization-backlog.md`](docs/optimization-backlog.md) | Parked higher-risk optimization ideas + current performance stats |
 | [`docs/history-file-prototype.md`](docs/history-file-prototype.md) | History-in-one-file prototype: patch journal, zstd measurements, container design |
+| [`docs/format-history.md`](docs/format-history.md) | Normative binary history container spec (container v1 / payload v1) |
 | [`docs/history-file-plan.md`](docs/history-file-plan.md) | History-file implementation plan: container, append, migrations, integration |
 | [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (v1.2) |
 | [`docs/releasing.md`](docs/releasing.md) | How releases are cut (public github.com mirror + CI; universal macOS) |

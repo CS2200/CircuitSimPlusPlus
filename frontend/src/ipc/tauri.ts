@@ -57,8 +57,8 @@ class TauriCore implements CoreApi {
     }).then(reapplyPrefs);
   }
 
-  saveCircuit(path: string, document: unknown): Promise<SaveResult> {
-    return invoke("save_circuit", { path, document });
+  saveCircuit(path: string, document: unknown, autosave = false): Promise<SaveResult> {
+    return invoke("save_circuit", { path, document, autosave });
   }
 
   play(hz: number): Promise<void> {

@@ -11,8 +11,8 @@ import { diffEntries, diffSummary, diffText, type VersionDiff } from "../model/v
  * version's name renames it in place. Nothing is applied until **Restore this
  * version** (up in the preview banner).
  *
- * History lives in the app data directory keyed by file path, so it does not
- * follow a file that is moved or renamed.
+ * For a saved document the history is stored inside the binary `.csx` itself,
+ * so it follows the file through a rename or move.
  */
 export default function HistoryDrawer({
   versions,
@@ -23,6 +23,8 @@ export default function HistoryDrawer({
   onRename,
   onClose,
   onNotify,
+  onVerify,
+  onCompact,
 }: {
   versions: VersionMeta[];
   selectedId: string | null;
@@ -34,6 +36,10 @@ export default function HistoryDrawer({
   onClose: () => void;
   /** Toast line (the copy outcome). */
   onNotify?: (message: string) => void;
+  /** Check the saved file's frame checksums/hash chain. */
+  onVerify?: () => void;
+  /** Rewrite/compact the saved file, keeping a `.csx.backup`. */
+  onCompact?: () => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -70,9 +76,21 @@ export default function HistoryDrawer({
     <aside className="history-drawer" aria-label="Version history">
       <header className="history-head">
         <h2>Version history</h2>
-        <button className="icon-btn" aria-label="Close version history" onClick={onClose}>
-          ×
-        </button>
+        <div className="history-head-actions">
+          {onVerify && (
+            <button className="history-action" onClick={onVerify}>
+              Verify
+            </button>
+          )}
+          {onCompact && (
+            <button className="history-action" onClick={onCompact}>
+              Compact
+            </button>
+          )}
+          <button className="icon-btn" aria-label="Close version history" onClick={onClose}>
+            ×
+          </button>
+        </div>
       </header>
 
       <ul className="history-list">

@@ -6,6 +6,13 @@
 > **v13 tunnel design:** [`format-v13-tunnels.md`](format-v13-tunnels.md)
 > describes the first-class tunnel-port model implemented by this version.
 
+> **Live container:** the saved `.csx` is now a binary append-only history
+> container (magic `CSXH`). The JSON schema below is the document payload
+> carried inside that container and the **import-only** format for older files.
+> The normative container spec is
+> [`format-history.md`](format-history.md). Never write JSON as the live save
+> format.
+
 **Status:** Implemented by `crates/core/src/format/` (BACKEND.md task B2). Where this file and
 `DESIGN.md` §5 disagree, `DESIGN.md` wins (route corrections through the human). The §5.2 block
 in `DESIGN.md` is a _sketch_; this document is the _normative_ realization.
