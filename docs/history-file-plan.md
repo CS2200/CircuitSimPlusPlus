@@ -1,0 +1,419 @@
+# History file — remaining implementation plan
+
+> **Status: planned.** The prototype is on `history-file-prototype` and is not
+> wired into the app. Master remains the current JSON `.csx` editor.
+>
+> Research and measurements: [`history-file-prototype.md`](history-file-prototype.md).
+
+## 1. Goal and non-goals
+
+The file is one binary `.csx` document containing:
+
+- the current circuit snapshot;
+- every undo-step state as a diff from its parent;
+- all provenance events (commit, undo/redo, session, save, migration, …);
+- arbitrary metadata and per-event metadata;
+- optional keyframes for fast history browsing.
+
+Goals:
+
+- open the current circuit fast, independently of history size;
+- append new history without re-encoding the whole file;
+- keep the history small (tens of bytes per state compressed);
+- survive crashes and partial writes without losing the last good file;
+- make casual tampering annoying;
+- import every old JSON `.csx` and every older binary payload;
+- keep one source of truth in Rust, with a clear Tauri boundary.
+
+Non-goals:
+
+- making an old app write or read a newer format;
+- saving JSON as a live format;
+- merging two independently evolved histories automatically;
+- recording mouse moves, keystrokes, or per-frame drags;
+- cryptographic proof of authorship (a hash chain is deterrence, not proof).
+
+**Compatibility policy:** every new app reads all supported payload versions via
+bundled forward converters. Old apps do not read new files; they fail with a
+clear message rather than misread bytes. JSON `.csx` is **import-only**; debug
+JSON is a developer tool, not a save format.
+
+---
+
+## 2. Current state (already built)
+
+`crates/core/src/history.rs` already has:
+
+- schema-aware document diff/apply/reconstruct;
+- `HistoryRecorder` with one state per undo step, undo/redo branching,
+  open/close events, and depth/time/session/max-state keyframes;
+- schema-specific binary v2 encoding for the journal, including metadata and
+  `Migration` events;
+- zstd one-file encode/decode plus optional zstd multi-worker compression;
+- 4 unit tests + 13 integration edge tests + a release benchmark.
+
+What it does **not** have yet:
+
+- block/frame container (it currently encodes one whole-journal blob);
+- append-only writes or an index;
+- a current-document snapshot block;
+- a real migration registry from payload v1 → vN;
+- Tauri commands, save/open integration, or a viewer;
+- integrity chain, compaction, backup/recovery, or resource caps.
+
+The prototype's `BINARY_VERSION = 2` is provisional. **Freeze the first shipped
+payload as v1** and renumber the current prototype before beta; do not ship a
+“v2” whose v1 never existed.
+
+---
+
+## 3. Format v1: one binary file, two version axes
+
+### Container (framing)
+
+```
+magic "CSXH" | container version | feature flags
+header: doc UUID, payload version, offsets, keyframe interval,
+        hash-chain head, current-state pointer
+frame HEAD
+frame SNAPSHOT       ← open reads only this
+frame HISTORY 0      ← append-only blocks, 512–1024 states each
+frame HISTORY 1
+frame KEYFRAME ...
+frame INDEX          ← block offsets, state→block, labels/times
+footer A/B           ← index offset, checksums, sealed head hash
+```
+
+- **Container version** changes only when the outer layout changes (frames,
+  offsets, footer, compression framing).
+- **Payload version** changes when the journal/document/patch/event schema
+  changes.
+- Unknown optional frames are skipped and preserved on rewrite.
+- Required unknown features fail with “this file needs a newer CircuitSim++”.
+- Each block has its own string table or shared static dictionary, its own zstd
+  frame, and a frame checksum.
+- A snapshot block is a binary document in the payload schema — **not JSON**.
+- The index is lazily loaded; opening the file reads the header and current
+  snapshot only.
+
+### Why block-local encoding
+
+The current whole-journal encoder recompresses every state at save. That is fine
+for a 25k-state benchmark, but a permanent format must append only new states.
+Block-local tables/compression let a save cost `O(new states)`, with a small
+size increase (accept 1–5%) and bounded memory. Compaction, not every save, pays
+the full-file cost.
+
+### Why a current snapshot block
+
+It makes startup independent of history length, gives recovery a known-good
+document even if a history block is corrupt, and lets the autograder/transpiler
+read the current circuit without replaying history.
+
+### Why two version numbers
+
+Container changes (frame/index/footer) and payload changes (new event kind,
+patch field, metadata schema) are independent. Collapsing them would force a
+new converter and a new container on every change, and would make failures
+ambiguous. Two version numbers cost two bytes and make migration policy clear:
+
+- container v1 reads payload vN after running payload converters v1…vN;
+- payload v1 can be carried by a future container v2 without rewriting the
+  document semantics.
+
+### Decisions to freeze before coding
+
+1. Keep the `.csx` extension and sniff `CSXH` vs `{` (so students submit one
+   file), or introduce `.csxh`. Recommendation: keep `.csx` with magic sniffing.
+2. Payload v1 fields: document snapshot, patch opcodes, event kinds, metadata.
+3. Frame table and index layout: fixed-width offsets, endianness, checksums.
+4. Compression: zstd for live blocks; LZMA2/brotli only as an optional archive
+   mode, because their block-local encode is slow.
+5. Block size: 512 states starting point; tune with the 100k/1M benchmarks.
+
+**Done when:** a written spec, golden binary fixtures, and a Rust decoder that
+rejects unknown versions without guessing.
+
+---
+
+## 4. Append-only writer and reader
+
+### Work
+
+- `HistoryStore::open(path)`:
+  - read header;
+  - validate container/payload versions and feature flags;
+  - read current snapshot;
+  - load the index lazily;
+  - verify the footer/selector and hash chain.
+- `HistoryStore::append(document, label, at)`:
+  - diff against the current document;
+  - write the new state/event into the current block buffer;
+  - flush a block when it reaches the target size or at session close;
+  - append the frame, update the index/footer atomically (dual footer).
+- `HistoryStore::current()`, `reconstruct(state)`, `list_events()`, `history_page()`.
+- `compact()`:
+  - read all blocks;
+  - rewrite with fewer/larger blocks and clean index;
+  - preserve unknown optional frames;
+  - write a `.csx.backup` first, then atomically replace the file.
+- Add hard resource limits:
+  - max compressed/uncompressed block size;
+  - max string length, metadata depth/size, state count, frame count;
+  - reject allocation driven by untrusted lengths.
+
+### Why
+
+Append-only is what makes the format “forever” rather than “fast in a
+benchmark.” It keeps normal saves cheap, avoids recompressing history, enables
+crash recovery, and makes the index/compaction explicit. Limits are required
+because the file is student-controlled.
+
+**Done when:** appending 1,000 states does not grow in cost with 100k existing
+states; a truncated last frame recovers to the previous footer; compaction
+preserves all states and metadata.
+
+---
+
+## 5. Integrity, recovery, and compaction
+
+### Work
+
+- CRC32C per frame for accidental corruption.
+- SHA-256 block chain (`H(prevHash || framePayload || metadata)`), head hash in
+  the footer/header.
+- Dual footer slots A/B; alternate writes so a torn footer falls back.
+- Backups:
+  - normal append: no full backup (tail frame + checksum is enough);
+  - compaction/rewrite: write `file.csx.backup` atomically and fsync, then
+    replace;
+  - keep at least the previous compacted generation.
+- Recovery event when a torn tail is ignored.
+- `history verify` / `csim history verify` CLI:
+  - check magic/versions, frame lengths/checksums, hash chain, payload decoders,
+    index bounds, decompression size;
+  - print “current document OK, history N states”.
+- Compaction warning at a configurable soft size (e.g. 10–25 MiB), hard safety
+  cap only as a last resort; never silently drop states.
+
+### Why
+
+The file will be copied, zipped, restored from backup, and occasionally
+truncated by a crash. Checksums + dual footers + a backup turn “whole file
+corrupt” into “lose the last append.” The chain makes casual edits and
+hand-forged patches annoying. It is not cryptographic proof; the app should
+present it as tamper-evident, not tamper-proof.
+
+**Done when:** every prefix truncation of a known-good file either opens to the
+previous footer or fails with a clear diagnostic; `history verify` passes on
+all fixtures and reports the exact bad frame on corrupt files.
+
+---
+
+## 6. Event registry and metadata trust boundary
+
+### Work
+
+- Formal `EventKind` registry:
+  - commit / undo / redo
+  - open / close
+  - save / autosave / recovery
+  - import / export
+  - migration
+  - compaction
+  - copy / fork / rename / move
+  - submission / seal (optional)
+- Each event carries:
+  - schema version, kind, state id, UTC timestamp, optional monotonic time;
+  - namespaced `meta` (`app.*`, `student.*`, `import.*`);
+  - size/depth caps. Unknown event kinds are preserved as opaque optional data
+    or rejected only if marked required.
+- Metadata:
+  - file-level `HistoryJournal.metadata`;
+  - per-event `HistoryEvent.meta`;
+  - app-owned fields re-stamped on save (AI policy/notice);
+  - student-editable notes clearly marked untrusted.
+- Debug JSON conversion is a developer/CLI tool only, never the live writer.
+
+### Why
+
+The history should be a complete “what happened to this file” record without
+becoming a keystroke logger. Structured events let the viewer show sessions,
+migrations, and compactions; the autograder can ignore or inspect provenance.
+Namespaces and caps prevent metadata from becoming a prompt-injection or
+data-smuggling channel. Any tool that feeds file text to an AI must treat it as
+data, never instructions.
+
+**Done when:** every event kind round-trips in binary, the editor records
+open/close/save/migration/compaction without UI noise, and unknown optional
+event metadata survives save/load.
+
+---
+
+## 7. Converters and compatibility
+
+### Work
+
+- JSON `.csx` importer:
+  - read today's v13 JSON;
+  - build a binary payload v1 document + initial state;
+  - append a `Migration` event carrying source format/version;
+  - save binary by default; no JSON save path.
+- Payload converter registry:
+  - `v1 → v2 → … → current` as small pure functions over the payload types;
+  - run the chain once on load; record the migration event;
+  - preserve unknown optional fields where the schema allows;
+  - reject unsupported/malformed payloads with a clear message.
+- Container reader:
+  - one stable container v1 first;
+  - later container versions add frames/index/footer features without changing
+    payload converters.
+- Autograder/transpiler support:
+  - one shared reader path (Rust `csim`/core; Python only if it must parse);
+  - current document extraction for grading;
+  - history/provenance is optional but verified if present.
+- No plain JSON snapshot in the live file. Current snapshot is binary; a
+  debug/export command may emit JSON for inspection.
+
+### Why
+
+The user can always run the latest app, but files still cross time: submissions,
+backups, lab machines, pinned autograder images, and rollbacks. Bundling
+converters for all payload versions is cheap if each version is a small
+sequential transform. A stable container avoids multiplying converters by
+container layout. JSON import keeps old circuits usable; JSON save would
+reintroduce the format we just replaced.
+
+**Done when:** every committed v1…vN payload fixture converts to current and
+reconstructs its head; old JSON imports preserve current document and record
+the migration; autograder reads a binary file without a second parser.
+
+---
+
+## 8. App integration (Tauri + frontend)
+
+### Work
+
+- Tauri commands:
+  - `history_open` / `history_append` / `history_snapshot` / `history_list`
+    / `history_read` / `history_verify` / `history_compact`, or fold into
+    `load_circuit` / `save_circuit` with an explicit history API.
+  - Run diff/encode/compression off the UI path (worker/async command).
+- Editor:
+  - on open: detect `CSXH`; import JSON; migrate; load current snapshot;
+  - on undo-step boundary: append state/event;
+  - on open/close: session events;
+  - on autosave/save: file/autosave events; flush block; fsync policy;
+  - on crash/close: recovery event and footer cleanup;
+  - on rename/move: document UUID stays, path event recorded.
+- Version-history UI:
+  - sessions, commits, undo/redo, migration, compaction, hidden staff events;
+  - warning for missing/empty history (provenance);
+  - “compact history?” warning; debug-only JSON dump.
+- Replace the current snapshot-based `history_*` cache only after the binary
+  path passes a full save/load/recovery cycle. Keep a compatibility fallback
+  while beta users may still have JSON files.
+- Settings/help:
+  - explain history is local until submission; no keystroke tracking;
+  - “Save plain `.csx`” is not a normal action; import-only.
+
+### Why
+
+The core format only matters if Save/Open use it. Keeping diff/compression in
+Rust and asynchronous keeps typing responsive; recording at undo-step boundaries
+avoids 60 FPS commits. The viewer must expose the useful provenance without
+turning the editor into a surveillance tool.
+
+**Done when:** a normal edit → close → reopen → undo/redo round-trip works on
+Windows, macOS, and Linux; a forced kill recovers without data loss; no
+synchronous save blocks the UI.
+
+---
+
+## 9. Testing and benchmarking
+
+### Work
+
+- Property/fuzz tests:
+  - arbitrary documents and patch sequences: encode→decode→apply→compare;
+  - truncate every byte of a file, corrupt every frame/header field;
+  - unknown optional frame/field preservation;
+  - decoder never panics or allocates unbounded memory from bad lengths.
+- Cross-version fixtures:
+  - golden binary files for payload v1…vN;
+  - converter chain v1→current;
+  - old JSON `.csx` fixtures.
+- Cross-language:
+  - Rust is authoritative; any TS/Python debug reader must match on fixtures.
+- Scale benchmarks:
+  - 1k / 24k / 100k / 1M states;
+  - 800 / 5,000 components; 663 / 5,000 wires;
+  - append cost vs existing state count;
+  - open current snapshot; history page decode; compaction.
+- E2E:
+  - save/open, crash recovery, external file change, rename/move, import JSON,
+    migration event, compaction warning, no JSON save.
+- Resource limits:
+  - max frame, string, metadata, decompressed size, state count.
+
+### Why
+
+The format is a disk contract, not a refactor. Fuzzing and golden fixtures are
+the only way to keep the decoder safe. Benchmarks must test append and open,
+not just whole-file encode.
+
+**Done when:** decoder fuzz runs clean; all version fixtures pass; append 1,000
+states to a 100k file stays bounded; manual desktop smoke test passes.
+
+---
+
+## 10. Rollout
+
+1. Freeze spec v1 and renumber the prototype payload to v1.
+2. Land block writer/reader + current snapshot + index + append path.
+3. Add integrity/recovery/compaction and `history verify`.
+4. Add event/metadata registry and migration converter.
+5. Wire Tauri Save/Open/autosave and the viewer.
+6. Import old JSON `.csx`; record migration; leave a fallback window.
+7. Run beta on the branch; do not merge to master until the full round-trip,
+   crash recovery, and autograder paths pass.
+8. Publish the format spec in `docs/format-history.md`; include a converter
+   matrix and support window.
+9. After rollout, maintain “current + all older payload converters”; new
+   container versions must read old payloads.
+
+### Release gates
+
+- No JSON save path in the app.
+- Current snapshot opens without loading history.
+- Normal append does not re-encode the whole file.
+- Truncated tail recovers.
+- `history verify` passes on every fixture.
+- Old JSON imports and the `Migration` event persists.
+- 100k-state append/load stays within budget on the target laptop class.
+- Windows/macOS/Linux save/load manual smoke test.
+
+---
+
+## 11. Open decisions
+
+- Keep `.csx` + magic sniff, or `.csxh`? Recommendation: `.csx`.
+- Exact frame/index offsets and checksum choice; CRC32C for frames, SHA-256 for
+  block chain.
+- Whether the current snapshot is duplicated as a keyframe; recommendation:
+  current snapshot is its own frame, keyframes stay periodic.
+- Whether to record `save`/`autosave` events on every autosave or coalesce.
+- Whether to support “fork/copy history” events or only detect a copy.
+- How much provenance (event visibility) the student sees versus staff.
+- Beta support window: current + all payload versions, or current + one prior?
+  Converters should cover all v1…vN; container support can be narrower.
+- Final resource caps and compaction thresholds.
+
+---
+
+## 12. Why now
+
+The prototype already proves the two hard parts: the diff is small and the
+binary codec is compact. The remaining work is mostly mechanical container and
+wiring work. Doing it now, before the current JSON history cache grows more
+dependents, keeps the migration to one format change instead of several.

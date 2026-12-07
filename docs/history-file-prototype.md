@@ -3,7 +3,8 @@
 > **Status: research prototype, not wired into the app.** The production file
 > format and IPC are unchanged. This document records the experiment behind
 > `frontend/src/model/historyFile.ts`, `historyScenarios.ts`, and the
-> `profile:history` suite.
+> `profile:history` suite. The implementation roadmap is
+> [`history-file-plan.md`](history-file-plan.md).
 
 ## TL;DR
 
