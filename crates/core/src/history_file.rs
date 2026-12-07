@@ -820,6 +820,7 @@ impl HistoryFile {
         let footer = decode_footer(&footer_payload)?;
         self.chain_head = footer.hash;
         self.valid_len = base + out.len() as u64;
+        self.source.extend_from_slice(&out);
         self.journal_cache = None;
         self.pending_states.clear();
         Ok(Some(out))
@@ -1612,14 +1613,13 @@ impl HistoryFile {
 #[derive(Debug, Clone)]
 pub struct HistoryFileImage {
     pub file: HistoryFile,
-    bytes: Vec<u8>,
 }
 
 impl HistoryFileImage {
     pub fn open(bytes: Vec<u8>) -> Result<Self, HistoryError> {
-        let file = HistoryFile::open(&bytes)?;
-        let bytes = file.source.clone();
-        Ok(Self { file, bytes })
+        Ok(Self {
+            file: HistoryFile::open(&bytes)?,
+        })
     }
 
     pub fn open_path(path: &Path) -> Result<Self, HistoryError> {
@@ -1629,7 +1629,6 @@ impl HistoryFileImage {
     pub fn from_document(document: Document, options: FileOptions) -> Self {
         Self {
             file: HistoryFile::new_document(document, options),
-            bytes: Vec::new(),
         }
     }
 
@@ -1685,7 +1684,7 @@ impl HistoryFileImage {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.file.source
     }
 
     /// Persist the current state to `path`, appending where possible.
@@ -1696,25 +1695,21 @@ impl HistoryFileImage {
         at_ms: u64,
     ) -> Result<(), HistoryError> {
         self.file.record_save(autosave, at_ms);
-        if self.bytes.is_empty() || self.file.valid_len == 0 {
+        if self.file.source.is_empty() || self.file.valid_len == 0 {
             let bytes = self.file.create_bytes()?;
             crate::format::write_atomic_bytes(path, &bytes)?;
-            self.bytes = bytes;
-            self.file.source = self.bytes.clone();
             return Ok(());
         }
         let old_valid = self.file.valid_len;
         let appended = self.file.flush_with_snapshot(!autosave)?;
         if let Some(appended) = appended {
-            self.bytes.extend_from_slice(&appended[..]);
-            self.file.source = self.bytes.clone();
             let on_disk = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             if on_disk == old_valid {
                 append_bytes_to_path(path, old_valid, &appended)?;
             } else {
                 // Opened from memory, or the file was moved/edited: rewrite the
                 // complete image rather than appending to the wrong base.
-                crate::format::write_atomic_bytes(path, &self.bytes)?;
+                crate::format::write_atomic_bytes(path, &self.file.source)?;
             }
         }
         Ok(())
@@ -1728,8 +1723,6 @@ impl HistoryFileImage {
         }
         let bytes = self.file.rewrite_bytes()?;
         crate::format::write_atomic_bytes(path, &bytes)?;
-        self.bytes = bytes;
-        self.file.source = self.bytes.clone();
         Ok(backup)
     }
 
@@ -1738,10 +1731,10 @@ impl HistoryFileImage {
         report.states = self.file.state_count as u64;
         report.blocks = self.file.index.blocks.len();
         report.keyframes = self.file.index.keyframes.len();
-        report.bytes = self.bytes.len() as u64;
+        report.bytes = self.file.source.len() as u64;
         report.recovered_from_truncation = self.file.recovered;
         report.payload_version = self.file.header.payload_version;
-        match load_journal_from_bytes(&self.bytes, &self.file) {
+        match load_journal_from_bytes(&self.file.source, &self.file) {
             Ok(journal) => {
                 report.events = journal.events.len() as u64;
                 if journal.states.len() != self.file.state_count {
@@ -1778,14 +1771,14 @@ impl HistoryFileImage {
                 .errors
                 .push("torn tail ignored; recovered to the previous footer".into());
         }
-        match find_footer(&self.bytes) {
+        match find_footer(&self.file.source) {
             Some((footer, valid_len)) => {
-                if valid_len != self.bytes.len() as u64 {
+                if valid_len != self.file.source.len() as u64 {
                     report
                         .errors
                         .push("trailing bytes after the authoritative footer".into());
                 }
-                if let Err(error) = verify_chain(&self.bytes, &footer, valid_len) {
+                if let Err(error) = verify_chain(&self.file.source, &footer, valid_len) {
                     report.errors.push(error.to_string());
                 }
             }
