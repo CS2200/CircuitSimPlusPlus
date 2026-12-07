@@ -6,6 +6,7 @@ import path from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { canonicalJson, reconstructState, serializeJournal } from "./historyFile";
+import { decodeHistoryBinary, encodeHistoryBinary } from "./historyBinary";
 import { runScenario, type ScenarioOptions } from "./historyScenarios";
 
 /**
@@ -43,6 +44,10 @@ interface Metrics {
   currentBytes: number;
   currentCompressed: number | null;
   openMs: number;
+  binaryBytes: number;
+  binaryZstdBytes: number | null;
+  binaryEncodeMs: number;
+  binaryDecodeMs: number;
   sealBlocks: number;
   sealHexBytes: number;
   sealBinaryBytes: number;
@@ -140,6 +145,16 @@ function measure(name: string, options: ScenarioOptions): Metrics {
   const encodeMs = performance.now() - encodeStart;
   const journalBuffer = Buffer.from(journalJson);
 
+  const binaryStart = performance.now();
+  const binary = encodeHistoryBinary(journal);
+  const binaryEncodeMs = performance.now() - binaryStart;
+  const binaryDecodeStart = performance.now();
+  const binaryDecoded = decodeHistoryBinary(binary);
+  const binaryDecodeMs = performance.now() - binaryDecodeStart;
+  expect(binaryDecoded.states.length).toBe(journal.states.length);
+  expect(binaryDecoded.head).toBe(journal.head);
+  const binaryZstd = zstdCompress(Buffer.from(binary));
+
   const gzipBytes = gzipSync(journalBuffer, { level: 9 }).length;
   const brotliBytes = brotliCompressSync(journalBuffer, {
     params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 },
@@ -230,6 +245,10 @@ function measure(name: string, options: ScenarioOptions): Metrics {
     currentBytes: currentBuffer.length,
     currentCompressed: currentCompressed?.length ?? null,
     openMs,
+    binaryBytes: binary.length,
+    binaryZstdBytes: binaryZstd?.length ?? null,
+    binaryEncodeMs,
+    binaryDecodeMs,
     sealBlocks: seal.blocks,
     sealHexBytes: seal.hexBytes,
     sealBinaryBytes: seal.binaryBytes,
@@ -292,6 +311,9 @@ function report(metrics: Metrics): void {
         `~${fmtBytes(metrics.sampleSnapshotGzipEstimate)} gzip (estimated)`,
       `current block: ${fmtBytes(metrics.currentBytes)} raw, ` +
         `${fmtBytes(metrics.currentCompressed)} zstd; open ${metrics.openMs.toFixed(1)} ms`,
+      `binary: ${fmtBytes(metrics.binaryBytes)} raw, ` +
+        `${fmtBytes(metrics.binaryZstdBytes)} zstd; ` +
+        `encode ${metrics.binaryEncodeMs.toFixed(1)} ms, decode ${metrics.binaryDecodeMs.toFixed(1)} ms`,
       `hash chain: ${metrics.sealBlocks} blocks, ${fmtBytes(metrics.sealBinaryBytes)} binary / ` +
         `${fmtBytes(metrics.sealHexBytes)} hex; ${metrics.sealMs.toFixed(1)} ms to compute`,
       `encode ${metrics.encodeMs.toFixed(1)} ms · parse ${metrics.parseMs.toFixed(1)} ms · ` +

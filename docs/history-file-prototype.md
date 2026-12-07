@@ -26,17 +26,19 @@ file, is practical:
   history view opens.
 
 **Recommendation:** build this as a new container/format version, append-only,
-with the current document block plus zstd-compressed history blocks; commit at
-undo-step boundaries (already what the editor coalesces), not at every
-`exec`/mouse move. Use **session-aware keyframes**: keyframe when work resumes
-after a ~20 minute gap or after at most 500 undo steps. 1.3 MiB for 25k states
-is small enough that infinite history is not a storage problem.
+with a **schema-specific binary journal** and the current document block;
+compress blocks with zstd. Commit at undo-step boundaries (already what the
+editor coalesces), not at every `exec`/mouse move. Use **session-aware
+keyframes**: keyframe when work resumes after a ~20 minute gap or after at most
+500 undo steps. 0.9–1.3 MiB for 25k states is small enough that infinite history
+is not a storage problem.
 
-Keep JSON for the prototype: MessagePack/CBOR cut the _uncompressed_ stream by
-35%, but after zstd/xz they only beat JSON by 3–7%, which is not worth another
-encoder. zstd is the best interactive codec; xz/LZMA2 can save ~20–30% more if we
-accept multi-second background encoding; PPMd saves ~32% but needs a second to
-decode and adds a complex dependency.
+A schema-specific binary format **is** worth it. It drops the raw journal from
+19.48 MB to **4.02 MB** and, after zstd-12, from 1.30 MiB to **0.93 MiB**; with
+LZMA2 it reaches **0.77 MiB**. Generic MessagePack/CBOR do not: they save little
+after compression because they still carry generic shape and keys. zstd remains
+the best interactive codec; LZMA2/brotli are the smaller background/archive
+options.
 
 ---
 
@@ -45,6 +47,8 @@ decode and adds a complex dependency.
 | file                                        | role                                                                          |
 | ------------------------------------------- | ----------------------------------------------------------------------------- |
 | `frontend/src/model/historyFile.ts`         | schema-aware document diff/patch, journal, replay, keyframes                  |
+| `frontend/src/model/historyBinary.ts`       | prototype schema-specific binary codec (fixed fields, varints, string table)  |
+| `frontend/src/model/historyBinary.test.ts`  | round-trip tests for patches, events and keyframes                            |
 | `frontend/src/model/historyScenarios.ts`    | deterministic “confused student” generator driving the real `CircuitDocument` |
 | `frontend/src/model/historyFile.test.ts`    | unit tests for patches, branches, undo/redo, reconstruction                   |
 | `frontend/src/model/historyProfile.test.ts` | size/performance profiling suite                                              |
@@ -108,6 +112,14 @@ orders of magnitude, not exact benchmarks.
 | undo-heavy     |  5,000 |       4,105 |     25.7 KiB |      1.52 MiB | **178.5 KiB** |      45 |     0.09 ms |              80.9 MiB → 1.61 MiB |
 | long-project   | 30,000 |      24,498 |    138.3 KiB |      17.9 MiB |  **1.29 MiB** |      55 |     3.10 ms |               2.70 GiB → 385 MiB |
 
+The custom binary encoder on the same scenarios:
+
+| scenario       | JSON + zstd | binary raw | binary + zstd |
+| -------------- | ----------: | ---------: | ------------: |
+| steady-student |    65.7 KiB |  120.5 KiB |  **51.5 KiB** |
+| undo-heavy     |   178.5 KiB |  356.3 KiB | **138.9 KiB** |
+| long-project   |    1.29 MiB |   3.89 MiB | **948.9 KiB** |
+
 The “full snapshots” column is the alternative where every undo state is stored
 as a complete document. It is estimated by sampling states and scaling; it is
 not the file we propose.
@@ -150,50 +162,62 @@ mouse or keystroke activity.
 
 ### JSON vs binary and other compressors
 
-The long journal was also encoded as MessagePack and CBOR, then compressed with
-the available codecs. Sizes are whole-file; times include process startup for
-external codecs, so use relative sizes and orders of magnitude.
+The journal was encoded four ways and compressed with the available codecs.
+Sizes are whole-file; the external-codec timings include process startup.
 
-| encoding | codec           |       MiB | encode | decode |
-| -------- | --------------- | --------: | -----: | -----: |
-| msgpack  | 7z PPMd         | **0.878** | 0.99 s | 1.03 s |
-| cbor     | 7z PPMd         |     0.880 | 1.01 s | 1.13 s |
-| msgpack  | xz -9e          | **0.883** | 5.25 s |  44 ms |
-| msgpack  | 7z LZMA2        |     0.893 | 1.98 s |  53 ms |
-| json     | xz -9e          |     0.927 | 13.0 s |  50 ms |
-| json     | brotli -q 11    |     0.950 | 21.3 s |  24 ms |
-| msgpack  | brotli -q 11    |     0.956 | 15.6 s |  17 ms |
-| json     | zstd -22 --long |     1.005 | 19.0 s |  13 ms |
-| msgpack  | zstd -12        |     1.212 | 0.28 s |  11 ms |
-| json     | zstd -12        | **1.301** | 0.30 s |  13 ms |
-| json     | bzip2 -9        |     1.226 | 1.46 s | 263 ms |
-| json     | lz4 -12         |     3.390 | 0.43 s |  19 ms |
+| encoding          |         raw |      zstd -12 |         xz -6 |  brotli -q 11 |      7z LZMA2 |       7z PPMd |
+| ----------------- | ----------: | ------------: | ------------: | ------------: | ------------: | ------------: |
+| JSON              |    19.48 MB |     1.301 MiB |     1.002 MiB |     0.950 MiB |     0.963 MiB |     0.981 MiB |
+| MessagePack       |    12.57 MB |     1.212 MiB |     0.897 MiB |     0.956 MiB |     0.893 MiB | **0.878 MiB** |
+| CBOR              |    12.96 MB |     1.237 MiB |     0.905 MiB |     0.985 MiB |     0.915 MiB |     0.880 MiB |
+| **custom binary** | **4.02 MB** | **0.930 MiB** | **0.781 MiB** | **0.773 MiB** | **0.774 MiB** |     0.795 MiB |
 
-Raw sizes: JSON **19.48 MB**, MessagePack **12.57 MB**, CBOR **12.96 MB**.
-MessagePack saves 35% before compression, but zstd-12 only improves 1.301 MiB →
-1.212 MiB (7%), and xz-9e only 0.927 → 0.883 MiB (5%). **Keep JSON**; the binary
-encoder is not worth the extra schema/tooling for those gains.
+The custom format is deliberately schema-specific, not a generic serializer:
+
+- fixed field order for document / circuit / component / wire / patch; no keys;
+- bitmasks for optional fields;
+- varints for ids, counts, coordinates and deltas (zigzag for signed);
+- numeric component ids (`c123` → integer) instead of strings;
+- a shared string table for types, names, labels and attr keys;
+- a tag for integer vs fractional coordinates.
+
+It is **79% smaller raw** than JSON (4.02 vs 19.48 MB). After zstd-12 it is
+**0.93 MiB vs 1.30 MiB** (28% smaller); with LZMA2/brotli it is **~0.77 MiB**
+(40% smaller). The codec round-trips the full 24.5k-state journal (patches,
+deltas, fractional wire points, events and keyframes) in the unit tests.
+
+Encoding/decoding the binary in JavaScript took **290–365 ms / 133–150 ms** for
+the long journal; JSON parse was ~245 ms. The binary stream is smaller and
+cheaper to parse, though production should move this codec to Rust.
+
+MessagePack/CBOR are not the win: they shrink the raw stream but still carry
+generic keys/shape, so after compression they only beat JSON by 3–7%. A
+schema-specific format is the only one that moved the compressed size
+materially.
 
 Codec conclusion:
 
-- **zstd** is the best interactive default: 1.29 MiB, 0.3 s encode, 13 ms decode.
-- **xz/LZMA2** (0.88–0.93 MiB) is a useful background/archive mode when size
-  matters more than encode time; decoding stays cheap (~44–53 ms).
-- **Brotli 11** (0.95 MiB) is competitive but slow to encode.
-- **PPMd** is the smallest (0.878 MiB) but ~1 s decode and an awkward dependency;
-  not worth it for a 0.4 MiB saving.
-- gzip, bzip2 and lz4 are clearly worse for this data.
+- **custom binary + zstd** is the best interactive default: ~0.93 MiB, fast
+  encode, ~13 ms decompress.
+- **custom binary + LZMA2** is the best size/CPU compromise if encoding happens
+  in the background: ~0.77 MiB, ~0.5 s encode, ~36 ms decode.
+- **brotli 11** is essentially tied for smallest but much slower to encode.
+- **PPMd** is no longer the winner once the binary format removes redundancy;
+  JSON/msgpack PPMd wins disappear.
+- gzip/bzip2/lz4 remain worse for this data.
 
 For append-only blocks, larger blocks matter. At 128-state chunks: JSON+zstd
 1.423 MiB, JSON+xz-6 1.219 MiB, msgpack+xz-6 1.171 MiB. At 1,024-state chunks:
 JSON+zstd 1.301 MiB, msgpack+zstd 1.264 MiB, JSON+xz-6 1.065 MiB, msgpack+xz-6
-**1.013 MiB**. Use **512–1,024 state blocks** (or flush at session close) and
-keep zstd for the interactive path; LZMA2 only becomes competitive when blocks
-are large.
+**1.013 MiB**. The custom binary should use the same 512–1,024-state blocks (or
+flush at session close); per-block sizes will be remeasured once the container
+is real.
 
 ### Opening and encoding
 
-- Whole-journal encode: 5–120 ms depending on size (zstd).
+- Whole-journal zstd encode: 5–120 ms depending on size.
+- Whole-journal binary encode/decode in JS: **290–365 ms / 133–150 ms** for the
+  24.5k-state journal; JSON parse was **245 ms**. Move this to Rust for shipping.
 - Whole-journal JSON parse: 5 ms (2k states) to **245 ms** (25k states, 17.9 MiB
   JSON).
 - A separate current-document block is **2.6–4.9 KiB compressed** for the small
@@ -222,11 +246,11 @@ A single append-only container is better than a giant JSON object. Sketch:
 │ header: head state, current-block offset, last-index offset, │
 │         keyframe interval, hash-chain head                   │
 ├──────────────────────────────────────────────────────────────┤
-│ current document snapshot (zstd)   ← open reads only this    │
+│ current document (custom binary, zstd) ← open reads only this│
 ├──────────────────────────────────────────────────────────────┤
-│ history block 0 (zstd: 64–256 state patches + events)        │
-│ history block 1 (zstd)                                        │
-│ keyframe blocks (zstd full snapshots at session breaks/caps)  │
+│ history block 0 (custom binary + zstd: 512–1024 states)      │
+│ history block 1 (custom binary + zstd)                        │
+│ keyframe blocks (custom binary + zstd at session breaks/caps) │
 │ ...                                                           │
 ├──────────────────────────────────────────────────────────────┤
 │ index block (zstd): block offsets, state→block, labels/times  │
@@ -241,6 +265,9 @@ A single append-only container is better than a giant JSON object. Sketch:
   previous current/history block remains readable.
 - **Keyframes** at session resumes (≥20 min gap) plus a 500-state safety cap
   make timeline scrubbing cheap and the file match how students remember work.
+- **Payloads are custom binary**, not JSON; the container header carries the
+  binary schema version. Keep a JSON exporter for debugging/diffing and old-file
+  compatibility, not as the live storage format.
 - **Current snapshot** may be rebuilt from history if the file is truncated; it
   is a cache, not the only copy of the document.
 - **Backup before compaction.** Normal appends are crash-safe (frame checksum +
@@ -308,6 +335,10 @@ machine until submission” stance.
 
 - **Format compatibility.** v13 `.csx` rejects unknown fields; a container is a
   new format. Decide `.csx` v14 vs a new extension before implementing.
+- **Binary schema maintenance.** The custom codec is compact but less forgiving
+  than JSON: every schema/field change needs a format-version bump, and the
+  decoder must reject unknown versions rather than misread bytes. Keep a JSON
+  exporter/debug mode and add fuzz/golden round-trip tests before shipping.
 - **Startup cost.** Parse the current block, not the whole history. The prototype
   proves the size is fine; the container is what keeps open fast.
 - **Memory.** The prototype’s recorder keeps one state document per commit for
@@ -340,8 +371,11 @@ machine until submission” stance.
   patches in memory and does not solve the single-file container.
 - `jsondiffpatch` — array diffs with LCS; validates the need for array-aware
   patches, but RFC 6902 paths are noisier for the wire array’s index identity.
-- zstd/brotli measurements above. zstd is the practical choice for streaming
-  append blocks and Rust/Tauri; brotli is slightly smaller but slower.
+- Generic serializers (MessagePack/CBOR) barely improve compressed size over
+  JSON; a schema-specific binary is the meaningful win (79% raw, ~28% zstd,
+  ~40% LZMA2/brotli).
+- zstd/brotli/xz/7z measurements above. zstd is the practical interactive
+  choice; LZMA2 is the background/archive option.
 - DESIGN.md §10 already chose a coarse provenance journal that doubles as
   undo-history data; this prototype is a concrete storage format for that
   decision.
@@ -350,9 +384,9 @@ machine until submission” stance.
 
 1. Decide the container extension/version and update the engine, transpiler and
    autograder to read it.
-2. Move the diff/patch code to Rust (or a worker) and append 512–1,024-state
-   blocks from the backend on undo-step boundaries. Use zstd for the interactive
-   path; LZMA2 is an optional background/archive mode.
+2. Move the schema-specific binary codec and diff/patch code to Rust, and append
+   512–1,024-state blocks from the backend on undo-step boundaries. Use zstd for
+   the interactive path; LZMA2 is an optional background/archive mode.
 3. Add the current-document block and lazy history index; benchmark open with a
    real 100k-state file.
 4. Adopt the session-resume + 500-state-cap keyframe policy and record
