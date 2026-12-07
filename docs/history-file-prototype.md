@@ -116,37 +116,37 @@ A release-mode example builds an 800-component / 663-wire document and records
 24,001 states (`cargo run --release -p csim-core --example history_bench`):
 
 ```text
-states=24001 · record ≈22–60 s (machine load) · diff ≈0.7–1.9 ms/state
+states=24001 · record ≈20.9 s · diff=0.69 ms/state
 json=17.01 MiB · raw=3.63 MiB · file=0.561 MiB
-json_enc=88 ms · json_parse=364 ms
-binary_enc=149 ms · binary_dec=82 ms
-file_enc=259 ms · file_enc(4 zstd workers)=244 ms · file_dec=62 ms
+json_enc=29 ms · json_parse=105 ms
+binary_enc=70 ms · binary_dec=39 ms
+file_enc=167 ms · file_enc(4 zstd workers)=168 ms · file_dec=45 ms
 ```
 
-Timings vary with machine load; the ratios are the useful part. This is a
-synthetic document (no attrs/strings), so its file size is not directly
-comparable to the realistic 0.93 MiB above.
+This is a synthetic document (no attrs/strings), so its file size is not directly
+comparable to the realistic 0.93 MiB above. Timings are from an idle machine;
+ratios are more stable than absolute numbers.
 
-- Rust **binary decode is ~3–6× faster than JSON parse** depending on load;
-  the JS harness was ~245 ms JSON vs ~133–150 ms binary, so Rust binary decode
-  is roughly **5–6× faster than the JS binary decoder**.
+- Rust **binary decode 39 ms vs JSON parse 105 ms** — about **2.7× faster**;
+  versus the JS harness (~133–150 ms binary decode) Rust is **3.4–3.8× faster**.
 - The first Rust encoder was ~397 ms because it built the string table through
   `serde_json::to_value` (serializing the whole journal into a `Value` tree).
-  Manual string collection cut encoding to **~120–185 ms** with no format
-  change and no bloat.
-- Binary encode is now roughly comparable to JSON parse and ~2× decode; the
-  per-state diff is the bigger save-side cost.
-- zstd `multithread` (4 workers) only improved file encode from ~259 ms to
-  ~244 ms at this size; it is not a large win for a 3.6 MiB payload.
+  Manual typed traversal cut encoding to **~70 ms** — about **5.6× faster** — with
+  no format change and no size bloat.
+- Binary encode is now about **1.8×** decode, and the full zstd file encode is
+  ~167 ms. That is comfortably background-save territory; the per-state diff
+  (0.69 ms) is still the larger save-side cost.
+- zstd `multithread` (4 workers) made no material difference at this payload
+  size (167 vs 168 ms), so it stays optional.
 
 Why not SIMD? The encoder is a branchy byte/varint/string stream, not a
 vector-friendly array pass. The expensive part was constructing a full JSON
 `Value` tree to discover strings; replacing it with a direct schema traversal
-was the 2–3× win. SIMD would not touch the remaining hash-table/string work.
+was the 5× win. SIMD would not touch the remaining hash-table/string work.
 Parallel state encoding is possible (states are independent once the string
-table is built), but the current ~150 ms is already background-save-scale and
-would add thread/merge complexity for little gain. We did not need the 1–5%
-bloat trade: the faster encoder is also the smaller one.
+table is built), but ~70 ms is already small enough and would add thread/merge
+complexity for little gain. We did not need the 1–5% bloat trade: the faster
+encoder is also the smaller one.
 
 Production still needs Tauri command wiring and the append/compaction file
 writer around this module; the recorder and keyframe policy are now in Rust.
@@ -320,9 +320,10 @@ These are not a win over the hand-written schema codec:
 ### Opening and encoding
 
 - Whole-journal zstd encode: 5–120 ms depending on size.
-- Whole-journal binary encode/decode in JS: **290–365 ms / 133–150 ms** for the
-  24.5k-state journal; JSON parse was **245 ms**. Rust now does this work
-  (25 ms binary decode, 131 ms JSON parse on the synthetic benchmark).
+- JS harness: **290–365 ms binary encode / 133–150 ms binary decode** for the
+  24.5k-state journal; JSON parse was **245 ms**.
+- Rust release: **70 ms binary encode / 39 ms binary decode**; JSON parse
+  **105 ms**; zstd file encode/decode **167 / 45 ms** on the synthetic benchmark.
 - Whole-journal JSON parse: 5 ms (2k states) to **245 ms** (25k states, 17.9 MiB
   JSON).
 - A separate current-document block is **2.6–4.9 KiB compressed** for the small
