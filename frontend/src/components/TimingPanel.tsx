@@ -32,7 +32,7 @@ export default function TimingPanel({
   onSelectPath: (index: number) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const paths = timing?.paths ?? [];
+  const paths = useMemo(() => timing?.paths ?? [], [timing]);
   const visible = showAll ? paths : paths.slice(0, TOP_ROWS);
   const rootName = doc.circuits[simulationRoot(doc.circuits)]?.name ?? "";
   const chains = useMemo(() => paths.map((p) => pathChain(doc, p)), [doc, paths]);
