@@ -22,7 +22,7 @@ import type {
 import { IpcEvents } from "../ipc/types";
 import type { Unlisten } from "../ipc/events";
 import { CircuitDocument } from "../model/document";
-import { isJoinEndpoint, isPinEndpoint, type CsxEndpoint } from "../model/csx";
+import { isJoinEndpoint, isPinEndpoint, type CsxCircuit, type CsxEndpoint } from "../model/csx";
 import { DiffPump } from "./diffPump";
 import { SimStore } from "./simStore";
 import { WaveformRecorder } from "./waveform";
@@ -437,6 +437,14 @@ export class SimController {
 
   // ---- document-side resolution ----
 
+  /** The circuit the engine is treating as its interactive root. */
+  private rootCircuit(): CsxCircuit {
+    const doc = this.doc;
+    if (doc === null) throw new Error("no document");
+    const index = doc.circuitIdxByName(this.root ?? doc.circuit(0).name);
+    return doc.circuit(index < 0 ? 0 : index);
+  }
+
   /**
    * Current value of a watch-addressable component, if its net is known.
    *
@@ -448,7 +456,7 @@ export class SimController {
   watchValue(named: NamedComponent): WireValue | undefined {
     if (named.value_net !== undefined) return this.store.netValues.get(named.value_net);
     if (this.doc === null || this.store.wireToNet === null) return undefined;
-    const root = this.doc.circuit(0);
+    const root = this.rootCircuit();
     // net_map is root-circuit-only (contract v1.1): subcircuit internals
     // have no wire→net mapping to resolve against.
     if (named.circuit !== root.name) return undefined;
@@ -476,7 +484,7 @@ export class SimController {
     const byId = /comp (\d+)/.exec(halted.details);
     if (byId !== null) {
       const idx = Number(byId[1]);
-      if (this.doc.circuit(0).components[idx] !== undefined) return idx;
+      if (this.rootCircuit().components[idx] !== undefined) return idx;
     }
     const byName = this.store.named.find((n) => halted.details.includes(n.name));
     return byName !== undefined ? byName.comp_id : null;
@@ -492,7 +500,7 @@ export class SimController {
     if (timing === null || this.doc === null) return null;
     const top = timing.top_paths[0];
     if (top === undefined || top.comps.length === 0) return null;
-    const name = sheetName ?? this.doc.circuit(0).name;
+    const name = sheetName ?? this.rootCircuit().name;
     return top.circuit === name ? top.delay_ns : null;
   }
 
@@ -505,7 +513,7 @@ export class SimController {
     if (timing === null || this.doc === null) return null;
     const top = timing.top_paths[0];
     if (top === undefined || top.comps.length === 0) return null;
-    const name = sheetName ?? this.doc.circuit(0).name;
+    const name = sheetName ?? this.rootCircuit().name;
     if (top.circuit !== name) return null;
     const idx = this.doc.circuitIdxByName(name);
     if (idx < 0) return null; // stale sheet name (e.g. mid-open)
