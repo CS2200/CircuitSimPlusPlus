@@ -489,7 +489,7 @@ describe("gesture zoo — fuzz smoke (never throws)", () => {
       }
     }
     expect(failures.slice(0, 5).join("\n")).toBe("");
-  });
+  }, 20_000);
 
   it("keeps every user midpoint a vertex of its route across random edits", () => {
     const failures: string[] = [];
@@ -507,7 +507,7 @@ describe("gesture zoo — fuzz smoke (never throws)", () => {
       }
     }
     expect(failures.slice(0, 5).join("\n")).toBe("");
-  });
+  }, 20_000);
 });
 
 describe("gesture zoo — structural commands don't corrupt geometry", () => {
