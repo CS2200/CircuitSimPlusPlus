@@ -85,6 +85,9 @@ struct Inner {
     /// Base directory for autoload resolution (the circuit file's
     /// directory; `None` → CWD for bytes-loaded sessions).
     circuit_dir: Option<PathBuf>,
+    /// Interactive simulation root override (a subcircuit definition sheet).
+    /// `None` = the document's normal root (`main`).
+    root: Option<String>,
     state: Option<SimState>,
 }
 
@@ -348,8 +351,9 @@ impl SimState {
 fn build_engine(
     doc: &Document,
     clock_start: u64,
+    root: Option<&str>,
 ) -> Result<(Engine, Netlist, TimingTable), Vec<LoadError>> {
-    let nl = netlist::build(doc)?;
+    let nl = netlist::build_with_root(doc, root)?;
     let table = TimingTable::builtin(&doc.settings.delay_table).map_err(|e| {
         vec![LoadError {
             kind: LoadErrorKind::Other,
@@ -381,6 +385,7 @@ impl Session {
                 sink,
                 doc: None,
                 circuit_dir: None,
+                root: None,
                 state: None,
             })),
             play: None,
@@ -413,7 +418,11 @@ impl Session {
                 return fail(errors);
             }
         };
-        match build_engine(&doc, crate::delay::DEFAULT_CLOCK_START_NS) {
+        match build_engine(
+            &doc,
+            crate::delay::DEFAULT_CLOCK_START_NS,
+            inner.root.as_deref(),
+        ) {
             Err(errors) => {
                 inner.doc = None;
                 inner.state = None;
@@ -485,7 +494,7 @@ impl Session {
             .state
             .as_ref()
             .map_or(crate::delay::DEFAULT_CLOCK_START_NS, |s| s.clock_start);
-        let (engine, nl, _table) = build_engine(&doc, clock_start)?;
+        let (engine, nl, _table) = build_engine(&doc, clock_start, inner.root.as_deref())?;
         let root_flat = root_flat_map(&doc, &nl);
         inner.state = Some(SimState {
             engine,
@@ -559,6 +568,11 @@ fn sandbox_resolve(root: &Path, path: &Path) -> Result<PathBuf, String> {
 }
 
 impl Sim for Session {
+    fn set_simulation_root(&mut self, root: Option<String>) {
+        let mut inner = self.inner.lock().expect("session mutex poisoned");
+        inner.root = root;
+    }
+
     fn load_circuit_bytes(&mut self, bytes: &[u8]) -> LoadResult {
         // No base path: autoloads resolve against the CWD (module docs).
         self.load_impl(bytes, None)
@@ -595,11 +609,20 @@ impl Sim for Session {
     }
 
     fn save_circuit(&mut self, path: &str, document: &serde_json::Value) -> SaveResult {
-        // One shared implementation: parse → canonicalize → atomic write
-        // (autosave uses the same path, so bytes are identical). Validation
-        // problems do NOT block the write — they ride back as warnings, so a
-        // mid-edit draft is never lost (the last clean save stays in history).
-        match format::save_json_atomic(path, document) {
+        self.save_circuit_with_mode(path, document, false, None)
+    }
+
+    fn save_circuit_with_mode(
+        &mut self,
+        path: &str,
+        document: &serde_json::Value,
+        autosave: bool,
+        label: Option<&str>,
+    ) -> SaveResult {
+        // One shared implementation: parse → seal → append to the history
+        // container. Validation problems do NOT block the write — they ride
+        // back as warnings, so a mid-edit draft is never lost.
+        match format::save_history_atomic_with_mode(path, document, autosave, label) {
             Ok(warnings) => SaveResult {
                 ok: true,
                 errors: warnings,
@@ -1225,6 +1248,48 @@ mod tests {
         assert_eq!(r.diffs.len(), batches_before + 1);
         assert!(r.diffs.last().unwrap().full, "resume re-emits a full batch");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_subcircuit_definition_can_be_the_interactive_root() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t",
+            "settings": {"clockHz":1,"delayTable":"mips-r2000-2um-v1"},
+            "circuits": [
+                { "name": "main", "components": [], "wires": [] },
+                { "name": "sub", "components": [
+                    {"id":"in","type":"wiring.pin","pos":[0,0],"name":"A"},
+                    {"id":"out","type":"wiring.probe","pos":[6,0],"name":"OUT"}
+                ], "wires": [
+                    {"a":{"comp":"in","pin":"pin"},"b":{"comp":"out","pin":"in"}}
+                ]}
+            ]
+        }"#;
+        let rec = RecSink::default();
+        let mut s = Session::new(Box::new(rec.clone()));
+        s.set_simulation_root(Some("sub".into()));
+        let result = s.load_circuit_bytes(json.as_bytes());
+        assert!(result.ok, "{:?}", result.errors);
+        assert!(
+            result.named.iter().any(|n| n.name == "OUT"),
+            "the subcircuit definition's named probe is part of its own root netlist"
+        );
+        // Driving the definition's input pin (document-order comp 0) settles
+        // its net in the same cycle, exactly like the old standalone sheet.
+        s.poke(
+            crate::api::CompId(0),
+            "pin",
+            WireValue {
+                v: "1".into(),
+                x: String::new(),
+                z: String::new(),
+            },
+        );
+        let rec = rec.0.lock().unwrap();
+        assert!(rec
+            .diffs
+            .last()
+            .is_some_and(|batch| batch.changes.iter().any(|change| change.val.v == "1")));
     }
 
     #[test]

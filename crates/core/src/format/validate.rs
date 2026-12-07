@@ -655,9 +655,14 @@ mod tests {
             {"a":{"comp":"c0","pin":"out"},"b":{"comp":"c1","pin":"in"}},
             {"a":{"comp":"c0","pin":"out"},"b":{"join":{"wire":1,"segment":0}}}
         ]}"#;
-        let errors = check(&header(circuit));
-        assert_eq!(kinds(&errors), vec![LoadErrorKind::UnresolvedJoin]);
-        assert!(errors[0].message.contains("joins itself"));
+        // Loading salvages a self-join (older editor could write one) to a
+        // free end instead of locking the student out of the file.
+        assert!(check(&header(circuit)).is_empty());
+        let doc = super::super::load_document(header(circuit).as_bytes()).unwrap();
+        assert!(matches!(
+            doc.circuits[0].wires[1].b,
+            crate::format::Endpoint::Free(_)
+        ));
     }
 
     #[test]

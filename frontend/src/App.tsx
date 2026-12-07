@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type DragEvent,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { PULSE_MS } from "./sim/pulses";
 import AppHeader from "./components/AppHeader";
 import StressCanvas from "./components/StressCanvas";
@@ -74,7 +75,7 @@ import {
   openCircuitFile,
   pickSavePath,
   saveImageFile,
-  readFileText,
+  readCircuitText,
   renameCircuitFile,
   saveTextFile,
   siblingPath,
@@ -136,6 +137,9 @@ function realPathOf(path: string | null): string | null {
  * editing becomes one history entry; an explicit Save always makes a new one.
  */
 const VERSION_COALESCE_MS = 60_000;
+
+/** Soft threshold for the "history is large" compaction warning. */
+const COMPACT_WARN_BYTES = 16 * 1024 * 1024;
 
 /**
  * Width of the version-history drawer (UI_OVERHAUL §34). The canvas preview
@@ -237,7 +241,8 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     rows: [
       ["Ctrl+O", "open a .csx circuit"],
       ["Ctrl+S / Ctrl+Shift+S", "save / save as"],
-      ["Ctrl+Z / Ctrl+Y", "undo / redo"],
+      ["Ctrl+Z", "undo"],
+      ["Ctrl+Y / Ctrl+Shift+Z", "redo"],
       ["Ctrl+Alt+H", "version history"],
       ["Ctrl+Alt+W", "waveform viewer"],
     ],
@@ -247,6 +252,7 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     rows: [
       ["Ctrl+J", "step one tick"],
       ["Ctrl+K", "run (until halt) / pause"],
+      ["Ctrl+Shift+K", "run until a condition holds"],
       ["Ctrl+R", "reset (autoload re-applies)"],
       ["Ctrl+Alt+W", "waveform viewer (trace the run)"],
     ],
@@ -330,7 +336,7 @@ export default function App() {
   const [autosaveFileOn, setAutosaveFileOn] = useState(() =>
     loadBoolPref(PREF_AUTOSAVE_FILE, true),
   );
-  const [saveState, setSaveState] = useState<SaveState>({ kind: "clean" });
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "new" });
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -448,6 +454,8 @@ export default function App() {
   const guardCloseRef = useRef<(() => Promise<boolean>) | null>(null);
   const autosaveFileRef = useRef(autosaveFileOn);
   const undoLabelRef = useRef<string | null>(null);
+  /** Warn about a large history once per path, not on every save. */
+  const compactWarnedRef = useRef<string | null>(null);
   const docKeyRef = useRef(newDocKey());
   const recoveryKeyRef = useRef<string | null>(null);
   /** Size+mtime we last wrote, for the external-change guard. */
@@ -490,12 +498,17 @@ export default function App() {
   const takeVersion = useCallback(
     async (coalesceMs: number) => {
       const d = docRef.current;
+      const target = historyTarget();
+      // A saved document keeps its history inside the binary `.csx` itself
+      // (Rust appends the state on the same save). Only unnamed/browser
+      // documents need the scratch store.
+      if (target.path !== null) return;
       try {
         // Pass the live data object: both history backends serialize it
         // synchronously at the call boundary, so the old toJson→parse
         // round-trip only doubled the work on large memory images.
         await historyStore().snapshot(
-          historyTarget(),
+          target,
           d.data,
           undoLabelRef.current ?? "Edit",
           Date.now(),
@@ -685,6 +698,22 @@ export default function App() {
     setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
   }, []);
 
+  /** Warn once when a saved file's history crosses the soft size threshold. */
+  const maybeWarnLargeHistory = useCallback(
+    (path: string) => {
+      if (compactWarnedRef.current === path) return;
+      void statFile(path).then((stat) => {
+        if (stat !== null && stat.size >= COMPACT_WARN_BYTES) {
+          compactWarnedRef.current = path;
+          toast(
+            "This file's history is getting large — use Version history ▸ Compact to shrink it (a .csx.backup is kept).",
+          );
+        }
+      });
+    },
+    [toast],
+  );
+
   /** What the trace opens with: every named probe in the run (§89/§96). */
   const waveDefaults = useMemo<WaveSignal[]>(
     () => defaultSignals(sim.store.named, bitsOfNamed),
@@ -825,7 +854,9 @@ export default function App() {
     setStatus(s);
     // Rising edge of "dirty": the indicator says so until autosave catches up.
     setSaveState((prev) =>
-      s.dirty && (prev.kind === "clean" || prev.kind === "saved") ? { kind: "dirty" } : prev,
+      s.dirty && (prev.kind === "new" || prev.kind === "clean" || prev.kind === "saved")
+        ? { kind: "dirty" }
+        : prev,
     );
     autosaveRef.current?.notifyChanged();
   }, []);
@@ -862,14 +893,20 @@ export default function App() {
 
   const onNew = useCallback(() => {
     if (!confirmDiscard()) return;
+    void discardRecovery();
     sim.unload();
+    setHistoryOpen(false);
+    setHistorySelectedId(null);
+    setWaveOpen(false);
     adoptDoc(initDoc(CircuitDocument.create("untitled")), null);
     // A fresh document is a fresh session: without a new key it would inherit
     // the previous unnamed document's recovery copy and version history.
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // a new document must not overwrite the last file (§38)
+    diskConflictRef.current = false;
+    setSaveState({ kind: "new" });
     toast("New circuit");
-  }, [confirmDiscard, adoptDoc, sim, toast]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast]);
 
   const onOpen = useCallback(async () => {
     if (!confirmDiscard()) return;
@@ -877,7 +914,7 @@ export default function App() {
     try {
       opened = await openCircuitFile();
     } catch (err) {
-      toast(`Open failed: ${String(err)}`);
+      toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
     if (opened === null) return; // cancelled
@@ -888,20 +925,27 @@ export default function App() {
       toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
+    setHistoryOpen(false);
+    setHistorySelectedId(null);
+    setWaveOpen(false);
     adoptDoc(d, opened.path ?? opened.name);
+    setSaveState({ kind: "clean" });
+    await discardRecovery();
     // A different file is a different session: reset the key so an opened
     // (path-less) document does not share the previous document's history or
     // recovery. Path-backed documents key by path anyway.
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // opened a different file (§38)
+    diskConflictRef.current = false;
     // Engine side: path-load in the shell (autoloads resolve next to the
     // file, DESIGN.md §5.2); bytes-load in the browser/mock. Failures land
     // in the sim banner via the store.
     const load = opened.path !== null ? sim.loadFromPath(d, opened.path) : sim.load(d);
+    if (opened.path !== null) void recordWriteStat(opened.path);
     void load.then((ok) => {
       if (ok) toast(`Opened ${opened.name}`);
     });
-  }, [confirmDiscard, adoptDoc, sim, toast]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, recordWriteStat, sim, toast]);
 
   const doSave = useCallback(
     async (path: string) => {
@@ -910,7 +954,7 @@ export default function App() {
         // The revision that this write will serialize. Edits can land while
         // the command is in flight; only this revision is safe to mark clean.
         const revision = doc.revision;
-        const res = await sim.save(doc, path);
+        const res = await sim.save(doc, path, false, undoLabelRef.current ?? "Save");
         if (!res.ok) {
           toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
           return;
@@ -932,6 +976,7 @@ export default function App() {
           // Record the write even if newer edits exist: the file's on-disk stat
           // is ours, which is what the external-change guard must compare to.
           void recordWriteStat(path);
+          maybeWarnLargeHistory(path);
           // The engine writes even when the document fails validation — losing a
           // draft is worse than saving one — and reports the problems as
           // warnings, so this says "saved" and names them (the previous clean
@@ -942,7 +987,16 @@ export default function App() {
         toast(`Save failed: ${String(err)}`);
       }
     },
-    [doc, sim, toast, discardRecovery, recordWriteStat, takeVersion, setFilePathNow],
+    [
+      doc,
+      sim,
+      toast,
+      discardRecovery,
+      maybeWarnLargeHistory,
+      recordWriteStat,
+      takeVersion,
+      setFilePathNow,
+    ],
   );
 
   /**
@@ -1154,7 +1208,7 @@ export default function App() {
           }
         }
         const revision = d.revision;
-        const res = await sim.save(d, realPath);
+        const res = await sim.save(d, realPath, true, undoLabelRef.current ?? "Autosave");
         if (!res.ok) {
           setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
           return;
@@ -1178,6 +1232,7 @@ export default function App() {
         // Record the write even if newer edits exist: the file's on-disk stat
         // is ours, which is what the external-change guard must compare to.
         void recordWriteStat(realPath);
+        maybeWarnLargeHistory(realPath);
         return;
       }
       // Recovery-only (unnamed doc, browser, or file-autosave off).
@@ -1185,7 +1240,7 @@ export default function App() {
     } catch (err) {
       setSaveState({ kind: "error", message: err instanceof Error ? err.message : String(err) });
     }
-  }, [sim, discardRecovery, recordWriteStat, takeVersion, toast]);
+  }, [sim, discardRecovery, maybeWarnLargeHistory, recordWriteStat, takeVersion, toast]);
 
   // Keep the host's refs current (read at flush time, never at render time).
   useEffect(() => {
@@ -1300,6 +1355,7 @@ export default function App() {
       // unsaved-changes prompt must protect it again. An unnamed copy stays
       // unnamed (no path) so Save still goes through Save As…
       restored.markDirty();
+      setSaveState({ kind: "dirty" });
       adoptDoc(restored, entry?.path ?? null);
       void sim.load(restored);
       docKeyRef.current = newDocKey();
@@ -1442,19 +1498,22 @@ export default function App() {
       const version = versions.find((v) => v.id === id);
       const label =
         version?.label !== undefined && version.label !== "" ? version.label : "version";
-      try {
-        await historyStore().snapshot(
-          target,
-          JSON.parse(text) as unknown,
-          `Restored ${label}`,
-          Date.now(),
-          0,
-        );
-      } catch {
-        /* best-effort */
+      if (target.path === null) {
+        try {
+          await historyStore().snapshot(
+            target,
+            JSON.parse(text) as unknown,
+            `Restored ${label}`,
+            Date.now(),
+            0,
+          );
+        } catch {
+          /* best-effort */
+        }
       }
       // Comes back dirty: the snapshot is unsaved work until the next save.
       restored.markDirty();
+      setSaveState({ kind: "dirty" });
       adoptDoc(restored, realPathOf(filePathRef.current));
       void sim.load(restored);
       setHistoryOpen(false);
@@ -1468,24 +1527,86 @@ export default function App() {
   /** Rename a version in place (the drawer's click-the-name edit, §38). */
   const renameVersion = useCallback(
     (id: string, label: string) => {
+      const target = historyTarget();
       void historyStore()
-        .name(historyTarget(), id, label)
-        .then(() => refreshHistory())
-        .catch(() => undefined);
+        .name(target, id, label)
+        .then(async (ok) => {
+          if (!ok) {
+            toast("That version is no longer available");
+            return;
+          }
+          if (target.path !== null) await recordWriteStat(target.path);
+          await refreshHistory();
+        })
+        .catch((err) => toast(`Could not rename: ${String(err)}`));
     },
-    [historyTarget, refreshHistory],
+    [historyTarget, recordWriteStat, refreshHistory, toast],
   );
 
-  const clearHistory = useCallback(async () => {
-    if (!window.confirm("Delete this file's version history? The file itself is not affected.")) {
+  const verifyHistory = useCallback(async () => {
+    const path = realPathOf(filePathRef.current);
+    if (path === null) {
+      toast("Verify needs a saved file — use File ▸ Save first");
       return;
     }
-    await historyStore()
-      .clear(historyTarget())
+    try {
+      const report = await invoke<{
+        ok: boolean;
+        states: number;
+        events: number;
+        blocks: number;
+        errors: string[];
+        recovered_from_truncation: boolean;
+      }>("history_verify", { path });
+      toast(
+        report.ok
+          ? `History verified: ${report.states} states, ${report.events} events${report.recovered_from_truncation ? " (recovered tail)" : ""}`
+          : `History problem: ${report.errors[0] ?? "unknown error"}`,
+      );
+    } catch (err) {
+      toast(`Could not verify history: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [toast]);
+
+  const compactHistory = useCallback(async () => {
+    const path = realPathOf(filePathRef.current);
+    if (path === null) {
+      toast("Compaction needs a saved file — use File ▸ Save first");
+      return;
+    }
+    try {
+      const backup = await invoke<string>("history_compact", { path });
+      compactWarnedRef.current = null;
+      await recordWriteStat(path);
+      toast(`History compacted (backup: ${baseName(backup)})`);
+      await refreshHistory();
+    } catch (err) {
+      toast(`Could not compact history: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [recordWriteStat, refreshHistory, toast]);
+
+  const clearHistory = useCallback(async () => {
+    if (
+      !window.confirm(
+        "Clear this file's version history? The circuit is unchanged. For a saved file, old states stay in the .csx but are hidden; for an unsaved document, its scratch history is removed.",
+      )
+    ) {
+      return;
+    }
+    const target = historyTarget();
+    const cleared = await historyStore()
+      .clear(target)
       .catch(() => false);
+    if (cleared && target.path !== null) await recordWriteStat(target.path);
     await refreshHistory();
-    toast("Version history cleared");
-  }, [historyTarget, refreshHistory, toast]);
+    toast(
+      cleared
+        ? target.path !== null
+          ? "Version history hidden (old states stay in the .csx)"
+          : "Scratch version history cleared"
+        : "Version history is already empty",
+    );
+  }, [historyTarget, recordWriteStat, refreshHistory, toast]);
 
   /** Re-read the file from disk, discarding in-editor changes (conflict escape). */
   const reloadFromDisk = useCallback(async () => {
@@ -1498,28 +1619,38 @@ export default function App() {
     // exactly like Open does — ask first (the tester found this surprising).
     if (!confirmDiscard()) return;
     try {
-      const text = await readFileText(path);
+      const text = await readCircuitText(path);
       const reloaded = initDoc(CircuitDocument.fromJson(text));
       adoptDoc(reloaded, path);
       void sim.loadFromPath(reloaded, path);
       diskConflictRef.current = false;
+      setSaveState({ kind: "clean" });
+      await discardRecovery();
       await recordWriteStat(path);
       toast(`Reloaded ${baseName(path)}`);
     } catch (err) {
       toast(`Reload failed: ${String(err)}`);
     }
-  }, [confirmDiscard, adoptDoc, sim, toast, recordWriteStat]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, recordWriteStat, sim, toast]);
 
   // ---- sheet (subcircuit) operations (Subcircuits menu) ----
 
   // Live readouts from the start (UI_OVERHAUL §23): load the document into the
   // engine whenever it changes identity (mount, New, Open) so clocks, pins,
   // registers, memory and I/O show values immediately instead of type marks.
-  // NOTE: depends on the document IDENTITY only — depending on the store
-  // version would re-enter while `loaded` is still false and loop.
+  //
+  // A subcircuit DEFINITION sheet simulates as its own root: its input pins
+  // become ordinary root input pins that can be poked (the old CircuitSim
+  // behaviour). A specific instance view keeps the real root, because it is
+  // showing that instance's values.
+  const simRootName =
+    instancePath === "" && sheet !== rootCircuit ? doc.circuits[sheet]?.name : undefined;
   useEffect(() => {
-    if (!sim.store.loaded) void sim.load(doc);
-  }, [doc, sim]);
+    if (stress) return;
+    if (!sim.store.loaded || sim.currentRoot() !== simRootName) {
+      void sim.loadSheet(doc, simRootName, realPathOf(filePath));
+    }
+  }, [doc, filePath, instancePath, rootCircuit, sheet, sim, simRootName, stress]);
 
   // Live re-sync on edit (UI_OVERHAUL §23): a structural change — placed part,
   // new wire, attribute edit — reloads the document once edits settle, so
@@ -1704,6 +1835,13 @@ export default function App() {
       setHistoryOpen(false);
       setWaveOpen(false);
       switchSheet(ci);
+      if (err.wire_idx !== undefined) {
+        // After the sheet switch has rendered (it clears the selection).
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => editorRef.current?.selectWire(err.wire_idx!)),
+        );
+        return;
+      }
       if (id === undefined || !c.components.some((x) => x.id === id)) return;
       // After the sheet switch has rendered (it clears the selection).
       requestAnimationFrame(() =>
@@ -1775,7 +1913,11 @@ export default function App() {
           { label: "Save", shortcut: "Ctrl+S", onSelect: onSave },
           { label: "Save As…", shortcut: "Ctrl+Shift+S", onSelect: onSaveAs },
           { label: "Export view as PNG…", onSelect: () => void exportCanvasPng() },
-          { label: "Reload from disk", onSelect: () => void reloadFromDisk() },
+          {
+            label: "Reload from disk",
+            disabled: realPathOf(filePath) === null,
+            onSelect: () => void reloadFromDisk(),
+          },
           { kind: "sep" },
           { label: "Version history…", shortcut: "Ctrl+Alt+H", onSelect: () => void openHistory() },
           { kind: "sep" },
@@ -1876,6 +2018,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
   }, [
     doc,
+    filePath,
     sheet,
     pathOn,
     status,
@@ -1963,7 +2106,13 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target !== null &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      )
+        return;
+      // A modal owns the keyboard; only Escape may close it from here.
+      if (e.key !== "Escape" && document.querySelector(".help-overlay") !== null) return;
       const mod = e.ctrlKey || e.metaKey;
       // Inline value editing (#1/#2): with a register or an INPUT pin selected,
       // typing edits its value in place on the canvas (no Inspector field).
@@ -2605,7 +2754,7 @@ export default function App() {
               <div className="history-preview-empty">
                 <p>
                   {versions.length === 0
-                    ? "No versions yet — save the file to start the history."
+                    ? "No versions to show — save the file to add one."
                     : "Pick a version on the right to preview it here."}
                 </p>
               </div>
@@ -2619,6 +2768,9 @@ export default function App() {
               onRename={renameVersion}
               onClose={closeHistory}
               onNotify={toast}
+              fileBacked={realPathOf(filePath) !== null}
+              onVerify={() => void verifyHistory()}
+              onCompact={() => void compactHistory()}
             />
           </div>
         )}

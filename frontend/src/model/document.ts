@@ -168,6 +168,7 @@ export class CircuitDocument {
       throw new Error("malformed .csx: circuits is not an array");
     }
     migratePinTerminals(data);
+    repairSelfJoins(data);
     return new CircuitDocument(data);
   }
 
@@ -1002,7 +1003,7 @@ export class CircuitDocument {
   /** Add a wire; returns its index. Throws on any invariant violation. */
   addWire(circuitIdx: number, w: WireInit, coalesceKey?: string): number {
     const c = this.circuit(circuitIdx);
-    validateWire(c, w);
+    validateWire(c, w, c.wires.length);
     this.exec(
       "add wire",
       coalesceKey,
@@ -1041,7 +1042,7 @@ export class CircuitDocument {
     // A hand-drawn route belongs to the old endpoint; the new one gets a clean
     // route and no stale midpoints.
     delete target.midpoints;
-    validateWire(c, target);
+    validateWire(c, target, wireIdx);
     let wires = c.wires.map((x, i) => (i === wireIdx ? target : x));
     wires = reprojectJunctionDependents(wires, wireIdx);
     this.exec("connect wire", coalesceKey, this.replaceCircuit(circuitIdx, { ...c, wires }));
@@ -1509,6 +1510,21 @@ function materialiseUnwiredResets(data: CsxDocument): void {
  * saved (browser download) during that window carry "port" endpoints that
  * fail engine validation (unresolved-pin) — rename them on load.
  */
+/** Salvage a wire endpoint that joins its own wire (older editor bug) by making
+ * it the free stop at the drawn coordinate. Matches the Rust loader. */
+function repairSelfJoins(data: CsxDocument): void {
+  for (const c of data.circuits) {
+    c.wires.forEach((w, idx) => {
+      for (const end of ["a", "b"] as const) {
+        const ep = w[end];
+        if (!isJoinEndpoint(ep) || ep.join.wire !== idx) continue;
+        const point = end === "a" ? w.points[0] : w.points[w.points.length - 1];
+        w[end] = { free: point ?? [0, 0] };
+      }
+    });
+  }
+}
+
 function migratePinTerminals(data: CsxDocument): void {
   for (const c of data.circuits) {
     const pinComps = new Set(c.components.filter((x) => x.type === "wiring.pin").map((x) => x.id));
@@ -1535,7 +1551,7 @@ export function allocComponentId(c: CsxCircuit): string {
 }
 
 /** Wire op validation per DESIGN.md §5.2. Throws Error with a precise message. */
-export function validateWire(c: CsxCircuit, w: WireInit): void {
+export function validateWire(c: CsxCircuit, w: WireInit, selfIdx?: number): void {
   if (w.points.length < 2) throw new Error("a wire needs at least 2 points");
   // At least one end must anchor to something real: a pin or a free (dangling)
   // stop. Two junctions would be a wire connecting nothing.
@@ -1552,6 +1568,9 @@ export function validateWire(c: CsxCircuit, w: WireInit): void {
         throw new Error(`wire endpoint references missing component "${e.comp}"`);
       }
     } else {
+      if (e.join.wire === selfIdx) {
+        throw new Error("a wire cannot join itself");
+      }
       if (e.join.wire < 0 || e.join.wire >= c.wires.length) {
         throw new Error(`wire junctions onto missing wire ${e.join.wire}`);
       }

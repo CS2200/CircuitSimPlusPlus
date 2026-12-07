@@ -76,6 +76,8 @@ export interface EditorHandle {
   clearMidpoints(): void;
   /** Select exactly these parts (the load-error banner's Fix, §100). */
   select(components: readonly string[]): void;
+  /** Select exactly this wire (a wire load error's Fix, §100). */
+  selectWire(wireIdx: number): void;
 }
 
 export default forwardRef<
@@ -508,6 +510,11 @@ export default forwardRef<
       },
       select: (components) => {
         sel.set(components, []);
+        bump();
+        report();
+      },
+      selectWire: (wireIdx) => {
+        sel.set([], [wireIdx]);
         bump();
         report();
       },

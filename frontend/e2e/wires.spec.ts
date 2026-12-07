@@ -92,6 +92,9 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   await clickWorld(page, 10, 1);
   await clickWorld(page, 7.5, 2);
   await expect(page.locator(".inspector-id")).toHaveText("Wire");
+  // The load-error messages name wires by document-order index; the Inspector
+  // shows that same number when the wire is selected.
+  await expect(page.locator(".inspector-type")).toHaveText("#0");
   // A wire has no manual width control — its width is inferred from its parts.
   await expect(page.locator('.bitsize-grid[aria-label="Width (bits)"]')).toHaveCount(0);
   // Its design delay is per drawn path (docs/delay-table.md): the row exists and

@@ -120,6 +120,8 @@ export class SimController {
    * Escape ends the edit. Used by registers and input pins alike.
    */
   private inlineEditState: { compId: string; text: string } | null = null;
+  /** Interactive simulation root (a subcircuit definition), or undefined=main. */
+  private root: string | undefined;
 
   constructor(
     private readonly core: Core,
@@ -146,10 +148,11 @@ export class SimController {
   }
 
   /** Load the editor document into the core. Returns true on success. */
-  async load(doc: CircuitDocument): Promise<boolean> {
+  async load(doc: CircuitDocument, root?: string): Promise<boolean> {
+    this.root = root;
     return this.loadInto(
       doc,
-      () => this.core.api.loadCircuit({ bytes: encode(doc.toJson()) }),
+      () => this.core.api.loadCircuit({ bytes: encode(doc.toJson()), root }),
       null,
     );
   }
@@ -160,8 +163,9 @@ export class SimController {
    * relative to the circuit's directory (DESIGN.md §5.2). `doc` is the
    * editor's own copy of the same file (parsed by the frontend).
    */
-  async loadFromPath(doc: CircuitDocument, path: string): Promise<boolean> {
-    return this.loadInto(doc, () => this.core.api.loadCircuit({ path }), path);
+  async loadFromPath(doc: CircuitDocument, path: string, root?: string): Promise<boolean> {
+    this.root = root;
+    return this.loadInto(doc, () => this.core.api.loadCircuit({ path, root }), path);
   }
 
   /**
@@ -171,12 +175,24 @@ export class SimController {
    * file-backed document goes through here; reading the disk copy instead is
    * what kept a fixed load error on screen in the desktop app (§100).
    */
-  loadEditedAt(doc: CircuitDocument, path: string): Promise<boolean> {
+  loadEditedAt(doc: CircuitDocument, path: string, root?: string): Promise<boolean> {
+    this.root = root;
     return this.loadInto(
       doc,
-      () => this.core.api.loadCircuit({ path, bytes: encode(doc.toJson()) }),
+      () => this.core.api.loadCircuit({ path, bytes: encode(doc.toJson()), root }),
       path,
     );
+  }
+
+  /** Load the current document with a chosen interactive root. */
+  loadSheet(doc: CircuitDocument, root: string | undefined, path: string | null): Promise<boolean> {
+    if (this.root === root && this.store.loaded) return Promise.resolve(true);
+    return path !== null ? this.loadEditedAt(doc, path, root) : this.load(doc, root);
+  }
+
+  /** Which circuit the loaded engine treats as root. */
+  currentRoot(): string | undefined {
+    return this.root;
   }
 
   /**
@@ -284,7 +300,9 @@ export class SimController {
     if (this.store.loaded && !this.isStale(doc)) return true;
     // The editor is the truth: a file-backed document re-syncs from its CURRENT
     // text, at its path (§100) — never from the possibly stale file.
-    return this.loadedPath !== null ? this.loadEditedAt(doc, this.loadedPath) : this.load(doc);
+    return this.loadedPath !== null
+      ? this.loadEditedAt(doc, this.loadedPath, this.root)
+      : this.load(doc, this.root);
   }
 
   /**
@@ -292,9 +310,14 @@ export class SimController {
    * backend writes via the live session, so one is created (by loading the
    * current document) when the user saves before ever running the sim.
    */
-  async save(doc: CircuitDocument, path: string): Promise<SaveResult> {
+  async save(
+    doc: CircuitDocument,
+    path: string,
+    autosave = false,
+    label?: string,
+  ): Promise<SaveResult> {
     if (!this.store.loaded) {
-      const ok = await this.loadEditedAt(doc, path);
+      const ok = await this.loadEditedAt(doc, path, this.root);
       if (!ok) return { ok: false, errors: [...this.store.loadErrors] };
     } else {
       // The document now lives at `path`: remember it, so a later re-sync of a
@@ -304,7 +327,7 @@ export class SimController {
       // re-sync after the save loaded the bytes with no base directory.
       this.loadedPath = path;
     }
-    return this.core.api.saveCircuit(path, doc.data);
+    return this.core.api.saveCircuit(path, doc.data, autosave, label);
   }
 
   unload(): void {
@@ -315,6 +338,7 @@ export class SimController {
     this.doc = null;
     this.loadedPath = null;
     this.loadedSig = null;
+    this.root = undefined;
   }
 
   /**

@@ -200,8 +200,18 @@ export interface CoreApi {
    * current text for the document that lives at `path` — autoloads resolve next
    * to it, and the file itself is not read.
    */
-  loadCircuit(src: { path?: string; bytes?: Uint8Array }): Promise<LoadResult>;
-  saveCircuit(path: string, document: unknown): Promise<SaveResult>;
+  loadCircuit(src: {
+    path?: string;
+    bytes?: Uint8Array;
+    /** Interactive root override: a subcircuit name to simulate standalone. */
+    root?: string;
+  }): Promise<LoadResult>;
+  saveCircuit(
+    path: string,
+    document: unknown,
+    autosave?: boolean,
+    label?: string,
+  ): Promise<SaveResult>;
 
   play(hz: number): Promise<void>;
   pause(): Promise<void>;

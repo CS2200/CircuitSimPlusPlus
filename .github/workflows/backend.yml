@@ -57,11 +57,20 @@ jobs:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # zstd-sys builds its bundled C with the target compiler. musl-tools
+      # supplies musl-gcc; without it the static CLI cannot link the history
+      # codec's compressor.
+      CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
+      - name: Install musl-gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p csim --release --target x86_64-unknown-linux-musl
       - uses: actions/upload-artifact@v7

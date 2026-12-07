@@ -397,6 +397,15 @@ pub struct JoinRef {
 /// v12 → v13 turns named wires into `wiring.tunnel` ports and retires
 /// `wire.name` (see [`tunnel_migration`]).
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
+    if crate::history_file::is_history_container(bytes) {
+        return match crate::history_file::open_document(bytes) {
+            Ok(mut document) => {
+                repair_self_joins(&mut document);
+                Ok(document.sealed())
+            }
+            Err(error) => Err(vec![parse_error(format!("invalid history file: {error}"))]),
+        };
+    }
     let mut raw: Json = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
@@ -411,6 +420,7 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
         let _warnings = tunnel_migration::migrate(&mut doc);
     }
     tunnel_migration::normalize_tunnel_labels(&mut doc);
+    repair_self_joins(&mut doc);
     let errors = validate::validate(&doc);
     if errors.is_empty() {
         // Return the sealed form (current notice + recomputed digest) so the
@@ -418,6 +428,40 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
         Ok(doc.sealed())
     } else {
         Err(errors)
+    }
+}
+
+/// Salvage a wire whose endpoint joins the wire it belongs to. A saved file can
+/// carry this from the pre-guard editor (dragging an endpoint onto its own
+/// wire); a self-join can never mean anything, so turn that end into a free stop
+/// at the drawn coordinate. The wire stays visible and the student can reattach
+/// it instead of being locked out of the file.
+fn repair_self_joins(doc: &mut Document) {
+    for circuit in &mut doc.circuits {
+        for (idx, wire) in circuit.wires.iter_mut().enumerate() {
+            for end in [0usize, 1usize] {
+                let self_join = match (end, &wire.a, &wire.b) {
+                    (0, Endpoint::Join(join), _) => join.join.wire as usize == idx,
+                    (1, _, Endpoint::Join(join)) => join.join.wire as usize == idx,
+                    _ => false,
+                };
+                if !self_join {
+                    continue;
+                }
+                let point = if end == 0 {
+                    wire.points.first().copied()
+                } else {
+                    wire.points.last().copied()
+                }
+                .unwrap_or([0.0, 0.0]);
+                let replacement = Endpoint::Free(FreeEndpoint { free: point });
+                if end == 0 {
+                    wire.a = replacement;
+                } else {
+                    wire.b = replacement;
+                }
+            }
+        }
     }
 }
 
@@ -787,6 +831,37 @@ fn canonical_text(doc: &Document) -> String {
 ///
 /// The temp file lives in the target's own directory so the rename stays on
 /// one filesystem (rename is only atomic within one).
+/// Byte-oriented sibling of [`write_atomic`] for the binary history container.
+pub fn write_atomic_bytes(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let tmp: std::path::PathBuf = match dir {
+        Some(d) => d.join(temp_file_name(path)),
+        None => std::path::PathBuf::from(temp_file_name(path)),
+    };
+    let do_write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+        Ok(())
+    };
+    if let Err(e) = do_write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(d) = dir {
+        if let Ok(f) = std::fs::File::open(d) {
+            let _ = f.sync_all();
+        }
+    }
+    Ok(())
+}
+
 pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
@@ -843,7 +918,86 @@ fn temp_file_name(path: &std::path::Path) -> String {
 /// draft, and the last *clean* save is still recoverable from version history.
 /// A document that does not even parse is refused outright, so a broken
 /// in-memory value can never clobber a good file with garbage.
-pub fn save_json_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>, Vec<LoadError>> {
+pub fn save_history_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>, Vec<LoadError>> {
+    save_history_atomic_with_mode(path, document, false, None)
+}
+
+/// [`save_history_atomic`] with the autosave flag: an autosave appends the new
+/// state but may leave the full-document snapshot block untouched.
+pub fn save_history_atomic_with_mode(
+    path: &str,
+    document: &Json,
+    autosave: bool,
+    label: Option<&str>,
+) -> Result<Vec<LoadError>, Vec<LoadError>> {
+    let doc: Document = serde_json::from_value(document.clone())
+        .map_err(|e| vec![parse_error(format!("invalid document: {e}"))])?;
+    let warnings = validate::validate(&doc);
+    let doc = doc.sealed();
+    let target = std::path::Path::new(path);
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    let io_error = |e: std::io::Error| {
+        vec![LoadError {
+            kind: LoadErrorKind::Io,
+            message: format!("{path}: {e}"),
+            circuit: String::new(),
+            comp_id: None,
+            wire_idx: None,
+        }]
+    };
+    let options = csim_history_options();
+    let mut image = if target.exists() {
+        let bytes = std::fs::read(target).map_err(io_error)?;
+        if crate::history_file::is_history_container(&bytes) {
+            crate::history_file::HistoryFileImage::open_path(target).map_err(|error| {
+                vec![parse_error(format!(
+                    "{path}: refusing to overwrite a damaged history file: {error}"
+                ))]
+            })?
+        } else {
+            // An old JSON circuit becomes the container's state 0, with a
+            // migration event. A file that is not a circuit at all starts a
+            // fresh history for the document being saved.
+            crate::history_file::from_json_bytes(&bytes, options, at_ms).unwrap_or_else(|_| {
+                crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
+            })
+        }
+    } else {
+        crate::history_file::HistoryFileImage::from_document(doc.clone(), options)
+    };
+    image.set_context(Some("editor"), Some(u64::from(std::process::id())));
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(if autosave { "Autosave" } else { "Save" });
+    image
+        .commit(&doc, label, at_ms)
+        .map_err(|error| vec![parse_error(error.to_string())])?;
+    image
+        .save_to_path(target, autosave, at_ms)
+        .map_err(|error| io_error(std::io::Error::other(error.to_string())))?;
+    Ok(warnings)
+}
+
+fn csim_history_options() -> crate::history_file::FileOptions {
+    crate::history_file::FileOptions {
+        block_states: crate::history_file::DEFAULT_BLOCK_STATES,
+        keyframe_every: 0,
+        keyframe_gap_ms: 20 * 60 * 1000,
+        keyframe_max_states: 500,
+        keyframe_min_states: 1,
+    }
+}
+
+/// Debug-only JSON writer. The live save path is [`save_history_atomic`];
+/// no application command should call this.
+pub fn save_json_atomic_debug(
+    path: &str,
+    document: &Json,
+) -> Result<Vec<LoadError>, Vec<LoadError>> {
     let (text, warnings) = canonical_document_lenient(document)?;
     write_atomic(std::path::Path::new(path), &text).map_err(|e| {
         vec![LoadError {
@@ -1055,7 +1209,7 @@ mod tests {
     /// does not even parse is refused, so a broken in-memory value cannot
     /// clobber a good file with garbage.
     #[test]
-    fn save_json_atomic_writes_with_warnings_but_refuses_garbage() {
+    fn save_history_atomic_writes_with_warnings_but_refuses_garbage() {
         let dir = std::env::temp_dir().join(format!("csim-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("c.csx");
@@ -1064,9 +1218,9 @@ mod tests {
 
         // Unparseable (a foreign document): refused, target untouched.
         let garbage = serde_json::json!({ "format": "not-circuitsim" });
-        let errors = save_json_atomic(path.to_str().unwrap(), &garbage).unwrap_err();
+        let errors = save_history_atomic(path.to_str().unwrap(), &garbage).unwrap_err();
         assert!(!errors.is_empty());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
 
         // Parseable but invalid (an unnamed `wiring.pin`): written, reported.
         let mut draft = serde_json::to_value(sample_doc()).unwrap();
@@ -1074,18 +1228,75 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({ "id": "pin1", "type": "wiring.pin", "pos": [0, 0] }));
-        let warnings = save_json_atomic(path.to_str().unwrap(), &draft).unwrap();
+        let warnings = save_history_atomic(path.to_str().unwrap(), &draft).unwrap();
         assert!(!warnings.is_empty(), "the unnamed pin is reported");
         assert!(warnings[0].message.contains("wiring.pin"), "{warnings:?}");
-        // The draft DID reach the file.
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("wiring.pin"));
+        // The draft DID reach the file (as the binary snapshot).
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(crate::history_file::is_history_container(&bytes));
+        let saved = crate::history_file::open_document(&bytes).unwrap();
+        assert!(saved.circuits[0]
+            .components
+            .iter()
+            .any(|component| component.id == "pin1" && component.type_ == "wiring.pin"));
 
         // …while a history snapshot of the same draft is still refused (history
         // records clean states only).
         assert!(canonical_document(&draft).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_history_preserves_the_edit_label() {
+        let dir = std::env::temp_dir().join(format!("csim-label-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("label.csx");
+        let mut document = serde_json::to_value(sample_doc()).unwrap();
+        save_history_atomic(path.to_str().unwrap(), &document).unwrap();
+        document["circuits"][0]["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "cLabel",
+                "type": "gate.and",
+                "pos": [4, 5]
+            }));
+        save_history_atomic_with_mode(
+            path.to_str().unwrap(),
+            &document,
+            false,
+            Some("Placed gate.and"),
+        )
+        .unwrap();
+        let mut image = crate::history_file::HistoryFileImage::open_path(&path).unwrap();
+        let journal = image.journal().unwrap();
+        assert!(journal
+            .events
+            .iter()
+            .any(|event| event.kind == crate::history::EventKind::Commit
+                && event.label == "Placed gate.and"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_saved_self_join_is_repaired_to_a_free_end_on_load() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus",
+            "version": 13,
+            "name": "loop",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } }
+            ], "wires": [
+                { "a": { "comp": "c0", "pin": "out" },
+                  "b": { "join": { "wire": 0, "segment": 0 } },
+                  "points": [[1, 1], [3, 3]] }
+            ]}]
+        }"#;
+        let doc = load_document(json.as_bytes()).expect("the bad self-join is salvaged on load");
+        let wire = &doc.circuits[0].wires[0];
+        assert_eq!(wire.b, Endpoint::Free(FreeEndpoint { free: [3.0, 3.0] }));
+        assert!(crate::netlist::build(&doc).is_ok());
     }
 
     /// v2 → v3 migration: a v2 file's `settings.delayModel` and any

@@ -21,6 +21,8 @@ pub mod components;
 pub mod delay;
 mod engine_common;
 pub mod format;
+pub mod history;
+pub mod history_file;
 pub mod ids;
 pub mod netlist;
 pub mod session;

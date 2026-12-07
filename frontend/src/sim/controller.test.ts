@@ -4,6 +4,7 @@ import { createMockCore } from "../ipc/mock";
 import { buildMockDemoDoc } from "../editor/mockDemoCircuit";
 import { MOCK_DEMO_COMPS } from "../ipc/mockDemoSpec";
 import { CircuitDocument } from "../model/document";
+import type { CoreApi } from "../ipc/types";
 
 /** Synchronous flush: diffs apply immediately (no rAF in tests). */
 function makeController() {
@@ -56,16 +57,45 @@ describe("SimController", () => {
       });
       return realLoad(src);
     };
+    const saves: { autosave?: boolean; label?: string }[] = [];
+    const api = core.api as unknown as CoreApi;
+    const realSave = api.saveCircuit.bind(api);
+    api.saveCircuit = async (path, document, autosave, label) => {
+      saves.push({ autosave, label });
+      return realSave(path, document, autosave, label);
+    };
     const ctl = new SimController(core, (cb) => cb());
     const doc = buildMockDemoDoc();
     expect(await ctl.load(doc)).toBe(true); // untitled: bytes only
     await ctl.save(doc, "/work/cpu.csx"); // Save As
+    await ctl.save(doc, "/work/cpu.csx", true, "Placed gate.and"); // autosave label
 
     doc.updateComponent(0, doc.circuit(0).components[0].id, { name: "renamed" });
     expect(await ctl.resync(doc)).toBe(true);
     const last = calls[calls.length - 1];
     expect(last.path).toBe("/work/cpu.csx"); // autoloads resolve next to it
     expect(last.text).toBe(doc.toJson());
+    expect(saves.at(-1)).toEqual({ autosave: true, label: "Placed gate.and" });
+  });
+
+  it("passes a subcircuit simulation root and keeps it across resyncs", async () => {
+    const core = createMockCore();
+    const api = core.api as unknown as CoreApi;
+    const roots: (string | undefined)[] = [];
+    const realLoad = api.loadCircuit.bind(api);
+    api.loadCircuit = async (src) => {
+      roots.push(src.root);
+      return realLoad(src);
+    };
+    const ctl = new SimController(core, (cb) => cb());
+    const doc = buildMockDemoDoc();
+    expect(await ctl.loadSheet(doc, "sub1", null)).toBe(true);
+    expect(roots.at(-1)).toBe("sub1");
+    expect(ctl.currentRoot()).toBe("sub1");
+    // A re-sync after an edit keeps the same interactive root.
+    doc.updateComponent(0, doc.circuit(0).components[0].id, { name: "renamed" });
+    await ctl.resync(doc);
+    expect(roots.at(-1)).toBe("sub1");
   });
 
   it("retries a FAILED load once the document changes, so a fixed error clears (§99)", async () => {

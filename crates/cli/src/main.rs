@@ -101,6 +101,64 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Inspect, verify, import or compact a binary history `.csx` file.
+    History {
+        #[command(subcommand)]
+        cmd: HistoryCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum HistoryCmd {
+    /// Verify framing, checksums, the hash chain and every payload decoder.
+    Verify {
+        /// History `.csx` file.
+        file: PathBuf,
+        /// Optional HMAC key file to check a submission seal.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+    },
+    /// Print the file's identity, state/event counts, and provenance events.
+    Inspect {
+        /// History `.csx` file.
+        file: PathBuf,
+    },
+    /// Export one state as JSON for debugging (never a live save format).
+    ExportJson {
+        /// History `.csx` file.
+        file: PathBuf,
+        /// State id to export (default: the current head).
+        #[arg(long)]
+        state: Option<usize>,
+        /// Output path (default: stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Convert an old JSON `.csx` into the binary history container.
+    ImportJson {
+        /// JSON `.csx` file.
+        file: PathBuf,
+        /// Output history `.csx` path.
+        out: PathBuf,
+    },
+    /// Rewrite/compact a history file, keeping a `.csx.backup` first.
+    Compact {
+        /// History `.csx` file.
+        file: PathBuf,
+    },
+    /// Repair a damaged journal from its last good snapshot (backup first).
+    Repair {
+        /// History `.csx` file.
+        file: PathBuf,
+    },
+    /// Seal the current history with an HMAC-SHA256 key file.
+    Seal {
+        /// History `.csx` file.
+        file: PathBuf,
+        /// Key file (raw bytes; trailing whitespace is ignored).
+        #[arg(long)]
+        key_file: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -682,6 +740,236 @@ fn main() -> ExitCode {
             cycles,
             json,
         } => resume(snapshot, *cycles, json.as_deref()),
+        Cmd::History { cmd } => history(cmd),
+    }
+}
+
+fn history(cmd: &HistoryCmd) -> ExitCode {
+    fn bad(message: impl std::fmt::Display) -> ExitCode {
+        eprintln!("csim history: {message}");
+        ExitCode::from(exit::MALFORMED_FILE)
+    }
+    match cmd {
+        HistoryCmd::Verify { file, key_file } => {
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            let report = image.verify();
+            let seal = key_file.as_ref().and_then(|key_file| {
+                std::fs::read(key_file).ok().map(|key| {
+                    csim_core::history_file::verify_seal(
+                        &std::fs::read(file).unwrap_or_default(),
+                        &key,
+                    )
+                    .unwrap_or(false)
+                })
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": report.ok,
+                    "container": report.container_version,
+                    "payload": report.payload_version,
+                    "states": report.states,
+                    "events": report.events,
+                    "blocks": report.blocks,
+                    "keyframes": report.keyframes,
+                    "bytes": report.bytes,
+                    "recovered": report.recovered_from_truncation,
+                    "seal": seal,
+                    "errors": report.errors,
+                }))
+                .expect("JSON")
+            );
+            if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(exit::MALFORMED_FILE)
+            }
+        }
+        HistoryCmd::Inspect { file } => {
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            let journal = match image.journal() {
+                Ok(journal) => journal,
+                Err(error) => return bad(error),
+            };
+            let events: Vec<_> = journal
+                .events
+                .iter()
+                .map(|event| {
+                    serde_json::json!({
+                        "at_ms": event.at_ms,
+                        "kind": event.kind.name(),
+                        "label": event.label,
+                        "state": event.state,
+                        "meta": event.meta,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "uuid": image.file.uuid_hex(),
+                    "states": journal.states.len(),
+                    "head": journal.head,
+                    "events": events,
+                    "metadata": journal.metadata,
+                }))
+                .expect("JSON")
+            );
+            ExitCode::SUCCESS
+        }
+        HistoryCmd::ExportJson { file, state, out } => {
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            let document = match image.reconstruct(state.unwrap_or_else(|| image.head())) {
+                Ok(document) => document,
+                Err(error) => return bad(error),
+            };
+            let text = csim_core::format::to_canonical_json(&document);
+            match out {
+                Some(path) => match std::fs::write(path, text) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => bad(error),
+                },
+                None => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+            }
+        }
+        HistoryCmd::ImportJson { file, out } => {
+            let bytes = match std::fs::read(file) {
+                Ok(bytes) => bytes,
+                Err(error) => return bad(error),
+            };
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            let options = csim_core::history_file::FileOptions::default();
+            let mut image = match csim_core::history_file::from_json_bytes(&bytes, options, at_ms) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            match image.save_to_path(out, false, at_ms) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "out": out,
+                            "uuid": image.file.uuid_hex(),
+                            "states": image.state_count(),
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
+        HistoryCmd::Seal { file, key_file } => {
+            let key = match std::fs::read(key_file) {
+                Ok(mut key) => {
+                    while key.last().is_some_and(|b| b.is_ascii_whitespace()) {
+                        key.pop();
+                    }
+                    key
+                }
+                Err(error) => return bad(error),
+            };
+            if key.is_empty() {
+                return bad("the key file is empty");
+            }
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            match image.seal_to_path(file, &key, at_ms) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "file": file,
+                            "sealed": true,
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
+        HistoryCmd::Repair { file } => {
+            let bytes = match std::fs::read(file) {
+                Ok(bytes) => bytes,
+                Err(error) => return bad(error),
+            };
+            let backup = file.with_file_name(format!(
+                "{}.backup",
+                file.file_name()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_else(|| "circuit.csx".into())
+            ));
+            if let Err(error) = std::fs::copy(file, &backup) {
+                return bad(error);
+            }
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
+            let mut image = match csim_core::history_file::repair_from_snapshot(&bytes, at_ms) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            match image.save_to_path(file, false, at_ms) {
+                Ok(()) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "file": file,
+                            "backup": backup,
+                            "states": image.state_count(),
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
+        HistoryCmd::Compact { file } => {
+            let mut image = match csim_core::history_file::HistoryFileImage::open_path(file) {
+                Ok(image) => image,
+                Err(error) => return bad(error),
+            };
+            match image.compact_to_path(file) {
+                Ok(backup) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "file": file,
+                            "backup": backup,
+                            "bytes": image.bytes().len(),
+                            "states": image.state_count(),
+                        })
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => bad(error),
+            }
+        }
     }
 }
 

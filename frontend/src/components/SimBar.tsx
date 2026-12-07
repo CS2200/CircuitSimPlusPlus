@@ -119,7 +119,12 @@ export default function SimBar({
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       const target = e.target as HTMLElement | null;
-      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target !== null &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      )
+        return;
+      if (document.querySelector(".help-overlay") !== null) return;
       const key = e.key.toLowerCase();
       if (key === "j") {
         e.preventDefault();
@@ -381,7 +386,7 @@ export default function SimBar({
 
 /** A load error the editor can point at: it names a component, by id or index. */
 function locatable(e: LoadError): boolean {
-  return e.comp_id !== undefined || /component '[^']+'/.test(e.message);
+  return e.wire_idx !== undefined || e.comp_id !== undefined || /component '[^']+'/.test(e.message);
 }
 
 /**

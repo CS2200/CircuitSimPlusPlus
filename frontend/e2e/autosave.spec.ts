@@ -35,7 +35,7 @@ async function placeAndGate(page: Page): Promise<void> {
 
 test("autosave keeps a recovery copy as soon as the edit happens", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(INDICATOR)).toHaveText("Saved");
+  await expect(page.locator(INDICATOR)).toHaveText("Not saved to a file yet");
 
   await placeAndGate(page);
   // The change is persisted on the leading edge, so the indicator moves off
@@ -96,7 +96,7 @@ test("autosave can be turned off in Settings", async ({ page }) => {
   await settings.getByRole("tab", { name: "Autosave" }).click();
   await settings.getByRole("checkbox", { name: /^Autosave/ }).uncheck();
   await page.keyboard.press("Escape");
-  await expect(page.locator(INDICATOR)).toHaveText("Autosave off");
+  await expect(page.locator(INDICATOR)).toHaveText("Not saved to a file yet");
 
   await placeAndGate(page);
   await expect(page.locator(INDICATOR)).toHaveText("Unsaved changes (autosave off)");

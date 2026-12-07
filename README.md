@@ -19,6 +19,9 @@ CLI for Gradescope, and a Tauri + React desktop app.
 | [`docs/autograder.md`](docs/autograder.md) | Exit codes, assertion grammar, test-spec & snapshot schemas |
 | [`docs/profiling.md`](docs/profiling.md) | Profiling/benchmarking the engine: perf, the probe, HEAD A/B, what's already optimized |
 | [`docs/optimization-backlog.md`](docs/optimization-backlog.md) | Parked higher-risk optimization ideas + current performance stats |
+| [`docs/history-file-prototype.md`](docs/history-file-prototype.md) | History-in-one-file prototype: patch journal, zstd measurements, container design |
+| [`docs/format-history.md`](docs/format-history.md) | Normative binary history container spec (container v1 / payload v1) |
+| [`docs/history-file-plan.md`](docs/history-file-plan.md) | History-file implementation plan: container, append, migrations, integration |
 | [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (v1.2) |
 | [`docs/releasing.md`](docs/releasing.md) | How releases are cut (public github.com mirror + CI; universal macOS) |
 | [`docs/distribution.md`](docs/distribution.md) | Why the mirror: decision record (option C) and the update nudge |
@@ -69,7 +72,7 @@ crates/
             autograder API, Session (the api::Sim the UI drives)
   cli/      csim — headless autograder / CLI binary
   app/      csim-app — Tauri desktop shell (thin adapter over csim-core)
-frontend/   React 18 + TypeScript + Vite UI (canvas editor, sim controls)
+frontend/   React 19 + TypeScript + Vite UI (canvas editor, sim controls)
 tests/      .csx fixtures (ALU, FSM, multicycle & 5-stage CPUs, negatives)
 gradescope/ Dockerfile for the autograder image
 scripts/    build runner — `node scripts/build.mjs` (thin wrapper, see below)

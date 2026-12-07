@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { saveStatePulses, saveStateText } from "./SaveIndicator";
 
 describe("saveStateText (status-bar autosave indicator)", () => {
+  it("distinguishes a never-saved document from a clean one", () => {
+    expect(saveStateText({ kind: "new" }, true)).toBe("Not saved to a file yet");
+    expect(saveStateText({ kind: "new" }, false)).toBe("Not saved to a file yet");
+    expect(saveStateText({ kind: "clean" }, true)).toBe("Saved");
+  });
+
   it("reports clean / dirty / writing", () => {
     expect(saveStateText({ kind: "clean" }, true)).toBe("Saved");
     // Autosave is going to write this — the tester read "Unsaved changes" as a
@@ -25,8 +31,10 @@ describe("saveStateText (status-bar autosave indicator)", () => {
     );
   });
 
-  it("explains itself when autosave is switched off", () => {
-    expect(saveStateText({ kind: "clean" }, false)).toBe("Autosave off");
+  it("still reports an explicit save when autosave is off", () => {
+    expect(saveStateText({ kind: "clean" }, false)).toBe("Saved");
+    const at = new Date(2026, 0, 2, 9, 5).getTime();
+    expect(saveStateText({ kind: "saved", at }, false)).toBe("Saved 09:05");
     expect(saveStateText({ kind: "dirty" }, false)).toBe("Unsaved changes (autosave off)");
   });
 });
@@ -38,6 +46,7 @@ describe("saveStatePulses (the dot blinks only while writing)", () => {
   });
 
   it("stays still once the write has landed", () => {
+    expect(saveStatePulses({ kind: "new" }, true)).toBe(false);
     expect(saveStatePulses({ kind: "clean" }, true)).toBe(false);
     expect(saveStatePulses({ kind: "saved", at: 0 }, true)).toBe(false);
     // A recovery copy is already on disk — a steady state, not an in-flight write.

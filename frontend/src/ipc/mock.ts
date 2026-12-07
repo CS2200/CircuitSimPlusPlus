@@ -223,6 +223,9 @@ export class MockCore implements CoreApi {
   private layout: BehaviorLayout | null = STANDALONE_LAYOUT;
   /** Generic mode: every derived net, eternally floating. */
   private allZNets: Map<number, WireValue> | null = null;
+  /** Generic document mode: input-pin pokes by (document-order index, pin). */
+  private genericPinNets = new Map<string, number>();
+  private genericForced = new Map<number, WireValue>();
   /** Name of the loaded top circuit (the `circuit` field of v1.1 messages). */
   private circuitName = "main";
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -243,7 +246,11 @@ export class MockCore implements CoreApi {
 
   // ---- document lifecycle ----
 
-  async loadCircuit(src: { path?: string; bytes?: Uint8Array }): Promise<LoadResult> {
+  async loadCircuit(src: {
+    path?: string;
+    bytes?: Uint8Array;
+    root?: string;
+  }): Promise<LoadResult> {
     if (src.path === undefined && src.bytes === undefined) {
       throw new Error("mock load_circuit: a path or bytes is required");
     }
@@ -258,6 +265,8 @@ export class MockCore implements CoreApi {
     this.mems.clear();
     this.memUndef.clear();
     this.autoloads.clear();
+    this.genericPinNets.clear();
+    this.genericForced.clear();
 
     const doc = tryParseCsx(src.bytes);
     // Mirror the engine's one load-blocking rule the editor can produce
@@ -276,7 +285,8 @@ export class MockCore implements CoreApi {
       }
     }
     if (unnamed.length > 0) return { ok: false, errors: unnamed, net_map: [], named: [] };
-    const circuit = doc?.circuits[0];
+    const circuit =
+      src.root === undefined ? doc?.circuits[0] : doc?.circuits.find((c) => c.name === src.root);
     if (doc !== null && circuit !== undefined) {
       // Document-driven mode: nets come from the document's own derivation
       // (same union-find semantics as the engine's netlist builder, B3).
@@ -306,9 +316,15 @@ export class MockCore implements CoreApi {
         this.allZNets = null;
       } else {
         // Generic mode: structurally correct load, but no behavior — every
-        // net floats forever. (The mock simulates exactly one circuit.)
+        // net floats forever. Root input pins can still be poked, so a
+        // subcircuit definition is testable in the browser harness too.
         this.layout = null;
         this.allZNets = new Map(derivation.nets.map((n) => [n.id, Z_BIT]));
+        circuit.components.forEach((comp, index) => {
+          if (comp.type !== "wiring.pin" || comp.attrs?.isOutput === true) return;
+          const net = derivation.pinToNet.get(pinKey(comp.id, "pin"));
+          if (net !== undefined) this.genericPinNets.set(`${index}:pin`, net);
+        });
       }
       this.emitFullState(); // initial paint: one batch with every net
       return { ok: true, errors: [], net_map, named };
@@ -443,6 +459,12 @@ export class MockCore implements CoreApi {
   async poke(compId: CompId, pin: string, value: WireValue): Promise<void> {
     const layout = this.layout;
     if (layout === null) {
+      const net = this.genericPinNets.get(`${compId}:${pin}`);
+      if (net !== undefined) {
+        this.genericForced.set(net, value);
+        this.emitNetDiffs();
+        return;
+      }
       throw new Error("mock poke: this circuit has no pinnable behavior (generic load)");
     }
     if (compId === layout.pcComp && pin === "q") {
@@ -573,7 +595,11 @@ export class MockCore implements CoreApi {
   }
 
   private currentNets(): Map<number, WireValue> {
-    if (this.allZNets !== null) return new Map(this.allZNets);
+    if (this.allZNets !== null) {
+      const nets = new Map(this.allZNets);
+      for (const [net, value] of this.genericForced) nets.set(net, value);
+      return nets;
+    }
     const layout = this.layout ?? STANDALONE_LAYOUT;
     const nets = new Map<number, WireValue>();
     nets.set(layout.clk, bit(this.clk));

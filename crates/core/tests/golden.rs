@@ -113,27 +113,26 @@ const SCENARIOS: &[Scenario] = &[
 /// (the course's CPI lesson is in the timing numbers, not the values).
 #[test]
 fn cpu_fixtures_compute_the_program() {
-    for fixture in ["multicycle.csx"] {
-        let doc = load(fixture);
-        let mut cfg = autograde::GradeConfig::default();
-        cfg.limits.max_cycles = 100;
-        cfg.assertions = [
-            "probe('sum') == 10",
-            "probe('r4') == 10",
-            "probe('r5') == 20",
-            "mem('dmem')[0] == 10",
-        ]
-        .iter()
-        .map(|a| autograde::parse_assertion(a).unwrap())
-        .collect();
-        let out = autograde::grade(&doc, &cfg).unwrap();
-        assert_eq!(
-            out.outcome,
-            autograde::GradeOutcome::Passed,
-            "{fixture}: {:?}",
-            out.report.assertions
-        );
-    }
+    let fixture = "multicycle.csx";
+    let doc = load(fixture);
+    let mut cfg = autograde::GradeConfig::default();
+    cfg.limits.max_cycles = 100;
+    cfg.assertions = [
+        "probe('sum') == 10",
+        "probe('r4') == 10",
+        "probe('r5') == 20",
+        "mem('dmem')[0] == 10",
+    ]
+    .iter()
+    .map(|a| autograde::parse_assertion(a).unwrap())
+    .collect();
+    let out = autograde::grade(&doc, &cfg).unwrap();
+    assert_eq!(
+        out.outcome,
+        autograde::GradeOutcome::Passed,
+        "{fixture}: {:?}",
+        out.report.assertions
+    );
 }
 
 /// Regression (B11): a static cone fed by a splitter (register →

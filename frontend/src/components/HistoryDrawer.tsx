@@ -11,8 +11,8 @@ import { diffEntries, diffSummary, diffText, type VersionDiff } from "../model/v
  * version's name renames it in place. Nothing is applied until **Restore this
  * version** (up in the preview banner).
  *
- * History lives in the app data directory keyed by file path, so it does not
- * follow a file that is moved or renamed.
+ * For a saved document the history is stored inside the binary `.csx` itself,
+ * so it follows the file through a rename or move.
  */
 export default function HistoryDrawer({
   versions,
@@ -23,6 +23,9 @@ export default function HistoryDrawer({
   onRename,
   onClose,
   onNotify,
+  fileBacked,
+  onVerify,
+  onCompact,
 }: {
   versions: VersionMeta[];
   selectedId: string | null;
@@ -34,6 +37,12 @@ export default function HistoryDrawer({
   onClose: () => void;
   /** Toast line (the copy outcome). */
   onNotify?: (message: string) => void;
+  /** True when the history lives inside the saved `.csx`, not the scratch store. */
+  fileBacked: boolean;
+  /** Check the saved file's frame checksums/hash chain. */
+  onVerify?: () => void;
+  /** Rewrite/compact the saved file, keeping a `.csx.backup`. */
+  onCompact?: () => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -70,14 +79,26 @@ export default function HistoryDrawer({
     <aside className="history-drawer" aria-label="Version history">
       <header className="history-head">
         <h2>Version history</h2>
-        <button className="icon-btn" aria-label="Close version history" onClick={onClose}>
-          ×
-        </button>
+        <div className="history-head-actions">
+          {fileBacked && onVerify && (
+            <button className="history-action" onClick={onVerify}>
+              Verify
+            </button>
+          )}
+          {fileBacked && onCompact && (
+            <button className="history-action" onClick={onCompact}>
+              Compact
+            </button>
+          )}
+          <button className="icon-btn" aria-label="Close version history" onClick={onClose}>
+            ×
+          </button>
+        </div>
       </header>
 
       <ul className="history-list">
         {versions.length === 0 && (
-          <li className="history-empty">No versions yet — save the file to start the history.</li>
+          <li className="history-empty">No versions to show — save the file to add one.</li>
         )}
         {versions.map((v) => (
           <li key={v.id} className={`history-row${v.id === selectedId ? " active" : ""}`}>
@@ -120,7 +141,8 @@ export default function HistoryDrawer({
                 </button>
               )}
               <span className="history-meta">
-                {clockTime(v.at_ms)} · {bytesLabel(v.bytes)}
+                {clockTime(v.at_ms)}
+                {v.bytes > 0 ? ` · ${bytesLabel(v.bytes)}` : ""}
               </span>
             </div>
           </li>
@@ -156,9 +178,11 @@ export default function HistoryDrawer({
 
       <footer className="history-foot">
         <span>
-          {usage !== null
-            ? `${bytesLabel(usage.bytes)} on disk · ${usage.documents} file(s)`
-            : "Stored on this machine, per file path"}
+          {fileBacked
+            ? "History is stored in the saved file · Verify or Compact above"
+            : usage !== null
+              ? `${bytesLabel(usage.bytes)} scratch · ${usage.documents} document(s)`
+              : "Scratch history for this unsaved document"}
         </span>
       </footer>
     </aside>

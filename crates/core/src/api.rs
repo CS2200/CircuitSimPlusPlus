@@ -434,6 +434,11 @@ pub trait EventSink: Send {
 /// fills them in across tasks B2–B6. Callers must not rely on defaults.
 #[allow(unused_variables)]
 pub trait Sim {
+    /// Choose which circuit the interactive engine treats as its root. `None`
+    /// restores the document's normal root (`main`, else the first circuit).
+    /// Autograding never uses this.
+    fn set_simulation_root(&mut self, _root: Option<String>) {}
+
     /// Parse and validate a `.csx` document (DESIGN.md §5). Collects all
     /// errors; never panics.
     fn load_circuit_bytes(&mut self, bytes: &[u8]) -> LoadResult {
@@ -456,6 +461,19 @@ pub trait Sim {
     /// indent — saving twice is byte-identical, §5.1).
     fn save_circuit(&mut self, path: &str, document: &serde_json::Value) -> SaveResult {
         unimplemented!("csim-core engine — BACKEND.md task B2")
+    }
+
+    /// Save with an explicit autosave flag. Autosaves may reuse the previous
+    /// snapshot block so the history file does not grow by a full document on
+    /// every quiet flush. Defaults to a normal save for old implementations.
+    fn save_circuit_with_mode(
+        &mut self,
+        path: &str,
+        document: &serde_json::Value,
+        _autosave: bool,
+        _label: Option<&str>,
+    ) -> SaveResult {
+        self.save_circuit(path, document)
     }
 
     /// Run continuously at `hz` sim speed.

@@ -38,6 +38,23 @@ export function readFileText(path: string): Promise<string> {
 }
 
 /**
+ * Read a `.csx` as canonical JSON text. In the shell the file is the binary
+ * history container, so decoding happens Rust-side; the browser dev build can
+ * only read JSON.
+ */
+export async function readCircuitText(path: string): Promise<string> {
+  if (isTauri()) return invoke<string>("read_circuit_text", { path });
+  const text = await readTextFile(path);
+  return text;
+}
+
+const HISTORY_MAGIC = [0x43, 0x53, 0x58, 0x48]; // "CSXH"
+
+function looksLikeHistoryContainer(bytes: Uint8Array): boolean {
+  return HISTORY_MAGIC.every((b, i) => bytes[i] === b) && (bytes[4] ?? 0) >= 1;
+}
+
+/**
  * Rename (or move) a circuit file in the shell, taking its version history with
  * it (§39). `to` is a full target path; the shell enforces the `.csx`
  * extension and refuses to clobber an existing file. Resolves to the path
@@ -80,10 +97,10 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
   if (isTauri()) {
     const sel = await dialogOpen({ multiple: false, directory: false, filters: CSX_FILTERS });
     if (sel === null) return null;
-    const text = await readTextFile(sel);
+    const text = await readCircuitText(sel);
     return { path: sel, name: baseName(sel), text };
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".csx,application/json";
@@ -97,10 +114,17 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
         input.remove();
         return resolve(null);
       }
-      file.text().then(
-        (text) => {
+      file.arrayBuffer().then(
+        (buffer) => {
           input.remove();
-          resolve({ path: null, name: file.name, text });
+          const bytes = new Uint8Array(buffer);
+          if (looksLikeHistoryContainer(bytes)) {
+            // The browser dev build has no Rust history decoder. Never hand a
+            // binary container to a JSON parser (that would corrupt the view).
+            reject(new Error("Binary .csx files require the desktop app"));
+            return;
+          }
+          resolve({ path: null, name: file.name, text: new TextDecoder().decode(bytes) });
         },
         () => {
           input.remove();
@@ -273,7 +297,7 @@ export async function pickHexFile(): Promise<PickedHexFile | null> {
     const text = await readTextFile(sel);
     return { path: sel, name: baseName(sel), text };
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".hex,.txt,.dat,text/plain";
@@ -285,10 +309,17 @@ export async function pickHexFile(): Promise<PickedHexFile | null> {
         input.remove();
         return resolve(null);
       }
-      file.text().then(
-        (text) => {
+      file.arrayBuffer().then(
+        (buffer) => {
           input.remove();
-          resolve({ path: null, name: file.name, text });
+          const bytes = new Uint8Array(buffer);
+          if (looksLikeHistoryContainer(bytes)) {
+            // The browser dev build has no Rust history decoder. Never hand a
+            // binary container to a JSON parser (that would corrupt the view).
+            reject(new Error("Binary .csx files require the desktop app"));
+            return;
+          }
+          resolve({ path: null, name: file.name, text: new TextDecoder().decode(bytes) });
         },
         () => {
           input.remove();

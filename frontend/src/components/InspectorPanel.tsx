@@ -212,6 +212,7 @@ export default function InspectorPanel({
             <PaletteGroupIcon group="Wiring" height={18} />
           </span>
           <span className="inspector-id">Wire</span>
+          <span className="inspector-type">#{wire.idx}</span>
         </div>
         {/* Wire names are retired in v13: a tunnel is a `wiring.tunnel` port. */}
         {/* Wire delay is per PATH (docs/delay-table.md): the drawn length times

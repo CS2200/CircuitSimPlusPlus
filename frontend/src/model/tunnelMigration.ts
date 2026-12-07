@@ -272,10 +272,17 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
 
   // ---- Kept old wires, with joins remapped and taps turned into port pins.
   const newWires: CsxWire[] = [];
+  // Pre-compute every kept wire's new index before remapping joins: a join may
+  // point forward to a later old wire, so lazy assignment would leave a stale
+  // index after earlier removals shifted the table.
   const keptNewIdx: (number | undefined)[] = oldWires.map(() => undefined);
+  let nextKept = 0;
+  oldWires.forEach((_, i) => {
+    if (removed[i]) return;
+    keptNewIdx[i] = nextKept++;
+  });
   oldWires.forEach((wire, i) => {
     if (removed[i]) return;
-    keptNewIdx[i] = newWires.length;
     const w: CsxWire = JSON.parse(JSON.stringify(wire)) as CsxWire;
     delete w.name;
     const taps: { end: number; pi: number }[] = [];

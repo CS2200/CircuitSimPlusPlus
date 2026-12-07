@@ -87,11 +87,13 @@ fn load_circuit(
     state: State<SimState>,
     path: Option<String>,
     bytes: Option<Vec<u8>>,
+    root: Option<String>,
 ) -> Result<LoadResult, String> {
     if path.is_none() && bytes.is_none() {
         return Err("load_circuit: a path or bytes is required".into());
     }
     let mut sim = new_session(TauriSink(app))?;
+    sim.set_simulation_root(root);
     let result = match (path, bytes) {
         // Both (contract v1.5): the bytes ARE the document, the path is where it
         // lives — the editor's current text, autoloads resolved next to the file.
@@ -126,9 +128,31 @@ fn save_circuit(
     state: State<SimState>,
     path: String,
     document: serde_json::Value,
+    autosave: Option<bool>,
+    label: Option<String>,
 ) -> Result<SaveResult, String> {
     let mut guard = lock(&state)?;
-    Ok(session(&mut guard)?.save_circuit(&path, &document))
+    Ok(session(&mut guard)?.save_circuit_with_mode(
+        &path,
+        &document,
+        autosave.unwrap_or(false),
+        label.as_deref(),
+    ))
+}
+
+/// Read a circuit file as canonical JSON text for the renderer. Handles both
+/// today's JSON import and the binary history container (the live format).
+#[tauri::command]
+fn read_circuit_text(path: String) -> Result<String, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let document = csim_core::format::load_document(&bytes).map_err(|errors| {
+        errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    Ok(csim_core::format::to_canonical_json(&document))
 }
 
 #[tauri::command]
@@ -285,6 +309,12 @@ fn history_list(
     path: Option<String>,
     doc_key: String,
 ) -> Result<Vec<history::VersionMeta>, String> {
+    if let Some(path) = path.as_deref() {
+        let file = std::path::Path::new(path);
+        if history::is_history_file(file) {
+            return history::file_versions(file);
+        }
+    }
     Ok(history::list(
         &recovery_base(&app)?,
         &history_key(path.as_deref(), &doc_key),
@@ -299,6 +329,12 @@ fn history_read(
     doc_key: String,
     id: String,
 ) -> Result<Option<String>, String> {
+    if let Some(path) = path.as_deref() {
+        let file = std::path::Path::new(path);
+        if history::is_history_file(file) {
+            return history::file_read(file, &id);
+        }
+    }
     Ok(history::read(
         &recovery_base(&app)?,
         &history_key(path.as_deref(), &doc_key),
@@ -315,6 +351,12 @@ fn history_name(
     id: String,
     label: String,
 ) -> Result<bool, String> {
+    if let Some(path) = path.as_deref() {
+        let file = std::path::Path::new(path);
+        if history::is_history_file(file) {
+            return history::file_name(file, &id, &label, now_ms());
+        }
+    }
     history::name(
         &recovery_base(&app)?,
         &history_key(path.as_deref(), &doc_key),
@@ -332,6 +374,12 @@ fn history_delete(
     doc_key: String,
     id: String,
 ) -> Result<bool, String> {
+    if let Some(path) = path.as_deref() {
+        let file = std::path::Path::new(path);
+        if history::is_history_file(file) {
+            return history::file_hide(file, &id, now_ms());
+        }
+    }
     history::delete(
         &recovery_base(&app)?,
         &history_key(path.as_deref(), &doc_key),
@@ -343,11 +391,42 @@ fn history_delete(
 /// Drop a document's whole history.
 #[tauri::command]
 fn history_clear(app: AppHandle, path: Option<String>, doc_key: String) -> Result<bool, String> {
+    if let Some(path) = path.as_deref() {
+        let file = std::path::Path::new(path);
+        if history::is_history_file(file) {
+            return history::file_clear(file, now_ms());
+        }
+    }
     history::clear(
         &recovery_base(&app)?,
         &history_key(path.as_deref(), &doc_key),
     )
     .map_err(|e| e.to_string())
+}
+
+/// Verify a saved file's history container (checksums, hash chain, payloads).
+#[tauri::command]
+fn history_verify(path: String) -> Result<csim_core::history_file::VerifyReport, String> {
+    history::file_verify(std::path::Path::new(&path))
+}
+
+/// Compact a saved file's history, writing `<file>.backup` first.
+#[tauri::command]
+fn history_compact(path: String) -> Result<String, String> {
+    history::file_compact(std::path::Path::new(&path)).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Repair a damaged history from its last good snapshot, with a backup.
+#[tauri::command]
+fn history_repair(path: String) -> Result<String, String> {
+    history::file_repair(std::path::Path::new(&path)).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
 }
 
 /// Total version-history footprint (the Settings readout).
@@ -527,6 +606,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_circuit,
             save_circuit,
+            read_circuit_text,
             save_image,
             sim_play,
             sim_pause,
@@ -546,6 +626,9 @@ pub fn run() {
             history_name,
             history_delete,
             history_clear,
+            history_verify,
+            history_compact,
+            history_repair,
             history_usage,
             file_stat,
             rename_circuit_file,
