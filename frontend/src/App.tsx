@@ -808,6 +808,9 @@ export default function App() {
   // index.
   const onPoke = useCallback(
     (compId: string, pin: string, hex: string) => {
+      // An instance view shows the root's copies; the definition's component
+      // index would address a different part in the root engine.
+      if (instancePath !== "") return;
       const idx = doc.circuit(sheet).components.findIndex((c) => c.id === compId);
       if (idx < 0) return;
       // Show the poked value on the part immediately: the engine's readout is
@@ -819,7 +822,7 @@ export default function App() {
         await sim.poke(idx, pin, { v: hex, x: "", z: "" });
       })().catch((err) => toast(`Could not poke ${pin}: ${String(err)}`));
     },
-    [doc, sheet, sim, toast],
+    [doc, instancePath, sheet, sim, toast],
   );
 
   /**
@@ -948,7 +951,17 @@ export default function App() {
     setHistorySelectedId(null);
     setWaveOpen(false);
     adoptDoc(d, opened.path ?? opened.name);
-    setSaveState({ kind: "clean" });
+    const repaired = opened.repaired || d.repairedOnLoad;
+    if (repaired) {
+      d.markDirty();
+      editorRef.current?.refresh();
+      // docRef is updated by an effect; tell autosave after that lands.
+      setTimeout(() => autosaveRef.current?.notifyChanged(), 0);
+      setSaveState({ kind: "dirty" });
+      toast("Repaired a broken wire join on load — save to keep the fix");
+    } else {
+      setSaveState({ kind: "clean" });
+    }
     await discardRecovery();
     // A different file is a different session: reset the key so an opened
     // (path-less) document does not share the previous document's history or
@@ -1652,15 +1665,23 @@ export default function App() {
     // exactly like Open does — ask first (the tester found this surprising).
     if (!(await confirmDiscard())) return;
     try {
-      const text = await readCircuitText(path);
-      const reloaded = initDoc(CircuitDocument.fromJson(text));
+      const read = await readCircuitText(path);
+      const reloaded = initDoc(CircuitDocument.fromJson(read.text));
       adoptDoc(reloaded, path);
       void sim.loadFromPath(reloaded, path);
       diskConflictRef.current = false;
-      setSaveState({ kind: "clean" });
+      if (read.repaired || reloaded.repairedOnLoad) {
+        reloaded.markDirty();
+        editorRef.current?.refresh();
+        setTimeout(() => autosaveRef.current?.notifyChanged(), 0);
+        setSaveState({ kind: "dirty" });
+        toast(`Reloaded ${baseName(path)} — repaired a broken wire join; save to keep the fix`);
+      } else {
+        setSaveState({ kind: "clean" });
+      }
       await discardRecovery();
       await recordWriteStat(path);
-      toast(`Reloaded ${baseName(path)}`);
+      if (!read.repaired && !reloaded.repairedOnLoad) toast(`Reloaded ${baseName(path)}`);
     } catch (err) {
       toast(`Reload failed: ${String(err)}`);
     }
@@ -2150,7 +2171,7 @@ export default function App() {
       // Inline value editing (#1/#2): with a register or an INPUT pin selected,
       // typing edits its value in place on the canvas (no Inspector field).
       // Enter pokes it, Esc cancels, Backspace deletes.
-      if (!mod && inspectorCompId !== null) {
+      if (!mod && instancePath === "" && inspectorCompId !== null) {
         const sel = doc.circuit(sheet).components.find((c) => c.id === inspectorCompId);
         if (sel !== undefined && inlineValuePin(sel) !== null) {
           const edit = sim.inlineEdit();
@@ -2245,6 +2266,7 @@ export default function App() {
     openWaveform,
     waveOpen,
     inspectorCompId,
+    instancePath,
     doc,
     sheet,
     applyInlineInput,

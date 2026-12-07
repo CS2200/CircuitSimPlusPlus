@@ -42,10 +42,9 @@ export function readFileText(path: string): Promise<string> {
  * history container, so decoding happens Rust-side; the browser dev build can
  * only read JSON.
  */
-export async function readCircuitText(path: string): Promise<string> {
-  if (isTauri()) return invoke<string>("read_circuit_text", { path });
-  const text = await readTextFile(path);
-  return text;
+export async function readCircuitText(path: string): Promise<{ text: string; repaired: boolean }> {
+  if (isTauri()) return invoke("read_circuit_text", { path });
+  return { text: await readTextFile(path), repaired: false };
 }
 
 const HISTORY_MAGIC = [0x43, 0x53, 0x58, 0x48]; // "CSXH"
@@ -70,6 +69,8 @@ export interface OpenedCircuit {
   /** File name only — for labels and Save-As suggestions. */
   name: string;
   text: string;
+  /** The loader salvaged an invalid wire; the renderer must save the fix. */
+  repaired: boolean;
 }
 
 export function baseName(path: string): string {
@@ -97,8 +98,8 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
   if (isTauri()) {
     const sel = await dialogOpen({ multiple: false, directory: false, filters: CSX_FILTERS });
     if (sel === null) return null;
-    const text = await readCircuitText(sel);
-    return { path: sel, name: baseName(sel), text };
+    const read = await readCircuitText(sel);
+    return { path: sel, name: baseName(sel), text: read.text, repaired: read.repaired };
   }
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
@@ -124,7 +125,12 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
             reject(new Error("Binary .csx files require the desktop app"));
             return;
           }
-          resolve({ path: null, name: file.name, text: new TextDecoder().decode(bytes) });
+          resolve({
+            path: null,
+            name: file.name,
+            text: new TextDecoder().decode(bytes),
+            repaired: false,
+          });
         },
         () => {
           input.remove();

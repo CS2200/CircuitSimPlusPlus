@@ -696,6 +696,7 @@ describe("wire ops", () => {
       }),
     );
     expect(doc.circuit(0).wires[0].b).toEqual({ free: [3, 3] });
+    expect(doc.repairedOnLoad).toBe(true);
   });
 
   it("refuses to retarget a wire end onto the same wire", () => {

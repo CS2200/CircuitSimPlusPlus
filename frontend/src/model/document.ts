@@ -98,6 +98,8 @@ export class CircuitDocument {
   private readonly history = new UndoHistory();
   private _dirty = false;
   private _revision = 0;
+  /** The loader salvaged an invalid self-joining wire; save to persist it. */
+  repairedOnLoad = false;
 
   private constructor(readonly data: CsxDocument) {
     this.history.onEvent = (e) => this.onHistoryEvent?.(e);
@@ -168,8 +170,10 @@ export class CircuitDocument {
       throw new Error("malformed .csx: circuits is not an array");
     }
     migratePinTerminals(data);
-    repairSelfJoins(data);
-    return new CircuitDocument(data);
+    const repaired = repairSelfJoins(data);
+    const document = new CircuitDocument(data);
+    document.repairedOnLoad = repaired;
+    return document;
   }
 
   /** Test/debug serialization; saving goes through the backend's canonical serializer. */
@@ -1512,7 +1516,8 @@ function materialiseUnwiredResets(data: CsxDocument): void {
  */
 /** Salvage a wire endpoint that joins its own wire (older editor bug) by making
  * it the free stop at the drawn coordinate. Matches the Rust loader. */
-function repairSelfJoins(data: CsxDocument): void {
+function repairSelfJoins(data: CsxDocument): boolean {
+  let repaired = false;
   for (const c of data.circuits) {
     c.wires.forEach((w, idx) => {
       for (const end of ["a", "b"] as const) {
@@ -1520,9 +1525,11 @@ function repairSelfJoins(data: CsxDocument): void {
         if (!isJoinEndpoint(ep) || ep.join.wire !== idx) continue;
         const point = end === "a" ? w.points[0] : w.points[w.points.length - 1];
         w[end] = { free: point ?? [0, 0] };
+        repaired = true;
       }
     });
   }
+  return repaired;
 }
 
 function migratePinTerminals(data: CsxDocument): void {

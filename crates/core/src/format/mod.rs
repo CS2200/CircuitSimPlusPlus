@@ -397,11 +397,19 @@ pub struct JoinRef {
 /// v12 → v13 turns named wires into `wiring.tunnel` ports and retires
 /// `wire.name` (see [`tunnel_migration`]).
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
+    load_document_with_repair(bytes).map(|(document, _)| document)
+}
+
+/// As [`load_document`], but reports whether an invalid self-joining wire had
+/// to be salvaged. The UI marks such a document dirty so the next save writes
+/// the repaired form (otherwise a student could submit the still-broken file
+/// after fixing it only in memory).
+pub fn load_document_with_repair(bytes: &[u8]) -> Result<(Document, bool), Vec<LoadError>> {
     if crate::history_file::is_history_container(bytes) {
         return match crate::history_file::open_document(bytes) {
             Ok(mut document) => {
-                repair_self_joins(&mut document);
-                Ok(document.sealed())
+                let repaired = repair_self_joins(&mut document);
+                Ok((document.sealed(), repaired))
             }
             Err(error) => Err(vec![parse_error(format!("invalid history file: {error}"))]),
         };
@@ -420,12 +428,12 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
         let _warnings = tunnel_migration::migrate(&mut doc);
     }
     tunnel_migration::normalize_tunnel_labels(&mut doc);
-    repair_self_joins(&mut doc);
+    let repaired = repair_self_joins(&mut doc);
     let errors = validate::validate(&doc);
     if errors.is_empty() {
         // Return the sealed form (current notice + recomputed digest) so the
         // value the engine holds matches what a save would write byte-for-byte.
-        Ok(doc.sealed())
+        Ok((doc.sealed(), repaired))
     } else {
         Err(errors)
     }
@@ -436,7 +444,8 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
 /// wire); a self-join can never mean anything, so turn that end into a free stop
 /// at the drawn coordinate. The wire stays visible and the student can reattach
 /// it instead of being locked out of the file.
-fn repair_self_joins(doc: &mut Document) {
+fn repair_self_joins(doc: &mut Document) -> bool {
+    let mut repaired = false;
     for circuit in &mut doc.circuits {
         for (idx, wire) in circuit.wires.iter_mut().enumerate() {
             for end in [0usize, 1usize] {
@@ -460,9 +469,11 @@ fn repair_self_joins(doc: &mut Document) {
                 } else {
                     wire.b = replacement;
                 }
+                repaired = true;
             }
         }
     }
+    repaired
 }
 
 /// A `.csx` JSON parse failure.
@@ -1293,7 +1304,9 @@ mod tests {
                   "points": [[1, 1], [3, 3]] }
             ]}]
         }"#;
-        let doc = load_document(json.as_bytes()).expect("the bad self-join is salvaged on load");
+        let (doc, repaired) = load_document_with_repair(json.as_bytes())
+            .expect("the bad self-join is salvaged on load");
+        assert!(repaired, "the loader reports that it changed the document");
         let wire = &doc.circuits[0].wires[0];
         assert_eq!(wire.b, Endpoint::Free(FreeEndpoint { free: [3.0, 3.0] }));
         assert!(crate::netlist::build(&doc).is_ok());

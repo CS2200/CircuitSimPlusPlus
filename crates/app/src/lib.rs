@@ -140,19 +140,31 @@ fn save_circuit(
     ))
 }
 
+/// Canonical text plus whether the loader had to salvage something. A repaired
+/// document is marked dirty by the renderer so the next save writes the fix.
+#[derive(serde::Serialize)]
+struct ReadCircuit {
+    text: String,
+    repaired: bool,
+}
+
 /// Read a circuit file as canonical JSON text for the renderer. Handles both
 /// today's JSON import and the binary history container (the live format).
 #[tauri::command]
-fn read_circuit_text(path: String) -> Result<String, String> {
+fn read_circuit_text(path: String) -> Result<ReadCircuit, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-    let document = csim_core::format::load_document(&bytes).map_err(|errors| {
-        errors
-            .iter()
-            .map(|e| e.message.as_str())
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
-    Ok(csim_core::format::to_canonical_json(&document))
+    let (document, repaired) =
+        csim_core::format::load_document_with_repair(&bytes).map_err(|errors| {
+            errors
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+    Ok(ReadCircuit {
+        text: csim_core::format::to_canonical_json(&document),
+        repaired,
+    })
 }
 
 #[tauri::command]
