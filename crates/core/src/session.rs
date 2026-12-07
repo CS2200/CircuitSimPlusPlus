@@ -146,6 +146,11 @@ impl Engine {
         self.0.step_tick().map(|()| None)
     }
 
+    /// Snapshot the current DTA state without advancing time (manual tick/pause).
+    fn report(&self) -> RunReport {
+        self.0.report()
+    }
+
     /// Settle once without clocking (initial paint after load). The delay
     /// engine's construction-time boot settle already quiesced the circuit.
     fn settle_initial(&mut self) -> Result<(), Halt> {
@@ -285,45 +290,50 @@ impl SimState {
         let e = &self.engine.0;
         let cycles = e.cycle();
         let t_obs = e.t_obs();
+        let mut paths: Vec<crate::api::ObservedPath> = Vec::new();
+        if let Some(report) = &self.last_report {
+            for (settle, path) in &report.top_paths {
+                let segments = crate::autograde::api_path(&self.netlist, *settle, path);
+                if segments.is_empty() {
+                    continue;
+                }
+                let observed = crate::api::ObservedPath {
+                    delay_ns: *settle,
+                    segments,
+                };
+                // Two instances of one subcircuit map to the same DEFINITION
+                // circuit/indices (TimingPath carries no instance path), so an
+                // identical pair would render as the same row twice.
+                if !paths.contains(&observed) {
+                    paths.push(observed);
+                }
+            }
+        }
         let update = TimingUpdate {
             t_obs,
             est_time: cycles.saturating_mul(t_obs),
-            paths: self
-                .last_report
-                .as_ref()
-                .map(|r| {
-                    r.top_paths
-                        .iter()
-                        .filter_map(|(settle, path)| {
-                            let segments = crate::autograde::api_path(&self.netlist, *settle, path);
-                            (!segments.is_empty()).then_some(crate::api::ObservedPath {
-                                delay_ns: *settle,
-                                segments,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            paths,
         };
         sink.timing(&update);
     }
 
     /// Run `n` ticks one at a time, emitting a diff batch after each, so every
     /// clock edge reaches the UI (see `TICK_EMIT_MAX_HZ`). Halts like
-    /// `run_cycles`.
+    /// `run_cycles`. No report is cloned per tick; `pause` snapshots the DTA
+    /// state once so a long Play session stays cheap.
     fn run_ticks(&mut self, n: u64, sink: &mut dyn EventSink) {
         for _ in 0..n {
             match self.engine.tick() {
-                Ok(rep) => {
-                    if rep.is_some() {
-                        self.last_report = rep;
-                    }
-                }
+                Ok(_) => {}
                 Err(h) => {
                     self.running = false;
+                    // A watch/error stop ends the run here, not through
+                    // `pause`, so snapshot the observed paths before reporting.
+                    self.last_report = Some(self.engine.report());
                     self.emit_diffs(sink);
                     self.emit_halted(sink, &h);
                     self.emit_status(sink);
+                    self.emit_timing(sink);
                     return;
                 }
             }
@@ -341,9 +351,13 @@ impl SimState {
             }
             Err(h) => {
                 self.running = false;
+                // The halted final cycle still observed paths: snapshot them
+                // before reporting the halt.
+                self.last_report = Some(self.engine.report());
                 self.emit_diffs(sink);
                 self.emit_halted(sink, &h);
                 self.emit_status(sink);
+                self.emit_timing(sink);
                 return;
             }
         }
@@ -713,6 +727,10 @@ impl Sim for Session {
         let Inner { state, sink, .. } = &mut *g;
         if let Some(st) = state.as_mut() {
             st.running = false;
+            // Play advances by ticks (which deliberately do not clone a report
+            // each time); refresh once on pause so the run's observed paths
+            // reach the Timing table.
+            st.last_report = Some(st.engine.report());
             st.emit_status(&mut **sink);
             st.emit_timing(&mut **sink);
         }
@@ -722,21 +740,30 @@ impl Sim for Session {
         let mut g = self.inner.lock().expect("session mutex poisoned");
         let Inner { state, sink, .. } = &mut *g;
         let Some(st) = state.as_mut() else { return };
+        let before = st.engine.cycle();
         match st.engine.tick() {
-            Ok(rep) => {
-                if rep.is_some() {
-                    st.last_report = rep;
-                }
-            }
+            Ok(_) => {}
             Err(h) => {
+                st.last_report = Some(st.engine.report());
                 st.emit_diffs(&mut **sink);
                 st.emit_halted(&mut **sink, &h);
                 st.emit_status(&mut **sink);
+                st.emit_timing(&mut **sink);
                 return;
             }
         }
+        // A tick only advances a phase; a RISING edge closes a cycle and is the
+        // point DTA records. Refresh the report then, so manual stepping fills
+        // the Timing table without waiting for a Play/pause or Run-to.
+        let closed_cycle = st.engine.cycle() > before;
+        if closed_cycle {
+            st.last_report = Some(st.engine.report());
+        }
         st.emit_diffs(&mut **sink);
         st.emit_status(&mut **sink);
+        if closed_cycle {
+            st.emit_timing(&mut **sink);
+        }
     }
 
     fn step_cycles(&mut self, n: u64) {
@@ -745,6 +772,7 @@ impl Sim for Session {
         let Some(st) = state.as_mut() else { return };
         st.run_cycles(n, &mut **sink);
         st.emit_status(&mut **sink);
+        st.emit_timing(&mut **sink);
     }
 
     fn set_pause_on_unknown(&mut self, pause: bool) {
@@ -1085,6 +1113,13 @@ mod tests {
             "ran {} cycles in 0.65 s at 10 Hz",
             last.cycle
         );
+        // Play advances by ticks; the pause refresh must carry the paths those
+        // ticks observed (not a last_report from before Play started).
+        let timing = r.timings.last().expect("a timing update on pause");
+        assert!(
+            !timing.paths.is_empty(),
+            "paths observed during play reach the pause report"
+        );
         // Each tick emitted its own batch: there are about two batches per
         // cycle (an edge can be a quiet one only if nothing at all changed,
         // and the clock itself changes at every edge).
@@ -1164,6 +1199,9 @@ mod tests {
         let (mut s, rec) = session(&counter_doc(None));
         s.step_tick(); // to the rising edge: cycle 1
         assert_eq!(last_cycle(&rec), 1);
+        // A cycle-closing tick reports a timing update too: the count assertion
+        // below (three updates for two ticks plus run_until) proves it. The
+        // first cycle can have no chain yet, so paths are checked after the run.
         s.step_tick(); // falling edge: still cycle 1
         assert_eq!(last_cycle(&rec), 1);
         s.step_tick(); // next rising edge: cycle 2
@@ -1172,6 +1210,7 @@ mod tests {
         assert_eq!(last_cycle(&rec), 4);
         let r = rec.lock().unwrap();
         let t = r.timings.last().expect("timing_update on run_until");
+        assert_eq!(r.timings.len(), 3, "two cycle-closing ticks plus run_until");
         assert!(t.t_obs > 0);
         assert_eq!(t.est_time, 4 * t.t_obs);
         // v1.8: each observed path is a group of per-circuit runs, longest

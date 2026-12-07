@@ -1498,6 +1498,22 @@ impl DelayEngine {
         self.t_obs
     }
 
+    /// The engine's current report **without advancing time**. `run` builds one
+    /// at the end of a multi-cycle run; a manual cycle-closing tick (or a paused
+    /// Play session, which only ticks) needs the same view so the observed
+    /// critical paths reach `timing_update` instead of a stale/absent report.
+    pub fn report(&self) -> RunReport {
+        RunReport {
+            cycles: self.cycle(),
+            t_obs: self.t_obs,
+            top_paths: self.top_paths.clone(),
+            trace_hash: self.trace_hash,
+            events_processed: self.events_processed,
+            clock_glitches: self.clock_glitches.clone(),
+            net_width_mismatches: self.net_width_mismatches.clone(),
+        }
+    }
+
     /// The sticky halt, if the engine has halted — including a
     /// boot-settle halt at construction (the session surfaces it).
     pub fn halted(&self) -> Option<&Halt> {
@@ -3588,12 +3604,17 @@ impl DelayEngine {
             // The *settle* is what a critical path's `delay_ns` is; the period `t_obs` reports
             // is the rise-to-rise interval, folded where the rising edge is applied.
             let path = self.extract_path(self.cycle_settle_net);
-            let entry = (self.cycle_settle, path);
-            if !self.top_paths.contains(&entry) {
-                self.top_paths.push(entry);
-                self.top_paths
-                    .sort_by_key(|(settle, _)| std::cmp::Reverse(*settle));
-                self.top_paths.truncate(TOP_K);
+            // A settle whose net has no causal driver (a poke or an initial
+            // value) has no chain to show. Do not let it occupy a top-k slot
+            // that a real path could use.
+            if !path.is_empty() {
+                let entry = (self.cycle_settle, path);
+                if !self.top_paths.contains(&entry) {
+                    self.top_paths.push(entry);
+                    self.top_paths
+                        .sort_by_key(|(settle, _)| std::cmp::Reverse(*settle));
+                    self.top_paths.truncate(TOP_K);
+                }
             }
         }
         self.cycle_settle = 0;
@@ -3997,6 +4018,20 @@ mod tests {
             .map(|c| eng.netlist().comps[c.idx()].def_id.as_str())
             .collect();
         assert_eq!(names, ["and", "n2", "r1"]);
+    }
+
+    /// A manual tick and a pause both need the current DTA view without running
+    /// another cycle; `report()` must not advance the engine.
+    #[test]
+    fn report_snapshots_the_current_run_without_advancing() {
+        let mut eng = engine(&pipeline_json(), 500);
+        let rep = eng.run(3).unwrap();
+        let cycle = eng.cycle();
+        let snap = eng.report();
+        assert_eq!(eng.cycle(), cycle, "report() is observational");
+        assert_eq!(snap.t_obs, eng.t_obs());
+        assert_eq!(snap.top_paths, rep.top_paths);
+        assert_eq!(snap.cycles, cycle);
     }
 
     /// A register's reset is level-sensitive (CE's `Register.valueChanged`): asserting it

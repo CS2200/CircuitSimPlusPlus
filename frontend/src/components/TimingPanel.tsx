@@ -45,13 +45,29 @@ export default function TimingPanel({
           <span className="timing-title">Critical paths</span>
         </div>
         <div className="timing-empty">
-          <p>{ran ? "The last run recorded no paths." : "No paths observed yet."}</p>
+          <p>
+            {ran
+              ? stale
+                ? "The previous run recorded no paths."
+                : "The last run recorded no paths."
+              : "No paths observed yet."}
+          </p>
           <p className="timing-empty-hint">
             {ran
-              ? "No settling chain crossed a clock boundary — every part may be ideal, or the circuit has no clocked parts."
+              ? "No causal chain was recorded — every part may be ideal, the circuit may have no clocked parts, or the settle came from a poked input."
               : "Run the circuit — Play, Tick, or Run until — and the longest settling chains of that run appear here, longest first."}
           </p>
         </div>
+        {timing !== null && (
+          <div className="timing-stats">
+            <span>
+              <span className="timing-stat-label">T_obs</span> {timing.t_obs} ns
+            </span>
+            <span>
+              <span className="timing-stat-label">est. total</span> {timing.est_time} ns
+            </span>
+          </div>
+        )}
       </div>
     );
   }
@@ -65,15 +81,16 @@ export default function TimingPanel({
         </span>
       </div>
       <p className="timing-sub">
-        Longest observed settle first{stale ? " (from the previous run)" : ""}. Click one to jump to
-        its circuit and replay the flow.
+        Longest observed settle first
+        {stale ? " (from the previous run — run again to refresh)" : ""}. Click one to jump to its
+        circuit and replay the flow.
       </p>
       <div className="timing-stats">
         <span>
           <span className="timing-stat-label">T_obs</span> {timing.t_obs} ns
         </span>
         <span>
-          <span className="timing-stat-label">est.</span> {timing.est_time} ns
+          <span className="timing-stat-label">est. total</span> {timing.est_time} ns
         </span>
       </div>
 
@@ -81,6 +98,7 @@ export default function TimingPanel({
         {visible.map((path, index) => {
           const chain = chains[index] ?? [];
           const active = selected === index;
+          const width = Math.max(4, (path.delay_ns / (paths[0]?.delay_ns || 1)) * 100);
           return (
             <li key={`${path.delay_ns}:${index}`}>
               <button
@@ -96,6 +114,9 @@ export default function TimingPanel({
                   <span className="timing-len">
                     {chain.length} part{chain.length === 1 ? "" : "s"}
                   </span>
+                </span>
+                <span className="timing-bar" aria-hidden="true">
+                  <span style={{ width: `${width}%` }} />
                 </span>
                 <span className="timing-chain">
                   {chain.length === 0 ? (

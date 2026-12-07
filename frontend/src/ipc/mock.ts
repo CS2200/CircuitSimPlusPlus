@@ -414,13 +414,16 @@ export class MockCore implements CoreApi {
   }
 
   async stepTick(): Promise<void> {
-    this.advanceTick();
+    // A posedge is the state-latching boundary: report timing just as a run
+    // does, so manual stepping fills the Timing table too.
+    this.advanceTick(true);
   }
 
   async stepCycles(n: number): Promise<void> {
     for (let i = 0; i < n * 2; i++) {
       if (!this.advanceTick()) break;
     }
+    this.emitTimingUpdate();
   }
 
   async setPauseOnUnknown(pause: boolean): Promise<void> {
@@ -655,7 +658,7 @@ export class MockCore implements CoreApi {
     }
   }
 
-  private advanceTick(): boolean {
+  private advanceTick(reportTiming = false): boolean {
     this.tick++;
     if (this.tick % 2 === 1) {
       // posedge: clk rises, pc latches the adder's output (pc + 1)
@@ -667,7 +670,10 @@ export class MockCore implements CoreApi {
     this.emitNetDiffs();
     // A cycle boundary is the posedge: the caller's stop conditions are checked
     // there (contract v1.6), where the engine evaluates them. False = a watch fired.
-    if (this.tick % 2 === 1 && this.checkWatches()) return false;
+    if (this.tick % 2 === 1) {
+      if (reportTiming) this.emitTimingUpdate();
+      if (this.checkWatches()) return false;
+    }
     return true;
   }
 

@@ -4866,6 +4866,26 @@ body.resizing-panel * {
   line-height: 1.5;
 }
 
+.timing-bar {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-soft);
+  overflow: hidden;
+}
+
+.timing-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.65;
+}
+
+.timing-row.selected .timing-bar > span {
+  opacity: 1;
+}
+
 .timing-chip {
   max-width: 100%;
   padding: 0 5px;

@@ -4,7 +4,7 @@ import { createMockCore } from "../ipc/mock";
 import { buildMockDemoDoc } from "../editor/mockDemoCircuit";
 import { MOCK_DEMO_COMPS } from "../ipc/mockDemoSpec";
 import { CircuitDocument } from "../model/document";
-import type { CoreApi } from "../ipc/types";
+import { IpcEvents, type CoreApi } from "../ipc/types";
 
 /** Synchronous flush: diffs apply immediately (no rAF in tests). */
 function makeController() {
@@ -292,6 +292,40 @@ describe("SimController", () => {
     });
     expect(ctl.topPathIds()).toBeNull(); // filtered out
     expect(ctl.topPathDelay()).toBeNull(); // …delay too (same sheet filter)
+  });
+
+  it("keeps the DTA report across a same-netlist load, drops it after an edit", async () => {
+    const ctl = makeController();
+    const doc = buildMockDemoDoc();
+    await ctl.load(doc);
+    await ctl.runUntil(3);
+    expect(ctl.store.lastTiming).not.toBeNull();
+
+    // A same-document load of the same netlist (a root switch in the app) keeps
+    // the report for the Timing table.
+    await ctl.load(doc);
+    expect(ctl.store.lastTiming).not.toBeNull();
+
+    // A netlist edit invalidates the report's component indices. The load that
+    // follows must drop it rather than mislabel the new parts.
+    doc.updateComponent(0, doc.circuit(0).components[0].id, { name: "renamed-clock" });
+    expect(await ctl.resync(doc)).toBe(true);
+    expect(ctl.store.lastTiming).toBeNull();
+  });
+
+  it("drops a timing report that describes a netlist the editor has changed", async () => {
+    const core = createMockCore();
+    const ctl = new SimController(core, (cb) => cb());
+    const doc = buildMockDemoDoc();
+    await ctl.load(doc);
+    await ctl.runUntil(2);
+    expect(ctl.store.lastTiming).not.toBeNull();
+
+    // Edit while the engine still holds the old netlist (as in a Play session),
+    // then a pause reports paths indexed against that old netlist.
+    doc.updateComponent(0, doc.circuit(0).components[0].id, { name: "renamed-clock" });
+    core.events.emit(IpcEvents.TimingUpdate, { t_obs: 42.5, est_time: 85, paths: [] });
+    expect(ctl.store.lastTiming).toBeNull();
   });
 });
 

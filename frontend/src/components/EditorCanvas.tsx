@@ -367,7 +367,7 @@ export default forwardRef<
         const pathFlow =
           anim === null || pathIds === null || pathIds.length < 2
             ? null
-            : (((tMs - anim.start) / PATH_FLOW_MS) * PATH_FLOW_PASSES) % 1;
+            : (((((tMs - anim.start) / PATH_FLOW_MS) * PATH_FLOW_PASSES) % 1) + 1) % 1;
         simOverlay = {
           cycle: store.cycle,
           valueForWire: (i) => {
@@ -584,11 +584,13 @@ export default forwardRef<
     [doc, tool, sel, bump, report],
   );
 
+  const pathFlowLive = pathPlaying && pathIds !== null && pathIds.length > 1;
+
   return (
     <CanvasHost
       draw={draw}
       revision={tick + simVersion}
-      animate={pulsesLive || pathPlaying || (pulsesOn && warningLive)}
+      animate={pulsesLive || pathFlowLive || (pulsesOn && warningLive)}
       showPerf={showPerf}
       classicNav={classicNav}
       invertTouchpad={invertTouchpad}

@@ -810,6 +810,38 @@ function pointAlong(points: [number, number][], t: number): Vec2 {
   return { x: last[0], y: last[1] };
 }
 
+/**
+ * Flatten a drawn path (rounded polylines) into a point list. Quadratic
+ * corners get a few samples so the critical-path bubbles follow the same
+ * route the accent line draws instead of cutting corners.
+ */
+function flattenPath(cmds: readonly PathCmd[]): [number, number][] {
+  const out: [number, number][] = [];
+  let cur: [number, number] | null = null;
+  for (const cmd of cmds) {
+    if (cmd.t === "M" || cmd.t === "L") {
+      cur = [cmd.x, cmd.y];
+      out.push(cur);
+      continue;
+    }
+    if (cmd.t !== "Q" || cur === null) continue;
+    const p0 = cur;
+    const p1: [number, number] = [cmd.cx, cmd.cy];
+    const p2: [number, number] = [cmd.x, cmd.y];
+    const steps = 8;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      out.push([
+        u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+        u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+      ]);
+    }
+    cur = p2;
+  }
+  return out;
+}
+
 export type PinHit = { kind: "pin"; compId: string; pin: string; pos: Vec2 };
 export type WireHit = {
   kind: "wire";
@@ -2885,8 +2917,9 @@ export class DocScene {
         .map((id) => this.layouts.get(id))
         .filter((l): l is CompLayout => l !== undefined)
         .map((l) => ({ x: l.rect.x + l.rect.w / 2, y: l.rect.y + l.rect.h / 2 }));
+      const routeCmds = roundedPath(centers, 0.4);
       if (centers.length > 1) {
-        renderer.drawPath(roundedPath(centers, 0.4), {
+        renderer.drawPath(routeCmds, {
           stroke: theme.accent,
           lineWidth: WIRE_W * 1.6,
         });
@@ -2898,10 +2931,14 @@ export class DocScene {
       // driver→endpoint along the same route, so the path reads as electricity
       // flowing rather than a static line.
       if (sim.pathFlow != null && centers.length > 1) {
-        const points = centers.map((c): [number, number] => [c.x, c.y]);
+        const points = flattenPath(routeCmds);
         const phase = sim.pathFlow;
         for (let i = 0; i < 4; i++) {
-          const t = (phase - i * 0.045 + 1) % 1;
+          // Trail only *behind* the head within the current pass. Wrapping a
+          // trailing dot to the end of the route made the head at the source
+          // appear to jump back at every loop.
+          const t = phase - i * 0.045;
+          if (t < 0) break;
           const p = pointAlong(points, t);
           renderer.drawPath(circlePath(p.x, p.y, 0.34 - i * 0.05), {
             fill: theme.accent,

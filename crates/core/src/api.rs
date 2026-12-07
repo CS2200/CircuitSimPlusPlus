@@ -365,12 +365,12 @@ pub struct SimHalted {
     pub details: String,
 }
 
-/// One observed critical path (DTA, §4.4), contract v1.1. `comps` are
-/// document-order indices within `circuit`'s `components` array (the
-/// CompId-on-the-wire rule). A path that crosses circuit boundaries is
-/// split into consecutive per-circuit runs, one [`TimingPath`] per run,
-/// preserving order; every emitted `CompId` is then valid within the
-/// named `circuit`.
+/// One per-circuit **run** of an observed critical path (DTA, §4.4). `comps`
+/// are document-order indices within `circuit`'s `components` array (the
+/// CompId-on-the-wire rule). A path that crosses circuit boundaries is split
+/// into consecutive per-circuit runs, one `TimingPath` per run, preserving
+/// order (contract v1.8 wraps them in [`ObservedPath`]); every emitted `CompId`
+/// is then valid within the named `circuit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimingPath {
     /// Circuit whose `components` array `comps` indexes into.

@@ -140,7 +140,15 @@ export class SimController {
       this.core.events.on(IpcEvents.NetDiffs, (d) => this.pump.push(d)),
       this.core.events.on(IpcEvents.SimStatus, (s) => this.store.onStatus(s)),
       this.core.events.on(IpcEvents.SimHalted, (h) => this.store.onHalted(h)),
-      this.core.events.on(IpcEvents.TimingUpdate, (t) => this.store.onTiming(t)),
+      this.core.events.on(IpcEvents.TimingUpdate, (t) => {
+        // The engine reports against the netlist it LOADED. If the editor has
+        // changed structurally since then, its component indices no longer
+        // describe the file; keep the table empty rather than mislabel parts.
+        // (Timing events are occasional — a tick that closes a cycle, a run, a
+        // pause — so the signature check is not on the play hot path.)
+        if (this.doc !== null && this.isStale(this.doc)) this.store.forgetTiming();
+        else this.store.onTiming(t);
+      }),
     );
   }
 
@@ -220,6 +228,11 @@ export class SimController {
     path: string | null,
   ): Promise<boolean> {
     const sameDocument = this.doc === doc;
+    // A same-document load is a root switch (main ↔ a subcircuit sheet), so its
+    // last DTA report stays useful. But a same-document load after a NETLIST
+    // edit describes the old design: keep the report would lend its component
+    // indices to parts that no longer exist (or now mean something else).
+    const keepLastTiming = sameDocument && !this.isStale(doc);
     this.doc = doc;
     this.loadedPath = path;
     this.loadedSig = null;
@@ -232,9 +245,8 @@ export class SimController {
     this.waves.clear();
     // Reset BEFORE the call: cores emit the initial full-state batch during
     // loadCircuit, and those diffs must land on a clean store (onLoaded
-    // below must not wipe them). A same-document load is only a root switch
-    // (main ↔ a subcircuit sheet), so its last DTA report stays useful.
-    this.store.reset(sameDocument);
+    // below must not wipe them).
+    this.store.reset(keepLastTiming);
     let result: LoadResult;
     try {
       result = await invokeLoad();

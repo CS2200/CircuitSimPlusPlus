@@ -165,9 +165,9 @@ export interface SimHalted {
   details: string;
 }
 
-/** One observed critical path (DTA, DESIGN.md §4.4). */
+/** One per-circuit RUN of an observed critical path (DTA, DESIGN.md §4.4). */
 export interface TimingPath {
-  /** Circuit the path's components live in; `comps` are document-order within it. */
+  /** Circuit the run's components live in; `comps` are document-order within it. */
   circuit: string;
   comps: CompId[];
   delay_ns: number;

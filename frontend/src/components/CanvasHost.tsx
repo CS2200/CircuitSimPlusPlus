@@ -282,10 +282,11 @@ export default function CanvasHost({
     const cam = cameraRef.current;
     const rect = focusRect.rect;
     const pad = 6;
-    const fit = Math.min(view.width / (rect.w + pad), view.height / (rect.h + pad), 64);
+    const fit = Math.min(view.width / (rect.w + pad), view.height / (rect.h + pad), 32);
     cam.scale = Math.min(Camera.MAX_SCALE, Math.max(Camera.MIN_SCALE, fit));
     cam.x = rect.x + rect.w / 2;
     cam.y = rect.y + rect.h / 2;
+    alignToGrid();
     setZoom(cam.scale);
     dirtyRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the replay signal

@@ -385,4 +385,22 @@ test("DTA: the Timing tab lists the run's longest paths and replays one", async 
     "aria-selected",
     "true",
   );
+
+  // From the waveform the shortcut *opens* the table (the dock was hidden, so
+  // toggling it off invisibly would look like a dead key).
+  await page.keyboard.press("Control+Alt+W");
+  await expect(page.locator(".wave-view")).toBeVisible();
+  await page.keyboard.press("Control+Alt+P");
+  await expect(page.locator(".wave-view")).toHaveCount(0);
+  await expect(page.locator(".timing-panel")).toBeVisible();
+});
+
+test("DTA: single-stepping fills the Timing table", async ({ page }) => {
+  await page.goto("/?simdemo=1");
+  // The first tick loads the circuit and latches the counter; a state-latching
+  // tick now reports timing, not only pause/run-to.
+  await page.getByRole("button", { name: "tick", exact: true }).click();
+  await expect(page.locator(".sim-tobs")).toContainText("T_obs");
+  await page.getByRole("tab", { name: /Timing/ }).click();
+  await expect(page.locator(".timing-row")).toHaveCount(3);
 });

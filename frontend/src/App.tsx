@@ -1542,16 +1542,19 @@ export default function App() {
   /**
    * Show/hide the Timing tab. Opening it closes the full-canvas views first —
    * the table lives on the dock, so it would otherwise be hidden behind them.
+   * From a full view the shortcut *opens* the table even if the hidden dock was
+   * already on Timing.
    */
+  const timingTabVisible = dockTab === "timing" && !waveOpen && !historyOpen;
   const toggleTimingTab = useCallback(() => {
-    if (dockTab === "timing") {
+    if (timingTabVisible) {
       setDockTab("inspector");
       return;
     }
     setWaveOpen(false);
     closeHistory();
     setDockTab("timing");
-  }, [dockTab, closeHistory]);
+  }, [timingTabVisible, closeHistory]);
 
   /** The version the drawer has selected. */
   const selectedVersion = useMemo(
@@ -1809,6 +1812,10 @@ export default function App() {
     // Stale while loaded, or a failed load whose problem may now be fixed (§99).
     const due = sim.store.loaded ? sim.isStale(doc) : sim.needsRetry(doc);
     if (!due) return;
+    // A structural edit invalidates the observed paths' component indices. Drop
+    // them now, not only when the debounced reload lands, so a click cannot
+    // highlight parts that now mean something else.
+    if (sim.store.loaded) sim.store.forgetTiming();
     if (sim.store.status?.running ?? false) return;
     const timer = setTimeout(() => void sim.resync(doc), LIVE_RESYNC_MS);
     return () => clearTimeout(timer);
@@ -2150,9 +2157,9 @@ export default function App() {
             disabled: timingPaths.length === 0,
           },
           {
-            label: "Critical paths (DTA)…",
+            label: "Critical paths (DTA)",
             shortcut: "Ctrl+Alt+P",
-            checked: dockTab === "timing",
+            checked: timingTabVisible,
             onSelect: toggleTimingTab,
           },
         ],
@@ -2189,7 +2196,7 @@ export default function App() {
     togglePathHighlight,
     toggleTimingTab,
     timingPaths.length,
-    dockTab,
+    timingTabVisible,
     sim,
     simVersion,
     waveOpen,
