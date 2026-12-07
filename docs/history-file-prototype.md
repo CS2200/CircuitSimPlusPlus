@@ -110,7 +110,12 @@ The hard part has moved into `crates/core/src/history.rs`:
 - zstd compression at level 12, with a `zstdmt` multi-worker encoder and
   brotli/LZMA2 left as future modes;
 - four unit tests for diff/apply, array insertion/deletion, recorder/keyframes,
-  and binary/file round-trip including events and keyframes.
+  and binary/file round-trip including events and keyframes;
+- thirteen integration edge tests covering empty archives, every event kind,
+  migration metadata, Unicode/control strings, non-canonical and duplicate ids,
+  reordered arrays, duplicate wire endpoints, join/free endpoints, fractional
+  geometry, deep attrs with i64/u64 bounds, LCS fallback on 1,200 components,
+  keyframe boundaries, branch redo, and every truncation/corrupt-header case.
 
 A release-mode example builds an 800-component / 663-wire document and records
 24,001 states (`cargo run --release -p csim-core --example history_bench`):

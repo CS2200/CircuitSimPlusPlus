@@ -11,7 +11,7 @@
 //! [`Document`] plus states whose patches apply to their parent, undo/redo and
 //! session events, and optional replay keyframes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Write};
 
 use serde::{Deserialize, Serialize};
@@ -533,17 +533,26 @@ pub fn reconstruct(journal: &HistoryJournal, state: usize) -> Result<Document, H
         .map(|k| (k.state, &k.document))
         .collect();
     let mut chain = Vec::new();
+    let mut visited = HashSet::new();
     let mut cursor = Some(state);
     while let Some(id) = cursor {
         if keyframes.contains_key(&id) {
             break;
         }
+        if !visited.insert(id) {
+            return Err(HistoryError::Format(format!(
+                "history parent cycle at state {id}"
+            )));
+        }
         let record = journal
             .states
             .get(id)
             .ok_or_else(|| HistoryError::Format(format!("no history state {id}")))?;
-        chain.push(id);
         cursor = record.parent;
+        // The base is the journal document itself; it has no patch to apply.
+        if cursor.is_some() {
+            chain.push(id);
+        }
     }
     let mut doc = keyframes
         .get(&cursor.unwrap_or(0))
@@ -782,11 +791,8 @@ impl Writer {
     }
 
     fn sv(&mut self, v: i64) {
-        self.vu(if v < 0 {
-            ((-v) as u64) * 2 - 1
-        } else {
-            (v as u64) * 2
-        });
+        // Standard zigzag; the shift form handles i64::MIN without overflow.
+        self.vu(((v << 1) ^ (v >> 63)) as u64);
     }
 
     fn f64(&mut self, v: f64) {
@@ -840,11 +846,7 @@ impl<'a> Reader<'a> {
 
     fn sv(&mut self) -> Result<i64, HistoryError> {
         let n = self.vu()?;
-        Ok(if n % 2 == 0 {
-            (n / 2) as i64
-        } else {
-            -(n.div_ceil(2) as i64)
-        })
+        Ok(((n >> 1) as i64) ^ (-((n & 1) as i64)))
     }
 
     fn f64(&mut self) -> Result<f64, HistoryError> {
@@ -870,11 +872,19 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn component_id_number(value: &str) -> Option<u64> {
+    let rest = value.strip_prefix('c')?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = rest.parse::<u64>().ok()?;
+    // Only the canonical spelling can take the numeric short form; `c01`
+    // must round-trip as a string, not silently become `c1`.
+    (format!("c{n}") == value).then_some(n)
+}
+
 fn is_component_id(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix('c') else {
-        return false;
-    };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    component_id_number(value).is_some()
 }
 
 fn collect_string(value: &str, counts: &mut BTreeMap<String, usize>) {
@@ -1161,14 +1171,10 @@ fn read_optional_string(
 }
 
 fn write_id(table: &StringTable, w: &mut Writer, id: &str) -> Result<(), HistoryError> {
-    if let Some(rest) = id.strip_prefix('c') {
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-            w.u8(0);
-            w.vu(rest
-                .parse::<u64>()
-                .map_err(|_| HistoryError::Format(format!("component id does not fit: {id}")))?);
-            return Ok(());
-        }
+    if let Some(n) = component_id_number(id) {
+        w.u8(0);
+        w.vu(n);
+        return Ok(());
     }
     w.u8(1);
     table.write_required(w, id)
