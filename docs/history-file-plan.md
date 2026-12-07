@@ -438,7 +438,7 @@ Implemented and covered by tests:
       in the app save command
 - [x] Tauri save/open/autosave use the container; version history reads states
       from the file; rename keeps the document UUID
-- [x] `csim history verify|inspect|export-json|import-json|compact`
+- [x] `csim history verify|inspect|export-json|import-json|compact|repair|seal`
 - [x] unit + integration edge tests, truncation/corruption tests, JSON import,
       autosave-snapshot tests
 - [x] append benchmark (`crates/core/examples/history_append_bench.rs`):
@@ -464,3 +464,118 @@ Release gates still to run before merging to master:
 - [ ] 1M-state / 5,000-component append benchmark on the target laptop class
 - [ ] decoder fuzz campaign in CI with a committed seed corpus
 - [ ] desktop UI pass for the compaction warning and history/recovery messages
+
+---
+
+## 14. Known integration gaps
+
+The container and the core/Tauri save path are implemented. These are the
+remaining wiring and policy gaps — none of them change the file format itself.
+
+### 14.1 Repair is backend-only
+
+`history_repair` exists in the Tauri command surface and `csim history repair`
+exists in the CLI, but the version-history drawer has no Repair action. A UI
+surfacing needs:
+
+- run `history_verify` first and offer Repair only when it fails,
+- require an explicit confirmation,
+- say that `FILE.backup` is written and that states newer than the last good
+  snapshot are dropped,
+- refresh the list and re-run verify after repair.
+
+### 14.2 Seal has no Tauri or UI surface
+
+`csim history seal` and `csim history verify --key-file` work, but there is no
+Tauri command or UI for sealing, no key-management story, and no “this file is
+sealed” indicator in the drawer. Sealing should stay an explicit submission
+action, not a normal-save behavior.
+
+### 14.3 Save As history policy is not decided
+
+Saving to a new path currently creates a fresh container for that path. It does
+not copy the old file’s history and does not record a `copy`/`fork` event.
+Decide whether Save As should:
+
+- start fresh (current behavior),
+- fork the history into the new file,
+- or copy the file and then append the new state.
+
+The `copy` and `fork` event kinds exist but no flow emits them yet.
+
+### 14.4 JSON open does not convert until save
+
+Opening an old JSON `.csx` loads it through the JSON migration chain, but the
+file on disk stays JSON until the next save. If a student opens and closes
+without saving, the file was not migrated and no `migration` event was
+persisted. If we want open-time conversion, it needs an explicit “upgrade this
+file?” policy and a migration event at open.
+
+### 14.5 Browser/dev mode is still JSON
+
+The browser build has no Rust core, so it saves JSON downloads and refuses to
+open a binary container. That is acceptable only if the browser build is
+clearly a development harness. A real web build needs a WASM codec or a server
+path.
+
+### 14.6 Crash recovery is still a separate JSON store
+
+The autosave crash-recovery copy under app data is still JSON. It is recovery
+data, not the live save format, but it means a crash before a successful save
+does not produce a binary `.csx`. Options are to store recovery copies as
+history containers or to document recovery as a scratch store.
+
+### 14.7 Unnamed documents still use scratch history
+
+History for a document with no path still lives in the app-data JSON store.
+On first save, the binary file starts with the current document and does not
+import the scratch history. A first-save flow could convert that scratch
+history into a `migration`/`copy` event or drop it explicitly.
+
+### 14.8 Settings shows only scratch usage
+
+The Settings readout reports the app-data scratch store, not the size of saved
+`.csx` files. A saved-file history readout should stat the current file and,
+where appropriate, show the compaction recommendation there.
+
+### 14.9 Viewer shows states, not the full event/provenance model
+
+The drawer lists states and renames/hides them. It does not yet display:
+
+- save/autosave/recovery/migration/compaction events,
+- actor/session metadata,
+- the seal status,
+- document UUID,
+- `copy`/`fork`/`move` history,
+- page-level access (it still asks core for the full list).
+
+The core APIs (`event_page`, metadata, UUID, verify report) exist for this.
+
+### 14.10 Export and debugging are CLI-only
+
+`history export-json` and `history inspect` exist only in the CLI. There is no
+UI “debug dump” or provenance inspector. That is intentional for now, but it is
+still a gap if a TA needs to inspect a submitted file inside the app.
+
+### 14.11 Compaction policy is hardcoded
+
+The frontend warns at 16 MiB once per session. The core exposes
+`needs_compaction`, but there is no user-configurable soft threshold, no
+automatic background compaction, and no “compact now” prompt at close.
+
+### 14.12 Platform and scale gates still open
+
+- Manual interactive Windows/macOS save → close → reopen → undo/redo →
+  recovery smoke test.
+- 1M-state / 5,000-component benchmark on the target laptop class.
+- A longer decoder fuzz campaign with a committed seed corpus (deterministic
+  corruption and every-prefix tests are in CI, but not a full campaign).
+
+### 14.13 Compatibility fixtures
+
+Payload v1 is the first shipped payload, so there is no converter chain yet.
+When payload v2 exists, the branch needs:
+
+- committed golden files for v1 and v2,
+- a v1 → v2 converter test,
+- an “old app fails clearly on v2” test.
