@@ -115,15 +115,47 @@ A release-mode example builds an 800-component / 663-wire document and records
 24,001 states (`cargo run --release -p csim-core --example history_bench`):
 
 ```text
-record=23.2s diff=0.75ms/state raw=3.63MiB file=0.563MiB encode=425ms decode=29ms
+states=24001 record=21.5s diff=0.70ms/state
+json=17.01MiB raw=3.63MiB file=0.563MiB
+json_enc=32ms json_parse=131ms
+binary_enc=397ms binary_dec=25ms
+file_enc=426ms file_dec=28ms
 ```
 
 That is a synthetic document (no attrs/strings), so its file size is not directly
-comparable to the realistic 0.93 MiB above; the important number is Rust diff
-cost: **0.75 ms/state** at this size, roughly four times faster than the JS
-harness. Production still needs Tauri command wiring and the append/compaction
-file writer around this module; the recorder and keyframe policy are now in
-Rust.
+comparable to the realistic 0.93 MiB above; the important numbers are:
+
+- Rust **binary decode 25 ms vs JSON parse 131 ms** — roughly **5× faster**;
+- the JS harness was ~245 ms JSON / ~133–150 ms binary, so Rust binary decode
+  is roughly **5–6× faster than the JS binary decoder**;
+- binary _encoding_ is slower than JSON encoding (397 ms vs 32 ms) because the
+  string table/bit-packing pass costs more than `serde_json`; the 0.70 ms/state
+  diff still dominates a save.
+
+Production still needs Tauri command wiring and the append/compaction file
+writer around this module; the recorder and keyframe policy are now in Rust.
+
+### Metadata and the event log
+
+The Rust journal has two extension points:
+
+- `HistoryJournal.metadata: Option<Map<String, Json>>` — arbitrary file-level
+  metadata (the standing AI notice, normalized provenance, import notes). It is
+  stored outside the document, so it never affects `.csx` semantics.
+- `HistoryEvent.meta: Option<Map<String, Json>>` plus `EventKind::Migration` —
+  arbitrary per-event details. The old-JSON-to-binary conversion is recorded as
+  a `Migration` event (`"v13 JSON -> history binary v2"` with source/target
+  metadata) even if the viewer does not display it.
+
+`HistoryRecorder::record_event` can add future provenance events (open/close,
+import/export, staff annotations, migration) at the current head. The binary
+schema version is bumped to **2** for these fields; the file container version
+remains 1. Other options (format conversion, compaction) should be events too,
+not silent mutations.
+
+JSON is **not** a production export. Keep a debug-only JSON conversion (the
+existing `serde_json` path/tests are useful for inspecting a journal); the live
+file is binary.
 
 The renderer still carries the TypeScript harness for profiling and for the
 scenario generator; production saving must call the Rust module. The codec is
@@ -273,7 +305,8 @@ These are not a win over the hand-written schema codec:
 
 - Whole-journal zstd encode: 5–120 ms depending on size.
 - Whole-journal binary encode/decode in JS: **290–365 ms / 133–150 ms** for the
-  24.5k-state journal; JSON parse was **245 ms**. Move this to Rust for shipping.
+  24.5k-state journal; JSON parse was **245 ms**. Rust now does this work
+  (25 ms binary decode, 131 ms JSON parse on the synthetic benchmark).
 - Whole-journal JSON parse: 5 ms (2k states) to **245 ms** (25k states, 17.9 MiB
   JSON).
 - A separate current-document block is **2.6–4.9 KiB compressed** for the small
@@ -322,8 +355,8 @@ A single append-only container is better than a giant JSON object. Sketch:
 - **Keyframes** at session resumes (≥20 min gap) plus a 500-state safety cap
   make timeline scrubbing cheap and the file match how students remember work.
 - **Payloads are custom binary**, not JSON; the container header carries the
-  binary schema version. Keep a JSON exporter for debugging/diffing and old-file
-  compatibility, not as the live storage format.
+  binary schema version. Keep a debug-only JSON dump for inspection; do not ship
+  it as a production export.
 - **Current snapshot** may be rebuilt from history if the file is truncated; it
   is a cache, not the only copy of the document.
 - **Backup before compaction.** Normal appends are crash-safe (frame checksum +
@@ -404,8 +437,9 @@ machine until submission” stance.
   real recorder must either skip it on both sides (document and journal) or the
   document layer must stop creating no-op commands; otherwise an undo could pop
   a real journal state for a no-op command.
-- **Windows performance.** Expect roughly 1.5–2× this laptop for JS diffing.
-  Prefer Rust for production; the algorithm is already pure JSON.
+- **Windows performance.** Expect roughly 1.5–2× this laptop if the format work
+  remains in JS. Prefer the Rust implementation; the data is plain values and
+  the codec is already portable.
 - **File corruption/tail loss.** Append-only frames + checksums are required;
   atomic whole-file rewrites would erase history if interrupted.
 - **Git noise.** A history file is not hand-mergeable. `.csx` is already a

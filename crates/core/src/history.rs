@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value as Json};
 use thiserror::Error;
 
@@ -27,7 +27,7 @@ use crate::format::{
 const FILE_MAGIC: &[u8; 4] = b"CSXH";
 const FILE_VERSION: u8 = 1;
 /// Binary payload schema version (separate from the `.csx` format version).
-const BINARY_VERSION: u8 = 1;
+const BINARY_VERSION: u8 = 2;
 /// Default zstd level for the interactive path.
 pub const DEFAULT_ZSTD_LEVEL: i32 = 12;
 /// Array diff quadratic-work cap; larger changes fall back to a replacement run.
@@ -45,7 +45,7 @@ pub enum HistoryError {
 
 /// A field-level patch for a component. `None` means unchanged; for optional
 /// fields, `Some(None)` means remove the field.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComponentPatch {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_: Option<String>,
@@ -62,7 +62,7 @@ pub struct ComponentPatch {
 }
 
 /// A field-level patch for a wire. Optional fields use `Some(None)` to delete.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WirePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub a: Option<Endpoint>,
@@ -80,7 +80,7 @@ pub struct WirePatch {
     pub flip: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CircuitPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -90,7 +90,7 @@ pub struct CircuitPatch {
     pub wires: Option<Vec<ArrayOp<Wire, WirePatch>>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -104,7 +104,7 @@ pub struct DocumentPatch {
     pub circuits: Option<Vec<ArrayOp<Circuit, CircuitPatch>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArrayOp<T, P> {
     /// Keep `n` unchanged items.
     Equal(usize),
@@ -116,16 +116,18 @@ pub enum ArrayOp<T, P> {
     Add(Vec<T>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     Commit,
     Undo,
     Redo,
     Open,
     Close,
+    /// Old JSON-based file converted to this binary history container.
+    Migration,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryState {
     pub id: usize,
     pub at_ms: u64,
@@ -135,21 +137,24 @@ pub struct HistoryState {
     pub patch: Option<DocumentPatch>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEvent {
     pub at_ms: u64,
     pub kind: EventKind,
     pub label: String,
     pub state: usize,
+    /// Arbitrary event details (migration source/version, staff note, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Map<String, Json>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryKeyframe {
     pub state: usize,
     pub document: Document,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryJournal {
     pub base: Document,
     pub states: Vec<HistoryState>,
@@ -157,6 +162,10 @@ pub struct HistoryJournal {
     pub head: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyframes: Option<Vec<HistoryKeyframe>>,
+    /// Arbitrary file metadata (AI notice, provenance annotations, migration
+    /// details). Kept out of the document so it never affects `.csx` semantics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Map<String, Json>>,
 }
 
 // -----------------------------------------------------------------------------
@@ -602,6 +611,7 @@ impl HistoryRecorder {
             } else {
                 None
             },
+            metadata: None,
         };
         Self {
             journal,
@@ -647,6 +657,7 @@ impl HistoryRecorder {
             kind: EventKind::Commit,
             label,
             state: id,
+            meta: None,
         });
         self.depths.push(depth);
         self.path.push(id);
@@ -688,6 +699,7 @@ impl HistoryRecorder {
             kind: EventKind::Undo,
             label: label.into(),
             state: self.journal.head,
+            meta: None,
         });
         Ok(true)
     }
@@ -705,24 +717,42 @@ impl HistoryRecorder {
             kind: EventKind::Redo,
             label: label.into(),
             state: target,
+            meta: None,
         });
         Ok(true)
+    }
+
+    /// Record an arbitrary event at the current head. Used for session
+    /// boundaries, format migrations and any future provenance annotations.
+    pub fn record_event(
+        &mut self,
+        kind: EventKind,
+        label: impl Into<String>,
+        at_ms: u64,
+        meta: Option<Map<String, Json>>,
+    ) {
+        self.journal.events.push(HistoryEvent {
+            at_ms,
+            kind,
+            label: label.into(),
+            state: self.journal.head,
+            meta,
+        });
     }
 
     /// Record an app/session boundary at the current head.
     pub fn session(&mut self, kind: EventKind, at_ms: u64) {
         debug_assert!(matches!(kind, EventKind::Open | EventKind::Close));
-        self.journal.events.push(HistoryEvent {
-            at_ms,
+        self.record_event(
             kind,
-            label: match kind {
+            match kind {
                 EventKind::Open => "open",
                 EventKind::Close => "close",
                 _ => "session",
-            }
-            .into(),
-            state: self.journal.head,
-        });
+            },
+            at_ms,
+            None,
+        );
     }
 }
 
@@ -1768,6 +1798,7 @@ fn write_event_kind(w: &mut Writer, kind: EventKind) {
         EventKind::Redo => 2,
         EventKind::Open => 3,
         EventKind::Close => 4,
+        EventKind::Migration => 5,
     });
 }
 
@@ -1778,6 +1809,7 @@ fn read_event_kind(r: &mut Reader<'_>) -> Result<EventKind, HistoryError> {
         2 => EventKind::Redo,
         3 => EventKind::Open,
         4 => EventKind::Close,
+        5 => EventKind::Migration,
         v => return Err(HistoryError::Format(format!("invalid event kind {v}"))),
     })
 }
@@ -1820,6 +1852,13 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
         write_event_kind(&mut w, event.kind);
         table.write_required(&mut w, &event.label)?;
         w.vu(event.state as u64);
+        match &event.meta {
+            Some(meta) => {
+                w.u8(1);
+                write_json(&table, &mut w, &Json::Object(meta.clone()))?;
+            }
+            None => w.u8(0),
+        }
     }
     w.vu(journal.head as u64);
     match &journal.keyframes {
@@ -1830,6 +1869,13 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
                 w.vu(keyframe.state as u64);
                 write_document(&table, &mut w, &keyframe.document)?;
             }
+        }
+        None => w.u8(0),
+    }
+    match &journal.metadata {
+        Some(meta) => {
+            w.u8(1);
+            write_json(&table, &mut w, &Json::Object(meta.clone()))?;
         }
         None => w.u8(0),
     }
@@ -1878,11 +1924,23 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
     let mut event_at = 0i64;
     for _ in 0..event_count {
         event_at += r.sv()?;
+        let kind = read_event_kind(&mut r)?;
+        let label = read_string(&table, &mut r)?;
+        let state = r.vu()? as usize;
+        let meta = if r.u8()? == 0 {
+            None
+        } else {
+            Some(match read_json(&table, &mut r)? {
+                Json::Object(map) => map,
+                _ => return Err(HistoryError::Format("event meta is not an object".into())),
+            })
+        };
         events.push(HistoryEvent {
             at_ms: event_at as u64,
-            kind: read_event_kind(&mut r)?,
-            label: read_string(&table, &mut r)?,
-            state: r.vu()? as usize,
+            kind,
+            label,
+            state,
+            meta,
         });
     }
     let head = r.vu()? as usize;
@@ -1899,12 +1957,25 @@ pub fn decode_binary(bytes: &[u8]) -> Result<HistoryJournal, HistoryError> {
         }
         Some(keyframes)
     };
+    let metadata = if r.u8()? == 0 {
+        None
+    } else {
+        Some(match read_json(&table, &mut r)? {
+            Json::Object(map) => map,
+            _ => {
+                return Err(HistoryError::Format(
+                    "journal metadata is not an object".into(),
+                ))
+            }
+        })
+    };
     Ok(HistoryJournal {
         base,
         states,
         events,
         head,
         keyframes,
+        metadata,
     })
 }
 
@@ -2122,12 +2193,28 @@ mod tests {
                     kind: EventKind::Open,
                     label: "open".into(),
                     state: 0,
+                    meta: None,
                 },
                 HistoryEvent {
                     at_ms: 10,
                     kind: EventKind::Commit,
                     label: "edit".into(),
                     state: 1,
+                    meta: None,
+                },
+                HistoryEvent {
+                    at_ms: 11,
+                    kind: EventKind::Migration,
+                    label: "v13 JSON -> history binary v2".into(),
+                    state: 1,
+                    meta: Some(
+                        [(
+                            "from".to_string(),
+                            Json::String("circuitsim-plus-plus v13 JSON".into()),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
                 },
             ],
             head: 1,
@@ -2135,6 +2222,14 @@ mod tests {
                 state: 1,
                 document: after.clone(),
             }]),
+            metadata: Some(
+                [(
+                    "ai_notice".to_string(),
+                    Json::String("This file carries the standing AI notice.".into()),
+                )]
+                .into_iter()
+                .collect(),
+            ),
         };
         let bytes = encode_binary(&journal).expect("encode");
         let decoded = decode_binary(&bytes).expect("decode");

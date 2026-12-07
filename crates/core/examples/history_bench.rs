@@ -13,8 +13,8 @@ use csim_core::format::{
     FORMAT_NAME, FORMAT_VERSION,
 };
 use csim_core::history::{
-    decode_file, diff_document, encode_binary, encode_file, reconstruct, HistoryEvent,
-    HistoryJournal, HistoryKeyframe, HistoryState, DEFAULT_ZSTD_LEVEL,
+    decode_binary, decode_file, diff_document, encode_binary, encode_file, reconstruct,
+    HistoryEvent, HistoryJournal, HistoryKeyframe, HistoryState, DEFAULT_ZSTD_LEVEL,
 };
 
 fn component(i: usize) -> Component {
@@ -92,9 +92,11 @@ fn main() {
             kind: csim_core::history::EventKind::Open,
             label: "open".into(),
             state: 0,
+            meta: None,
         }],
         head: 0,
         keyframes: Some(Vec::new()),
+        metadata: None,
     };
 
     let mut current = base;
@@ -133,9 +135,19 @@ fn main() {
     }
     let record_ms = start.elapsed().as_secs_f64() * 1000.0;
 
+    let json_start = Instant::now();
+    let json = serde_json::to_vec(&journal).expect("encode JSON");
+    let json_encode_ms = json_start.elapsed().as_secs_f64() * 1000.0;
+    let json_parse_start = Instant::now();
+    let _parsed: HistoryJournal = serde_json::from_slice(&json).expect("parse JSON");
+    let json_parse_ms = json_parse_start.elapsed().as_secs_f64() * 1000.0;
+
     let encode_start = Instant::now();
     let raw = encode_binary(&journal).expect("encode binary");
     let encode_ms = encode_start.elapsed().as_secs_f64() * 1000.0;
+    let binary_decode_start = Instant::now();
+    let _decoded_binary = decode_binary(&raw).expect("decode binary");
+    let binary_decode_ms = binary_decode_start.elapsed().as_secs_f64() * 1000.0;
     let compress_start = Instant::now();
     let file = encode_file(&journal, DEFAULT_ZSTD_LEVEL).expect("encode file");
     let compress_ms = compress_start.elapsed().as_secs_f64() * 1000.0;
@@ -146,13 +158,17 @@ fn main() {
     assert_eq!(head, current);
 
     println!(
-        "states={} record={:.0}ms diff={:.2}ms/state raw={:.2}MiB file={:.3}MiB encode={:.0}ms compress={:.0}ms decode={:.0}ms",
+        "states={} record={:.0}ms diff={:.2}ms/state json={:.2}MiB raw={:.2}MiB file={:.3}MiB json_enc={:.0}ms json_parse={:.0}ms binary_enc={:.0}ms binary_dec={:.0}ms file_enc={:.0}ms file_dec={:.0}ms",
         journal.states.len(),
         record_ms,
         diff_ms / journal.states.len() as f64,
+        json.len() as f64 / (1024.0 * 1024.0),
         raw.len() as f64 / (1024.0 * 1024.0),
         file.len() as f64 / (1024.0 * 1024.0),
+        json_encode_ms,
+        json_parse_ms,
         encode_ms,
+        binary_decode_ms,
         compress_ms,
         decode_ms,
     );
