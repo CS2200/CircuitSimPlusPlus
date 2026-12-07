@@ -139,14 +139,30 @@ ratios are more stable than absolute numbers.
 - zstd `multithread` (4 workers) made no material difference at this payload
   size (167 vs 168 ms), so it stays optional.
 
+A 100,000-state run on the same 800-component / 663-wire document
+(`cargo run --release -p csim-core --example history_bench -- 100000`):
+
+```text
+json=70.65 MiB · raw=15.25 MiB · file=2.421 MiB
+diff=0.92 ms/state
+json_parse=1387 ms
+binary_enc=746 ms · binary_dec=328 ms
+file_enc=1447 ms · file_dec=500 ms
+```
+
+That is a synthetic no-attrs document; a realistic 100k-state history at the
+measured ~56 B/state would be roughly 5.6 MiB. The file grows linearly and stays
+small, while encode/decode remain background-save/load costs. Binary decode is
+still ~4× faster than JSON parse at this size.
+
 Why not SIMD? The encoder is a branchy byte/varint/string stream, not a
 vector-friendly array pass. The expensive part was constructing a full JSON
 `Value` tree to discover strings; replacing it with a direct schema traversal
 was the 5× win. SIMD would not touch the remaining hash-table/string work.
 Parallel state encoding is possible (states are independent once the string
-table is built), but ~70 ms is already small enough and would add thread/merge
-complexity for little gain. We did not need the 1–5% bloat trade: the faster
-encoder is also the smaller one.
+table is built), but encode is already background-sized and would add
+thread/merge complexity for little gain. We did not need the 1–5% bloat trade:
+the faster encoder is also the smaller one.
 
 Production still needs Tauri command wiring and the append/compaction file
 writer around this module; the recorder and keyframe policy are now in Rust.

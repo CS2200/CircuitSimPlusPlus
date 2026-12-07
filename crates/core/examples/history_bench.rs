@@ -60,6 +60,10 @@ fn wire(i: usize) -> Wire {
 }
 
 fn main() {
+    let steps = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24_000usize);
     let components = (1..=800).map(component).collect();
     let wires = (0..663).map(wire).collect();
     let base = Document {
@@ -104,7 +108,7 @@ fn main() {
     let mut rng = 0x1234_5678u64;
     let start = Instant::now();
     let mut diff_ms = 0.0;
-    for step in 1..=24_000usize {
+    for step in 1..=steps {
         let mut next = current.clone();
         let n_comp = next.circuits[0].components.len();
         for _ in 0..3 {
@@ -116,22 +120,25 @@ fn main() {
             next.circuits[0].components[i].pos[1] += dy;
         }
         let before = Instant::now();
-        let patch = diff_document(&current, &next).expect("state changed");
+        let Some(patch) = diff_document(&current, &next) else {
+            continue;
+        };
         diff_ms += before.elapsed().as_secs_f64() * 1000.0;
+        let id = journal.states.len();
         journal.states.push(HistoryState {
-            id: step,
+            id,
             at_ms: (step as u64) * 1_000,
             label: format!("move {step}"),
-            parent: Some(step - 1),
+            parent: Some(journal.head),
             patch: Some(patch),
         });
-        if step % 250 == 0 {
+        if id.is_multiple_of(250) {
             journal.keyframes.as_mut().unwrap().push(HistoryKeyframe {
-                state: step,
+                state: id,
                 document: next.clone(),
             });
         }
-        journal.head = step;
+        journal.head = id;
         current = next;
     }
     let record_ms = start.elapsed().as_secs_f64() * 1000.0;
