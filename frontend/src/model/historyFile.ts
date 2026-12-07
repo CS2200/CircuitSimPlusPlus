@@ -48,7 +48,7 @@ export type DocumentPatch = {
   circuits?: ArrayOp<CsxCircuit, CircuitPatch>[];
 };
 
-export type HistoryEventKind = "commit" | "undo" | "redo";
+export type HistoryEventKind = "commit" | "undo" | "redo" | "open" | "close";
 
 export interface HistoryEvent {
   at: number;
@@ -407,8 +407,14 @@ export function snapshotDocument(document: CsxDocument): CsxDocument {
 
 export interface RecorderOptions {
   at?: number;
-  /** Store a full snapshot every N states (0 = never). */
+  /** Store a full snapshot every N undo steps along the current branch (0 = never). */
   keyframeEvery?: number;
+  /** Also keyframe when work resumes after at least this long a gap (ms; 0 = off). */
+  keyframeGapMs?: number;
+  /** Never let the chain go more than this many undo steps without a keyframe. */
+  keyframeMaxStates?: number;
+  /** Minimum undo steps between time-gap keyframes (so a burst of opens is not a burst of snapshots). */
+  keyframeMinStates?: number;
 }
 
 /**
@@ -422,11 +428,23 @@ export class HistoryRecorder {
   private readonly stateDocuments: (CsxDocument | undefined)[];
   private path: number[] = [0];
   private readonly redoStack: number[] = [];
+  private readonly depths: number[] = [0];
   private readonly keyframeEvery: number;
+  private readonly keyframeGapMs: number;
+  private readonly keyframeMaxStates: number;
+  private readonly keyframeMinStates: number;
+  private lastKeyframeAt: number;
+  private lastKeyframeDepth = 0;
 
   constructor(document: CsxDocument, options: RecorderOptions = {}) {
     this.keyframeEvery = Math.max(0, Math.trunc(options.keyframeEvery ?? 0));
+    this.keyframeGapMs = Math.max(0, Math.trunc(options.keyframeGapMs ?? 0));
+    this.keyframeMaxStates = Math.max(0, Math.trunc(options.keyframeMaxStates ?? 0));
+    this.keyframeMinStates = Math.max(0, Math.trunc(options.keyframeMinStates ?? 0));
+    this.lastKeyframeAt = options.at ?? 0;
     const base = snapshotDocument(document);
+    const wantsKeyframes =
+      this.keyframeEvery > 0 || this.keyframeGapMs > 0 || this.keyframeMaxStates > 0;
     this.journal = {
       format: "csx-history",
       version: 1,
@@ -434,7 +452,7 @@ export class HistoryRecorder {
       states: [{ id: 0, at: options.at ?? 0, label: "initial", parent: null, patch: null }],
       events: [],
       head: 0,
-      ...(this.keyframeEvery > 0 ? { keyframes: [] } : {}),
+      ...(wantsKeyframes ? { keyframes: [] } : {}),
     };
     this.stateDocuments = [base];
   }
@@ -456,8 +474,19 @@ export class HistoryRecorder {
     const id = this.journal.states.length;
     this.journal.states.push({ id, at, label, parent, patch });
     this.stateDocuments[id] = after;
-    if (this.keyframeEvery > 0 && id % this.keyframeEvery === 0) {
-      this.journal.keyframes!.push({ state: id, document: after });
+    const depth = this.depths[parent] + 1;
+    this.depths[id] = depth;
+    const byDepth = this.keyframeEvery > 0 && depth % this.keyframeEvery === 0;
+    const byGap =
+      this.keyframeGapMs > 0 &&
+      at - this.lastKeyframeAt >= this.keyframeGapMs &&
+      depth - this.lastKeyframeDepth >= this.keyframeMinStates;
+    const byMax =
+      this.keyframeMaxStates > 0 && depth - this.lastKeyframeDepth >= this.keyframeMaxStates;
+    if ((byDepth || byGap || byMax) && this.journal.keyframes !== undefined) {
+      this.journal.keyframes.push({ state: id, document: after });
+      this.lastKeyframeAt = at;
+      this.lastKeyframeDepth = depth;
     }
     this.journal.head = id;
     this.journal.events.push({ at, kind: "commit", label, state: id });
@@ -474,6 +503,11 @@ export class HistoryRecorder {
     this.journal.head = this.path[this.path.length - 1];
     this.journal.events.push({ at, kind: "undo", label, state: this.journal.head });
     return true;
+  }
+
+  /** Record an app/session open or close; the state is the current head. */
+  session(kind: "open" | "close", at: number): void {
+    this.journal.events.push({ at, kind, label: kind, state: this.journal.head });
   }
 
   /** Record a redo. The document must already have been redone. */

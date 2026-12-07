@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +43,10 @@ interface Metrics {
   currentBytes: number;
   currentCompressed: number | null;
   openMs: number;
+  sealBlocks: number;
+  sealHexBytes: number;
+  sealBinaryBytes: number;
+  sealMs: number;
 }
 
 function hasZstd(): boolean {
@@ -73,6 +78,33 @@ function zstdDecompress(input: Buffer): Buffer | null {
   } catch {
     return null;
   }
+}
+
+/** Simulated SHA-256 block chain: one digest per block, chained from the previous. */
+function sealMetrics(
+  journal: ReturnType<typeof runScenario>["journal"],
+  chunkSize = 128,
+): {
+  blocks: number;
+  hexBytes: number;
+  binaryBytes: number;
+  ms: number;
+} {
+  const start = performance.now();
+  let prev = "";
+  let blocks = 0;
+  const add = (value: unknown): void => {
+    const text = JSON.stringify(value);
+    prev = createHash("sha256").update(prev).update(text).digest("hex");
+    blocks++;
+  };
+  add(journal.base);
+  for (let i = 0; i < journal.states.length; i += chunkSize) {
+    add(journal.states.slice(i, i + chunkSize));
+  }
+  add(journal.events);
+  if (journal.keyframes !== undefined) add(journal.keyframes);
+  return { blocks, hexBytes: blocks * 64, binaryBytes: blocks * 32, ms: performance.now() - start };
 }
 
 /** Compress the journal in append-friendly blocks (base, state chunks, events). */
@@ -177,6 +209,7 @@ function measure(name: string, options: ScenarioOptions): Metrics {
     openMs = performance.now() - start;
   }
 
+  const seal = sealMetrics(journal);
   return {
     name,
     scenario,
@@ -197,6 +230,10 @@ function measure(name: string, options: ScenarioOptions): Metrics {
     currentBytes: currentBuffer.length,
     currentCompressed: currentCompressed?.length ?? null,
     openMs,
+    sealBlocks: seal.blocks,
+    sealHexBytes: seal.hexBytes,
+    sealBinaryBytes: seal.binaryBytes,
+    sealMs: seal.ms,
   };
 }
 
@@ -255,6 +292,8 @@ function report(metrics: Metrics): void {
         `~${fmtBytes(metrics.sampleSnapshotGzipEstimate)} gzip (estimated)`,
       `current block: ${fmtBytes(metrics.currentBytes)} raw, ` +
         `${fmtBytes(metrics.currentCompressed)} zstd; open ${metrics.openMs.toFixed(1)} ms`,
+      `hash chain: ${metrics.sealBlocks} blocks, ${fmtBytes(metrics.sealBinaryBytes)} binary / ` +
+        `${fmtBytes(metrics.sealHexBytes)} hex; ${metrics.sealMs.toFixed(1)} ms to compute`,
       `encode ${metrics.encodeMs.toFixed(1)} ms · parse ${metrics.parseMs.toFixed(1)} ms · ` +
         `decompress ${metrics.decompressMs.toFixed(1)} ms · ` +
         `reconstruct ${metrics.reconstructMs.toFixed(1)} ms for ${metrics.verified} states`,

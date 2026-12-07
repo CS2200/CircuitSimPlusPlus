@@ -10,11 +10,11 @@
 A base snapshot plus compact state-to-state patches, zstd-compressed into one
 file, is practical:
 
-- **24,498 undo states** on an 800-component / 663-wire project: **1.30 MiB**
-  compressed, **56 B/state**, about **9.6×** the current `.csx`.
-- A typical 4,105-state project: **180 KiB**, **45 B/state**, about **7×** the
+- **24,498 undo states** on an 800-component / 663-wire project: **1.29 MiB**
+  compressed, **55 B/state**, about **9.6×** the current `.csx`.
+- A typical 4,105-state project: **178.5 KiB**, **45 B/state**, about **7×** the
   current document.
-- A 1,644-state small project: **67 KiB**, **42 B/state**, about **2.2×** the
+- A 1,644-state small project: **65.7 KiB**, **41 B/state**, about **2.2×** the
   current document.
 - Full snapshots for the long run would be **2.70 GiB raw** (~385 MiB gzipped);
   the patch journal is roughly **296× smaller compressed**.
@@ -22,14 +22,21 @@ file, is practical:
   800 components / 663 wires. That is fine **once per undo step**, not once per
   pointer-move frame.
 - Opening the file can be a few milliseconds if the current document lives in
-  its own block; parsing the whole 18.6 MiB timeline is only needed when the
+  its own block; parsing the whole 17.9 MiB timeline is only needed when the
   history view opens.
 
 **Recommendation:** build this as a new container/format version, append-only,
 with the current document block plus zstd-compressed history blocks; commit at
 undo-step boundaries (already what the editor coalesces), not at every
-`exec`/mouse move. Use keyframes every ~250 states. 1.3 MiB for 25k states is
-small enough that infinite history is not a storage problem.
+`exec`/mouse move. Use **session-aware keyframes**: keyframe when work resumes
+after a ~20 minute gap or after at most 500 undo steps. 1.3 MiB for 25k states
+is small enough that infinite history is not a storage problem.
+
+Keep JSON for the prototype: MessagePack/CBOR cut the _uncompressed_ stream by
+35%, but after zstd/xz they only beat JSON by 3–7%, which is not worth another
+encoder. zstd is the best interactive codec; xz/LZMA2 can save ~20–30% more if we
+accept multi-second background encoding; PPMd saves ~32% but needs a second to
+decode and adds a complex dependency.
 
 ---
 
@@ -97,44 +104,109 @@ orders of magnitude, not exact benchmarks.
 
 | scenario       |  steps | undo states | final `.csx` | timeline JSON |     zstd file | B/state | diff/commit | full snapshots (raw → gzip est.) |
 | -------------- | -----: | ----------: | -----------: | ------------: | ------------: | ------: | ----------: | -------------------------------: |
-| steady-student |  2,000 |       1,644 |     29.8 KiB |       566 KiB |  **66.8 KiB** |      42 |     0.08 ms |               21.5 MiB → 337 KiB |
-| undo-heavy     |  5,000 |       4,105 |     25.7 KiB |      1.56 MiB | **180.1 KiB** |      45 |     0.11 ms |              80.9 MiB → 1.61 MiB |
-| long-project   | 30,000 |      24,498 |    138.3 KiB |      18.6 MiB |  **1.30 MiB** |      56 |     3.19 ms |               2.70 GiB → 385 MiB |
+| steady-student |  2,000 |       1,644 |     29.8 KiB |       548 KiB |  **65.7 KiB** |      41 |     0.06 ms |               21.5 MiB → 337 KiB |
+| undo-heavy     |  5,000 |       4,105 |     25.7 KiB |      1.52 MiB | **178.5 KiB** |      45 |     0.09 ms |              80.9 MiB → 1.61 MiB |
+| long-project   | 30,000 |      24,498 |    138.3 KiB |      17.9 MiB |  **1.29 MiB** |      55 |     3.10 ms |               2.70 GiB → 385 MiB |
 
 The “full snapshots” column is the alternative where every undo state is stored
 as a complete document. It is estimated by sampling states and scaling; it is
 not the file we propose.
 
-The long run used 250-state keyframes. Without keyframes the same state set
+The long run used depth-250 keyframes. Without keyframes the same state set
 compressed to about **1.02 MiB** zstd, but reconstructing old states would
 replay thousands of patches. In the small controlled comparison the no-keyframe
-file was 34.9 KiB and reconstructing 110 sampled states took 40 ms; at 100-state
-keyframes it was 38.9 KiB and 6.4 ms. For the long run, the generated
-250-keyframe file reconstructed 102 sampled states in **91 ms**.
+file was 34.9 KiB and reconstructing 110 sampled states took 40 ms; at depth-100
+keyframes it was 38.9 KiB and 6.4 ms.
 
-### Keyframe trade-off
+### Session-aware keyframes
 
-Keyframes cost little compressed space — roughly 10–30% in these runs — and turn
-history browsing from “replay the whole file” into “replay at most 250
-patches”. Use **250** for an interactive version-history view; 1,000 is
-acceptable if storage matters more.
+Fixed “every N states” keyframes are easy but not memorable. A better rule is:
+**keyframe when the student comes back after a real break**, with a hard
+upper bound so a single marathon session still has bounded replay cost.
+
+Measured against the dumped long journal (24,498 states; rebuild of 60 sampled
+states; zstd-12):
+
+| policy                          | keyframes |          zstd | reconstruct 60 states |
+| ------------------------------- | --------: | ------------: | --------------------: |
+| depth every 100                 |       217 |     1,409 KiB |                 18 ms |
+| depth every 250                 |        87 |     1,328 KiB |                 35 ms |
+| depth every 500                 |        44 |     1,271 KiB |                 81 ms |
+| **gap 20 min + max 500 states** |    **55** | **1,288 KiB** |             **62 ms** |
+| gap 10 min + max 500            |        97 |     1,332 KiB |                 40 ms |
+| gap 20 min + max 250            |        89 |     1,329 KiB |                 38 ms |
+| gap 20 min + max 1,000          |        50 |     1,277 KiB |                 72 ms |
+| gap 10 min + max 250, min 50    |       110 |     1,347 KiB |                 46 ms |
+
+Use the **20-minute-resume + 500-state-cap** policy: it creates far fewer
+keyframes than “every 100”, costs essentially the same compressed size, and
+lines the snapshots up with the way people remember work (“that session before
+lunch”). A shorter 10-minute gap gives quicker timeline scrubbing for a little
+more metadata.
+
+Record `open`/`close` session events as well. They are tiny, make the timeline
+readable, and let the file show “opened here / closed there” without storing any
+mouse or keystroke activity.
+
+### JSON vs binary and other compressors
+
+The long journal was also encoded as MessagePack and CBOR, then compressed with
+the available codecs. Sizes are whole-file; times include process startup for
+external codecs, so use relative sizes and orders of magnitude.
+
+| encoding | codec           |       MiB | encode | decode |
+| -------- | --------------- | --------: | -----: | -----: |
+| msgpack  | 7z PPMd         | **0.878** | 0.99 s | 1.03 s |
+| cbor     | 7z PPMd         |     0.880 | 1.01 s | 1.13 s |
+| msgpack  | xz -9e          | **0.883** | 5.25 s |  44 ms |
+| msgpack  | 7z LZMA2        |     0.893 | 1.98 s |  53 ms |
+| json     | xz -9e          |     0.927 | 13.0 s |  50 ms |
+| json     | brotli -q 11    |     0.950 | 21.3 s |  24 ms |
+| msgpack  | brotli -q 11    |     0.956 | 15.6 s |  17 ms |
+| json     | zstd -22 --long |     1.005 | 19.0 s |  13 ms |
+| msgpack  | zstd -12        |     1.212 | 0.28 s |  11 ms |
+| json     | zstd -12        | **1.301** | 0.30 s |  13 ms |
+| json     | bzip2 -9        |     1.226 | 1.46 s | 263 ms |
+| json     | lz4 -12         |     3.390 | 0.43 s |  19 ms |
+
+Raw sizes: JSON **19.48 MB**, MessagePack **12.57 MB**, CBOR **12.96 MB**.
+MessagePack saves 35% before compression, but zstd-12 only improves 1.301 MiB →
+1.212 MiB (7%), and xz-9e only 0.927 → 0.883 MiB (5%). **Keep JSON**; the binary
+encoder is not worth the extra schema/tooling for those gains.
+
+Codec conclusion:
+
+- **zstd** is the best interactive default: 1.29 MiB, 0.3 s encode, 13 ms decode.
+- **xz/LZMA2** (0.88–0.93 MiB) is a useful background/archive mode when size
+  matters more than encode time; decoding stays cheap (~44–53 ms).
+- **Brotli 11** (0.95 MiB) is competitive but slow to encode.
+- **PPMd** is the smallest (0.878 MiB) but ~1 s decode and an awkward dependency;
+  not worth it for a 0.4 MiB saving.
+- gzip, bzip2 and lz4 are clearly worse for this data.
+
+For append-only blocks, larger blocks matter. At 128-state chunks: JSON+zstd
+1.423 MiB, JSON+xz-6 1.219 MiB, msgpack+xz-6 1.171 MiB. At 1,024-state chunks:
+JSON+zstd 1.301 MiB, msgpack+zstd 1.264 MiB, JSON+xz-6 1.065 MiB, msgpack+xz-6
+**1.013 MiB**. Use **512–1,024 state blocks** (or flush at session close) and
+keep zstd for the interactive path; LZMA2 only becomes competitive when blocks
+are large.
 
 ### Opening and encoding
 
-- Whole-journal encode: 5–120 ms depending on size.
-- Whole-journal JSON parse: 5 ms (2k states) to **234 ms** (25k states, 18.6 MiB
+- Whole-journal encode: 5–120 ms depending on size (zstd).
+- Whole-journal JSON parse: 5 ms (2k states) to **245 ms** (25k states, 17.9 MiB
   JSON).
 - A separate current-document block is **2.6–4.9 KiB compressed** for the small
   scenarios and opens in **2.5–3.3 ms**. For the long scenario the current
   document is 138 KiB raw; its block is **19.5 KiB compressed** and opens in
-  **6.6 ms**.
+  **5.6 ms**.
 - This is why the production format should not parse the whole timeline at
   startup. The history view can lazily decode history blocks.
 
 ### Compression
 
-Long run, same 18.6 MiB JSON: **zstd 1.30 MiB**, **brotli 1.29 MiB**,
-**gzip 2.64 MiB**. Brotli is slightly smaller but slower to encode; zstd is the
+Long run, same 17.9 MiB JSON: **zstd 1.29 MiB**, **brotli 1.28 MiB**,
+**gzip 2.54 MiB**. Brotli is slightly smaller but slower to encode; zstd is the
 better interactive default and is easy to call from Rust. A per-block zstd
 stream (append-friendly) was **1.42 MiB**, close to the whole-file number.
 
@@ -154,7 +226,7 @@ A single append-only container is better than a giant JSON object. Sketch:
 ├──────────────────────────────────────────────────────────────┤
 │ history block 0 (zstd: 64–256 state patches + events)        │
 │ history block 1 (zstd)                                        │
-│ keyframe blocks (zstd full snapshots, every ~250 states)     │
+│ keyframe blocks (zstd full snapshots at session breaks/caps)  │
 │ ...                                                           │
 ├──────────────────────────────────────────────────────────────┤
 │ index block (zstd): block offsets, state→block, labels/times  │
@@ -167,9 +239,14 @@ A single append-only container is better than a giant JSON object. Sketch:
 - **Open** reads the header and current snapshot; history loads on demand.
 - **Crash safety:** frame length + checksum; a torn tail is ignored, and the
   previous current/history block remains readable.
-- **Keyframes** every ~250 states make timeline scrubbing cheap.
+- **Keyframes** at session resumes (≥20 min gap) plus a 500-state safety cap
+  make timeline scrubbing cheap and the file match how students remember work.
 - **Current snapshot** may be rebuilt from history if the file is truncated; it
   is a cache, not the only copy of the document.
+- **Backup before compaction.** Normal appends are crash-safe (frame checksum +
+  ignored torn tail). Before a compaction/rewrite, write `file.csx.backup`
+  atomically and fsync it, then replace the original; keep the previous good
+  generation. This is cheap because compaction is rare.
 - A normal `.csx` remains a valid single JSON document for older tools; the
   container is the new editor format (a format-version bump or a new extension
   with `.csx` magic detection). A sidecar file was rejected because it is not
@@ -194,6 +271,9 @@ provenance checks. This is a real format change, not a frontend-only feature.
 - Record `undo`/`redo` as events that move the head. Keep abandoned redo states
   in the file for audit (they stay reconstructible) even though the editor’s
   redo stack follows normal branch semantics.
+- Record file/session `open` and `close` events. They cost only a few bytes each
+  and make the timeline legible (“worked 6:12–6:48 pm”); the keyframe policy can
+  use the same gaps.
 - Do the diff and compression off the interaction path (worker or Rust
   backend). 3 ms/commit is acceptable for one commit per gesture; it is not
   acceptable for 60 commits/second during a drag.
@@ -208,8 +288,11 @@ implausible burst is a **flag for a conversation**, not proof. The current file
 signature has no secret key, so a determined student can forge or strip it.
 Options:
 
-- chain state hashes (`H(prevHash || patch || metadata)`) and store a rolling
-  head in the footer; this detects accidental corruption and casual edits;
+- chain state/block hashes (`H(prevHash || patch || metadata)`) and store a
+  rolling head in the footer; this detects accidental corruption and casual
+  edits. A 128-state-block SHA-256 chain measured **16–36 blocks / 0.5–1.1 KiB**
+  and 4–11 ms on the small scenarios, and **195 blocks / 6.1 KiB** (127 ms) on
+  the long run — negligible. Hash only block boundaries to keep the file small;
 - compare the first/last timestamps and event count against the submission
   window;
 - show staff a timeline/diff view with labeled actions;
@@ -243,7 +326,12 @@ machine until submission” stance.
   text-diff-friendly, but the current file is not either.
 - **Quota / pathological histories.** At 56 B/state, 100k states ≈ 5.6 MiB,
   1M states ≈ 56 MiB. A hard safety cap (or compaction warning) is cheap; no
-  normal student will reach it.
+  normal student will reach it. Surface a “this history is very large; compact?”
+  warning rather than silently dropping audit data.
+- **No-op commands.** The profiler saw ~8 no-op commands in a 1,200-action run.
+  The journal now skips a patch if the document is identical, but the editor’s
+  undo stack must skip the same commands (or the document layer must stop
+  creating them), or undo can pop a real journal state for a no-op command.
 
 ## Research notes
 
@@ -262,13 +350,18 @@ machine until submission” stance.
 
 1. Decide the container extension/version and update the engine, transpiler and
    autograder to read it.
-2. Move the diff/patch code to Rust (or a worker) and append blocks from the
-   backend on undo-step boundaries.
+2. Move the diff/patch code to Rust (or a worker) and append 512–1,024-state
+   blocks from the backend on undo-step boundaries. Use zstd for the interactive
+   path; LZMA2 is an optional background/archive mode.
 3. Add the current-document block and lazy history index; benchmark open with a
    real 100k-state file.
-4. Wire the version-history UI to the timeline/events and add a staff provenance
+4. Adopt the session-resume + 500-state-cap keyframe policy and record
+   `open`/`close` events.
+5. Wire the version-history UI to the timeline/events and add a staff provenance
    view.
-5. Only then remove the local history/recovery cache; keep a compatibility
+6. Add the block-hash chain and compaction warning; write a `.csx.backup` before
+   compaction.
+7. Only then remove the local history/recovery cache; keep a compatibility
    fallback for old `.csx` files.
 
 ## Reproduction

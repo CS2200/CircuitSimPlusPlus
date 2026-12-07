@@ -168,6 +168,47 @@ describe("history recorder", () => {
     expect(canonicalJson(JSON.parse(serializeJournal(journal)))).toBe(canonicalJson(journal));
   });
 
+  it("supports session/time keyframes and records open/close events", () => {
+    const doc = makeDoc();
+    const recorder = new HistoryRecorder(doc.data, {
+      at: 0,
+      keyframeGapMs: 1_000,
+      keyframeMaxStates: 3,
+      keyframeMinStates: 1,
+    });
+    const truth: unknown[] = [snapshotDocument(doc.data)];
+    const commit = (label: string, at: number): void => {
+      const id = recorder.commit(doc.data, label, at);
+      if (id !== null) truth[id] = snapshotDocument(doc.data);
+    };
+    recorder.session("open", 0);
+    const a = addGate(doc, "gate.and", 0, 0);
+    commit("a", 100);
+    const b = addGate(doc, "gate.or", 10, 0);
+    commit("b", 200);
+    const c = addGate(doc, "gate.not", 20, 0);
+    commit("c", 2_000); // a real break: keyframe here
+    doc.updateComponent(0, a, { attrs: { inputs: 3 } });
+    commit("edit a", 2_100);
+    doc.moveComponent(0, b, { x: 1, y: 1 });
+    commit("move b", 2_200);
+    doc.moveComponent(0, c, { x: -1, y: 1 });
+    commit("move c", 2_300); // max-states fallback
+    recorder.session("close", 2_400);
+
+    const journal = recorder.journal;
+    const keyStates = journal.keyframes?.map((k) => k.state) ?? [];
+    expect(keyStates).toContain(3); // time gap
+    expect(keyStates).toContain(6); // depth safety
+    expect(journal.events.map((e) => e.kind).slice(0, 1)).toEqual(["open"]);
+    expect(journal.events.map((e) => e.kind).slice(-1)).toEqual(["close"]);
+    for (const state of journal.states) {
+      expect(canonicalJson(reconstructState(journal, state.id))).toBe(
+        canonicalJson(truth[state.id]),
+      );
+    }
+  });
+
   it("coalescing is the caller's job: the recorder stores one state per commit", () => {
     const doc = makeDoc();
     const recorder = new HistoryRecorder(doc.data);
