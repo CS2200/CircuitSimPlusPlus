@@ -777,15 +777,14 @@ export default function App() {
   // nothing loaded yet, "reset" IS the first load (a fresh power-on) —
   // never surface the backend's "no circuit loaded" error to the user.
   const onReset = useCallback(async () => {
-    const mems = doc
-      .circuit(0)
-      .components.filter(
-        (c) =>
-          (c.type === "mem.ram" || c.type === "mem.rom") &&
-          c.name !== undefined &&
-          typeof c.attrs?.autoload === "string" &&
-          c.attrs.autoload !== "",
-      );
+    const resetCircuit = doc.circuit(instancePath === "" ? sheet : rootCircuit);
+    const mems = resetCircuit.components.filter(
+      (c) =>
+        (c.type === "mem.ram" || c.type === "mem.rom") &&
+        c.name !== undefined &&
+        typeof c.attrs?.autoload === "string" &&
+        c.attrs.autoload !== "",
+    );
     try {
       if (!sim.store.loaded || sim.isStale(doc)) {
         const ok = await sim.resync(doc);
@@ -799,9 +798,9 @@ export default function App() {
           : "Reset — fresh power-on state (no autoload memories)",
       );
     } catch (err) {
-      toast(`Reset failed: ${String(err)}`);
+      toast(`Reset failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [doc, sim, toast]);
+  }, [doc, instancePath, rootCircuit, sheet, sim, toast]);
 
   // Poke a component pin to a live value (a register's typed value or an input
   // pin's driven value, §61): the engine's CompId is the sheet's document-order
@@ -2718,7 +2717,7 @@ export default function App() {
             sim={sim}
             defaults={waveDefaults}
             watches={waveWatches}
-            circuitLabel={doc.circuits[rootCircuit]?.name ?? ""}
+            circuitLabel={simRootName ?? doc.circuits[rootCircuit]?.name ?? ""}
             onClose={() => setWaveOpen(false)}
           />
         )}
