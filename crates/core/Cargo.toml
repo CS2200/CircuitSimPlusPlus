@@ -11,3 +11,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 # Document `signature` digest (format v8). Pure Rust (RustCrypto), no C deps.
 sha2 = "0.10"
+# History-file prototype: compress the binary journal. zstd is the interactive
+# default in the research doc; brotli/LZMA2 are future optional modes.
+zstd = "0.13"

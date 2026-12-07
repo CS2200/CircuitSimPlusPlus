@@ -44,15 +44,17 @@ options.
 
 ## What was built
 
-| file                                        | role                                                                          |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `frontend/src/model/historyFile.ts`         | schema-aware document diff/patch, journal, replay, keyframes                  |
-| `frontend/src/model/historyBinary.ts`       | prototype schema-specific binary codec (fixed fields, varints, string table)  |
-| `frontend/src/model/historyBinary.test.ts`  | round-trip tests for patches, events and keyframes                            |
-| `frontend/src/model/historyScenarios.ts`    | deterministic “confused student” generator driving the real `CircuitDocument` |
-| `frontend/src/model/historyFile.test.ts`    | unit tests for patches, branches, undo/redo, reconstruction                   |
-| `frontend/src/model/historyProfile.test.ts` | size/performance profiling suite                                              |
-| `frontend/scripts/history-profile.mjs`      | runner that enables the suite                                                 |
+| file                                        | role                                                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `frontend/src/model/historyFile.ts`         | schema-aware document diff/patch, journal, replay, keyframes                                          |
+| `frontend/src/model/historyBinary.ts`       | prototype schema-specific binary codec (fixed fields, varints, string table)                          |
+| `frontend/src/model/historyBinary.test.ts`  | round-trip tests for patches, events and keyframes                                                    |
+| `crates/core/src/history.rs`                | Rust implementation of the saving path: diff/apply/reconstruct, binary codec, zstd one-file container |
+| `crates/core/examples/history_bench.rs`     | Rust release benchmark for the saving path                                                            |
+| `frontend/src/model/historyScenarios.ts`    | deterministic “confused student” generator driving the real `CircuitDocument`                         |
+| `frontend/src/model/historyFile.test.ts`    | unit tests for patches, branches, undo/redo, reconstruction                                           |
+| `frontend/src/model/historyProfile.test.ts` | size/performance profiling suite                                                                      |
+| `frontend/scripts/history-profile.mjs`      | runner that enables the suite                                                                         |
 
 Run:
 
@@ -94,6 +96,35 @@ This is intentionally not RFC 6902 JSON Patch. Generic JSON Patch is noisy for
 arrays: a single inserted wire shifts every later path. The schema-aware array
 diff keeps unchanged runs implicit and makes a drag a `pos` field plus a few
 `points` fields.
+
+### Rust production port
+
+The hard part has moved into `crates/core/src/history.rs`:
+
+- `diff_document` / `apply_document_patch` and `reconstruct`;
+- schema-specific `encode_binary` / `decode_binary` (same field layout, varints,
+  numeric component ids and shared string table);
+- `encode_file` / `decode_file` (magic + version + raw length + zstd);
+- zstd compression at level 12, with brotli/LZMA2 left as future modes;
+- three unit tests for diff/apply, array insertion/deletion, and binary/file
+  round-trip including events and keyframes.
+
+A release-mode example builds an 800-component / 663-wire document and records
+24,001 states (`cargo run --release -p csim-core --example history_bench`):
+
+```text
+record=23.2s diff=0.75ms/state raw=3.63MiB file=0.563MiB encode=425ms decode=29ms
+```
+
+That is a synthetic document (no attrs/strings), so its file size is not directly
+comparable to the realistic 0.93 MiB above; the important number is Rust diff
+cost: **0.75 ms/state** at this size, roughly four times faster than the JS
+harness. Production still needs the recorder/keyframe policy and Tauri command
+wiring around this module.
+
+The renderer still carries the TypeScript harness for profiling and for the
+scenario generator; production saving must call the Rust module. The codec is
+not yet exposed as a Tauri command or wired into Save, deliberately.
 
 ---
 
@@ -212,6 +243,24 @@ JSON+zstd 1.301 MiB, msgpack+zstd 1.264 MiB, JSON+xz-6 1.065 MiB, msgpack+xz-6
 **1.013 MiB**. The custom binary should use the same 512–1,024-state blocks (or
 flush at session close); per-block sizes will be remeasured once the container
 is real.
+
+### Protobuf / FlatBuffers / Cap'n Proto?
+
+These are not a win over the hand-written schema codec:
+
+- Protobuf is the closest analogue, but it still writes field tags for every
+  message, has no shared string table, and requires a `.proto` + codegen step.
+  A schema-specific codec already does the useful part (fixed field order,
+  bitmasks, varints) and gets the extra string table/numeric-id/coordinate
+  savings. Protobuf would land between generic MessagePack and the custom
+  format, with more build complexity.
+- FlatBuffers/Cap'n Proto optimize random access/zero-copy reads, which we do
+  not need (we open the current block and replay history in order). They usually
+  trade larger files for that access pattern.
+- The custom binary is essentially a small, purpose-built protobuf: we keep the
+  schema version and round-trip tests, but avoid a code generator and keep the
+  shared dictionary and coordinate tags. That is the best
+  size/complexity point here.
 
 ### Opening and encoding
 
