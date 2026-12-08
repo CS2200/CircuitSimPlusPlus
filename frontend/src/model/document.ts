@@ -849,6 +849,38 @@ export class CircuitDocument {
   }
 
   /**
+   * Set every port in one tunnel group to the same width and regenerate its
+   * generated net side, as one undo step. A tunnel group is one electrical
+   * width; editing any port should not be able to split it.
+   */
+  setTunnelGroupBitsize(
+    circuitIdx: number,
+    rawLabel: string,
+    bits: number,
+    coalesceKey?: string,
+  ): boolean {
+    const label = normalizeTunnelLabel(rawLabel);
+    const width = Math.max(1, Math.round(bits));
+    if (label === "" || !Number.isFinite(bits)) return false;
+    const c = this.circuit(circuitIdx);
+    let changed = false;
+    const components = c.components.map((comp) => {
+      if (tunnelLabel(comp) !== label) return comp;
+      if (comp.attrs?.bitsize === width) return comp;
+      changed = true;
+      return { ...comp, attrs: { ...(comp.attrs ?? {}), bitsize: width } };
+    });
+    if (!changed) return false;
+    const next = regenerateTunnelGroup({ ...c, components }, label, this.tunnelPinGeometry());
+    this.exec(
+      `resize tunnel group ${label}`,
+      coalesceKey ?? `tunnel-width:${circuitIdx}:${label}`,
+      this.replaceCircuit(circuitIdx, next),
+    );
+    return true;
+  }
+
+  /**
    * **Turn Tunnel Group Plain**: remove every port in one group and rebuild its
    * affected copper as ordinary wires. One undo step.
    */

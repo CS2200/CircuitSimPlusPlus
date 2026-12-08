@@ -25,10 +25,12 @@ export interface TunnelProblem {
   widths?: {
     compId: string;
     bits: number;
-    /** The width of the pin on the other side of the port's local lead, if known. */
+    /** The first pin beyond the port's local lead whose width differs, if any. */
     localBits?: number;
-    /** That other pin's `comp.pin`, e.g. "c320.b". */
+    /** That pin's `comp.pin`, e.g. "c320.b". */
     connectedTo?: string;
+    /** Every pin reachable on the local side (through joins), with its width. */
+    localPins?: { compId: string; pin: string; bits: number }[];
   }[];
 }
 
@@ -161,29 +163,80 @@ function connectedNetPins(circuit: CsxCircuit, ports: readonly CsxComponent[]): 
   return seenPins.size;
 }
 
+/** child wires that join each parent wire; built once per `tunnelProblems`. */
+function childrenByParent(circuit: CsxCircuit): Map<number, number[]> {
+  const children = new Map<number, number[]>();
+  circuit.wires.forEach((wire, i) => {
+    for (const ep of [wire.a, wire.b]) {
+      if (!isJoinEndpoint(ep)) continue;
+      const list = children.get(ep.join.wire) ?? [];
+      list.push(i);
+      children.set(ep.join.wire, list);
+    }
+  });
+  return children;
+}
+
 /**
- * The declared width of the pin a tunnel's local lead reaches, when it reaches
- * a real pin. This is what catches the common case where every tunnel in a
- * group says 1-bit but one of them is wired to a 4-bit comparator input: the
- * group itself is consistent, the CONNECTION is not.
+ * Every real pin reachable from a tunnel port's local pin through wires and
+ * junctions. We stop at another tunnel's NET pin: that side is generated group
+ * infrastructure, not the student's local connection. A direct pin, a join
+ * chain and a branch are all covered.
  */
-function localConnectionWidth(
+function localSidePins(
   circuit: CsxCircuit,
   portId: string,
   circuits: readonly CsxCircuit[],
-): { bits: number; connectedTo: string } | null {
-  const wire = circuit.wires.find((w) =>
+  children: ReadonlyMap<number, number[]>,
+): { compId: string; pin: string; bits: number }[] {
+  const start = circuit.wires.findIndex((w) =>
     [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === portId && e.pin === "local"),
   );
-  if (wire === undefined) return null;
-  const other =
-    isPinEndpoint(wire.a) && wire.a.comp === portId && wire.a.pin === "local" ? wire.b : wire.a;
-  if (!isPinEndpoint(other)) return null;
-  const comp = circuit.components.find((c) => c.id === other.comp);
-  if (comp === undefined) return null;
-  const pin = compLayout(comp, circuits).pins.find((p) => p.name === other.pin);
-  if (pin === undefined) return null;
-  return { bits: Math.max(1, pin.bitsize ?? 1), connectedTo: `${other.comp}.${other.pin}` };
+  if (start < 0) return [];
+  const seen = new Set<number>([start]);
+  const queue = [start];
+  const pins = new Map<string, { compId: string; pin: string; bits: number }>();
+  while (queue.length > 0) {
+    const i = queue.pop()!;
+    const wire = circuit.wires[i];
+    if (wire === undefined) continue;
+    for (const ep of [wire.a, wire.b]) {
+      if (isPinEndpoint(ep)) {
+        if (ep.comp === portId) continue; // the port's own local/net pins
+        const comp = circuit.components.find((c) => c.id === ep.comp);
+        if (comp === undefined) continue;
+        if (comp.type === "wiring.tunnel" && ep.pin === "net") continue;
+        const pin = compLayout(comp, circuits).pins.find((p) => p.name === ep.pin);
+        if (pin === undefined) continue;
+        const key = `${ep.comp}.${ep.pin}`;
+        pins.set(key, {
+          compId: ep.comp,
+          pin: ep.pin,
+          bits: Math.max(1, pin.bitsize ?? 1),
+        });
+      } else if (isJoinEndpoint(ep) && !seen.has(ep.join.wire)) {
+        seen.add(ep.join.wire);
+        queue.push(ep.join.wire);
+      }
+    }
+    for (const child of children.get(i) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      queue.push(child);
+    }
+  }
+  return [...pins.values()];
+}
+
+/**
+ * A width that is safe to apply to the whole group: every local lead agrees on
+ * it. Mixed local widths (the LC-5200 WB_REGWRITE case) return null because the
+ * student must decide which side is wrong.
+ */
+export function safeTunnelWidthTarget(problem: TunnelProblem): number | null {
+  if (problem.expected === undefined || problem.widths === undefined) return null;
+  const local = [...new Set(problem.widths.flatMap((w) => (w.localPins ?? []).map((p) => p.bits)))];
+  return local.length === 1 ? local[0] : null;
 }
 
 /** Editor-invalid tunnel-group states. Load-valid; the canvas blinks them. */
@@ -223,6 +276,7 @@ export function tunnelProblems(
     groups.set(label, list);
   }
 
+  const children = childrenByParent(circuit);
   for (const [label, ports] of groups) {
     const compIds = ports.map((p) => p.id);
     if (ports.length < 2) {
@@ -232,43 +286,51 @@ export function tunnelProblems(
         message: `Tunnel group ${label} is unpaired — it needs at least two ports.`,
       });
     }
-    const portWidths = ports.map((p) => {
+    const base = ports.map((p) => {
       const bits = p.attrs?.bitsize;
-      const local = localConnectionWidth(circuit, p.id, circuits);
       return {
         compId: p.id,
         bits: typeof bits === "number" && Number.isFinite(bits) ? Math.max(1, bits) : 1,
-        ...(local !== null && { localBits: local.bits, connectedTo: local.connectedTo }),
       };
     });
-    const declared = [...new Set(portWidths.map((w) => w.bits))].sort((a, b) => a - b);
-    const connected = [
-      ...new Set(portWidths.flatMap((w) => (w.localBits === undefined ? [] : [w.localBits]))),
-    ].sort((a, b) => a - b);
-    if (declared.length > 1 || connected.some((b) => b !== portWidths[0].bits)) {
-      // "The rest of the group" is the majority DECLARED width (the tunnel's own
-      // bitsize); on a tie the first port the student placed is the reference.
-      // A port is offending when its declaration or the pin it actually reaches
-      // disagrees with that width.
-      const counts = new Map<number, number>();
-      for (const w of portWidths) counts.set(w.bits, (counts.get(w.bits) ?? 0) + 1);
-      let expected = portWidths[0]?.bits ?? 1;
-      let best = counts.get(expected) ?? 0;
-      for (const [bits, count] of counts) {
-        if (count > best) {
-          best = count;
-          expected = bits;
-        }
+    const declared = [...new Set(base.map((w) => w.bits))].sort((a, b) => a - b);
+    // "The rest of the group" is the majority DECLARED width (the tunnel's own
+    // bitsize); on a tie the first port the student placed is the reference.
+    const counts = new Map<number, number>();
+    for (const w of base) counts.set(w.bits, (counts.get(w.bits) ?? 0) + 1);
+    let expected = base[0]?.bits ?? 1;
+    let best = counts.get(expected) ?? 0;
+    for (const [bits, count] of counts) {
+      if (count > best) {
+        best = count;
+        expected = bits;
       }
+    }
+    const portWidths = base.map((w) => {
+      const localPins = localSidePins(circuit, w.compId, circuits, children);
+      const firstBad = localPins.find((p) => p.bits !== expected);
+      return {
+        ...w,
+        ...(firstBad !== undefined && {
+          localBits: firstBad.bits,
+          connectedTo: `${firstBad.compId}.${firstBad.pin}`,
+        }),
+        ...(localPins.length > 0 && { localPins }),
+      };
+    });
+    const anyLocalMismatch = portWidths.some((w) => w.localPins?.some((p) => p.bits !== expected));
+    if (declared.length > 1 || anyLocalMismatch) {
+      // A port is offending when its declaration or any pin it actually reaches
+      // through the local lead disagrees with the group's expected width.
       const offendingPorts = portWidths.filter(
-        (w) => w.bits !== expected || (w.localBits !== undefined && w.localBits !== expected),
+        (w) => w.bits !== expected || w.localPins?.some((p) => p.bits !== expected),
       );
       const offending = offendingPorts.map((w) => w.compId);
-      const details = offendingPorts.map((w) =>
-        w.localBits !== undefined && w.localBits !== w.bits
-          ? `${w.compId} connects to ${w.connectedTo} (${w.localBits}-bit)`
-          : `${w.compId} is ${w.bits}-bit`,
-      );
+      const details = offendingPorts.flatMap((w) => {
+        const bad = (w.localPins ?? []).filter((p) => p.bits !== expected);
+        if (bad.length === 0) return [`${w.compId} is ${w.bits}-bit`];
+        return bad.map((p) => `${w.compId} connects to ${p.compId}.${p.pin} (${p.bits}-bit)`);
+      });
       const list = declared.map((w) => `${w}-bit`).join(" and ");
       problems.push({
         label,

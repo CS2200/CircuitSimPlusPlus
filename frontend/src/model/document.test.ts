@@ -1352,6 +1352,32 @@ describe("renames propagate across the hierarchy", () => {
     expect(doc.canUndo).toBe(false); // old snapshots describe the pre-repair doc
   });
 
+  it("resizes a whole tunnel group as one undo step", () => {
+    const doc = CircuitDocument.create("t");
+    const t1 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [0, 0],
+      attrs: { label: "X", bitsize: 1 },
+    });
+    const t2 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [8, 0],
+      attrs: { label: "X", bitsize: 1 },
+    });
+    const other = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [16, 0],
+      attrs: { label: "Y", bitsize: 1 },
+    });
+    const depth = doc.historyDepth;
+    expect(doc.setTunnelGroupBitsize(0, "X", 8)).toBe(true);
+    const bits = (id: string) => doc.circuit(0).components.find((c) => c.id === id)?.attrs?.bitsize;
+    expect([bits(t1), bits(t2), bits(other)]).toEqual([8, 8, 1]);
+    expect(doc.historyDepth).toBe(depth + 1);
+    doc.undo();
+    expect([bits(t1), bits(t2), bits(other)]).toEqual([1, 1, 1]);
+  });
+
   it("a metadata-only save keeps undo history and the live selection", () => {
     const doc = CircuitDocument.create("t");
     doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });

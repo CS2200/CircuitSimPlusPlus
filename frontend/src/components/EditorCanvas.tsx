@@ -84,6 +84,8 @@ export interface EditorHandle {
   select(components: readonly string[]): void;
   /** Select exactly this wire (a wire load error's Fix, §100). */
   selectWire(wireIdx: number): void;
+  /** Select and flash a specific pin (“Show other end” on a tunnel warning). */
+  highlightPin(compId: string, pin: string): void;
 }
 
 export default forwardRef<
@@ -184,10 +186,13 @@ export default forwardRef<
   const [locateFocus, setLocateFocus] = useState<{ rect: Rect; key: number } | null>(null);
   const locateKey = useRef(0);
   const locateTimer = useRef<number | null>(null);
+  const [pinSpotlight, setPinSpotlight] = useState<{ compId: string; pin: string } | null>(null);
+  const pinSpotlightTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
       if (spotlightTimer.current !== null) window.clearTimeout(spotlightTimer.current);
       if (locateTimer.current !== null) window.clearTimeout(locateTimer.current);
+      if (pinSpotlightTimer.current !== null) window.clearTimeout(pinSpotlightTimer.current);
     },
     [],
   );
@@ -381,7 +386,12 @@ export default forwardRef<
       window.clearTimeout(locateTimer.current);
       locateTimer.current = null;
     }
+    if (pinSpotlightTimer.current !== null) {
+      window.clearTimeout(pinSpotlightTimer.current);
+      pinSpotlightTimer.current = null;
+    }
     setSpotlight(null); // a wire index means nothing on another sheet
+    setPinSpotlight(null);
     setLocateFocus(null);
     setTick((t) => t + 1);
   }, [sheetIdx, sel]);
@@ -500,6 +510,7 @@ export default forwardRef<
           now: pulsesOn || spotlight !== null ? tMs : undefined,
           spotlightWire: spotlight,
           revealGeneratedWires: revealTunnelWiring,
+          pinSpotlight,
         },
         simOverlay,
         gridOn,
@@ -523,6 +534,7 @@ export default forwardRef<
       instancePath,
       spotlight,
       revealTunnelWiring,
+      pinSpotlight,
     ],
   );
 
@@ -683,6 +695,18 @@ export default forwardRef<
         spotlightTimer.current = window.setTimeout(() => {
           spotlightTimer.current = null;
           setSpotlight(null);
+        }, 1800);
+        bump();
+        report();
+      },
+      highlightPin: (compId, pin) => {
+        sel.set([compId], []);
+        focusRectOn(rectOfComponents([compId]));
+        setPinSpotlight({ compId, pin });
+        if (pinSpotlightTimer.current !== null) window.clearTimeout(pinSpotlightTimer.current);
+        pinSpotlightTimer.current = window.setTimeout(() => {
+          pinSpotlightTimer.current = null;
+          setPinSpotlight(null);
         }, 1800);
         bump();
         report();

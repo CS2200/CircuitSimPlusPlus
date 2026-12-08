@@ -66,6 +66,7 @@ import {
 } from "./editor/catalog";
 import { compLayout } from "./editor/layout";
 import { mergeTunnelLoadErrors } from "./lib/tunnelDiagnostics";
+import { safeTunnelWidthTarget, tunnelProblems } from "./editor/tunnels";
 import { rerouteWire } from "./editor/reroute";
 import { buildDemoDoc } from "./editor/demoCircuit";
 import { buildMockDemoDoc } from "./editor/mockDemoCircuit";
@@ -108,6 +109,7 @@ import {
   PREF_PULSE_SPEED,
   PREF_SHOW_PERF,
   PREF_SHOW_VALUES,
+  PREF_TUNNEL_WIRING,
   PREF_TIME_24H,
   PREF_UPDATE_CHECK,
   saveBoolPref,
@@ -287,7 +289,9 @@ export default function App() {
   const [pulseSpeed, setPulseSpeed] = useState(() => loadNumPref(PREF_PULSE_SPEED, 100));
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
   /** Reveal the generated net-side wiring of every tunnel group (normally hidden). */
-  const [showTunnelWiring, setShowTunnelWiring] = useState(false);
+  const [showTunnelWiring, setShowTunnelWiring] = useState(() =>
+    loadBoolPref(PREF_TUNNEL_WIRING, false),
+  );
   /** Classic navigation: plain scroll pans, pinch/Ctrl+scroll zooms (on by default). */
   const [classicNav, setClassicNav] = useState(() => loadBoolPref(PREF_CLASSIC_NAV, true));
   /** Trackpad inversion (Settings → Canvas). */
@@ -634,6 +638,9 @@ export default function App() {
   useEffect(() => {
     saveBoolPref(PREF_SHOW_PERF, showPerf);
   }, [showPerf]);
+  useEffect(() => {
+    saveBoolPref(PREF_TUNNEL_WIRING, showTunnelWiring);
+  }, [showTunnelWiring]);
   useEffect(() => {
     saveNumPref(PREF_DEFAULT_BITS, defaultBits);
   }, [defaultBits]);
@@ -2136,6 +2143,28 @@ export default function App() {
     }
   }, [doc, sim, toast]);
 
+  /**
+   * Problems panel bulk action: for every tunnel group whose local leads all
+   * agree on one width, set every port to that width in one undo step per
+   * group. Mixed groups (where the student must choose a side) are left alone.
+   */
+  const fixSafeTunnelWidths = useCallback(() => {
+    let changed = false;
+    for (const circuit of doc.circuits) {
+      const ci = doc.circuitIdxByName(circuit.name);
+      if (ci < 0) continue;
+      for (const problem of tunnelProblems(circuit, doc.circuits)) {
+        const target = safeTunnelWidthTarget(problem);
+        if (target === null) continue;
+        if (doc.setTunnelGroupBitsize(ci, problem.label, target)) changed = true;
+      }
+    }
+    if (changed) {
+      editorRef.current?.refresh();
+      void checkCircuit();
+    }
+  }, [doc, checkCircuit]);
+
   // Whatever brings a closed circuit to the canvas — the hierarchy tree, the
   // tab strip, a double-click into an instance, the scope bar's way back —
   // reopens its tab.
@@ -3065,6 +3094,7 @@ export default function App() {
                     filePath={filePath}
                     onEdit={() => editorRef.current?.refresh()}
                     onOpenCircuit={onOpenSubcircuit}
+                    onLocatePin={(compId, pin) => editorRef.current?.highlightPin(compId, pin)}
                     onNotify={toast}
                     focusField={inspectorFocus}
                     onFocusHandled={() => setInspectorFocus(null)}
@@ -3268,6 +3298,7 @@ export default function App() {
         checking={problemsChecking}
         onClose={() => setProblemsOpen(false)}
         onRecheck={() => void checkCircuit()}
+        onFixSafeTunnels={fixSafeTunnelWidths}
         onLocate={(err) => {
           setProblemsOpen(false);
           locateLoadError(err);

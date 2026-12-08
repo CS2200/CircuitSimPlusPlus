@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { LoadError } from "../ipc/types";
 import type { CircuitDocument } from "../model/document";
 import { loadErrorWhere } from "../lib/loadErrorWhere";
+import { safeTunnelWidthTarget, tunnelProblems } from "../editor/tunnels";
 
 /**
  * “Check circuit” results (the editor's Problems panel). The load banner shows
@@ -17,6 +18,7 @@ export default function ProblemsPanel({
   onClose,
   onRecheck,
   onLocate,
+  onFixSafeTunnels,
 }: {
   open: boolean;
   doc: CircuitDocument;
@@ -25,6 +27,8 @@ export default function ProblemsPanel({
   onClose: () => void;
   onRecheck: () => void;
   onLocate: (err: LoadError) => void;
+  /** Apply the unanimous local width to every safe tunnel group. */
+  onFixSafeTunnels?: () => void;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -39,6 +43,14 @@ export default function ProblemsPanel({
   }, [open, onClose]);
 
   if (!open) return null;
+  const safeTunnelFixes = doc.circuits.reduce(
+    (n, circuit) =>
+      n +
+      tunnelProblems(circuit, doc.circuits).filter(
+        (problem) => safeTunnelWidthTarget(problem) !== null,
+      ).length,
+    0,
+  );
   return (
     <div
       className="help-overlay"
@@ -88,6 +100,11 @@ export default function ProblemsPanel({
           )}
         </section>
         <div className="settings-foot">
+          {onFixSafeTunnels !== undefined && safeTunnelFixes > 0 && (
+            <button onClick={onFixSafeTunnels}>
+              Fix {safeTunnelFixes} safe tunnel width{safeTunnelFixes === 1 ? "" : "s"}
+            </button>
+          )}
           <button onClick={onRecheck} disabled={checking}>
             Recheck
           </button>

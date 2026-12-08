@@ -32,6 +32,8 @@ export const PREF_AUTOSAVE = "csx.autosave";
 export const PREF_AUTOSAVE_FILE = "csx.autosave.file";
 /** Live value readouts on parts (UI_OVERHAUL §25) — on by default. */
 export const PREF_SHOW_VALUES = "csx.showValues";
+/** Reveal generated tunnel net-side wiring (View ▸ Show tunnel wiring). */
+export const PREF_TUNNEL_WIRING = "csx.tunnelWiring";
 /** Frame-rate overlay in the canvas corner —
  *  off by default. */
 export const PREF_SHOW_PERF = "csx.showPerf";

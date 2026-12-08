@@ -63,7 +63,11 @@ itself better.
   declared widths are consistent but whose local leads reach different-width
   pins now flashes the port(s) that disagree, marks the rest of the group
   yellow, shows the same width-mismatch popup, names the connected pin in the
-  Inspector, and lists the exact port in Check Circuit.
+  Inspector, and lists the exact port in Check Circuit. The diagnosis follows
+  join chains, the Inspector can resize a whole group in one step, Check
+  Circuit can bulk-fix groups whose local leads agree, and “Show other end”
+  highlights the connected pin. The View ▸ Show tunnel wiring toggle is
+  remembered.
 - **A pasted/cut copy reconnects coincident pins on drop**, exactly like a part
   placed from the palette.
 - **Subcircuit halts, watches, timing and reset** resolve against the active

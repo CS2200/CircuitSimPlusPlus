@@ -32,7 +32,7 @@ import Select from "./Select";
 import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
-import { tunnelLabel, tunnelProblems } from "../editor/tunnels";
+import { safeTunnelWidthTarget, tunnelLabel, tunnelProblems } from "../editor/tunnels";
 
 /**
  * Inspector panel (frontend/UI_OVERHAUL.md §3): the component editor,
@@ -98,6 +98,7 @@ export default function InspectorPanel({
   onEdit,
   onNotify,
   onOpenCircuit,
+  onLocatePin,
   focusField = null,
   onFocusHandled,
 }: {
@@ -126,6 +127,8 @@ export default function InspectorPanel({
   onNotify?: (message: string) => void;
   /** Open a subcircuit definition sheet (the panel's way into an instance, §80). */
   onOpenCircuit?: (name: string) => void;
+  /** Flash the pin at the other end of a tunnel connection. */
+  onLocatePin?: (compId: string, pin: string) => void;
   /** Attr key to focus on the next render (double-click a constant, §53). */
   focusField?: string | null;
   onFocusHandled?: () => void;
@@ -419,6 +422,21 @@ export default function InspectorPanel({
     commit({ namePos: side === "N" ? null : side }, "namePos");
   };
   const commitAttr = (key: string, value: unknown) => {
+    // A tunnel group is one width. Editing any port's bitsize applies to the
+    // whole group in one undo step, so the Inspector cannot create the mismatch
+    // the canvas then has to warn about.
+    if (
+      comp.type === "wiring.tunnel" &&
+      key === "bitsize" &&
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      tunnelLabel(comp) !== ""
+    ) {
+      const label = tunnelLabel(comp);
+      const changed = doc.setTunnelGroupBitsize(circuitIdx, label, value);
+      if (changed) onEdit();
+      return;
+    }
     if ((comp.attrs ?? {})[key] === value) return;
     if (value === null && !(key in (comp.attrs ?? {}))) return; // already absent
     commit({ attrs: withoutNulls({ ...(comp.attrs ?? {}), [key]: value }) }, `attr:${key}`);
@@ -477,13 +495,12 @@ export default function InspectorPanel({
   // If every connected local pin agrees (e.g. all 32-bit), the useful fix is to
   // move the tunnel group to THAT width. With mixed local widths, fall back to
   // the group's declared majority and let the student fix the odd part.
-  const tunnelLocalWidths = [
-    ...new Set(
-      tunnelWidthIssue?.widths?.flatMap((w) => (w.localBits === undefined ? [] : [w.localBits])) ??
-        [],
-    ),
-  ];
-  const tunnelTarget = tunnelLocalWidths.length === 1 ? tunnelLocalWidths[0] : undefined;
+  const tunnelTarget =
+    tunnelWidthIssue !== undefined ? safeTunnelWidthTarget(tunnelWidthIssue) : null;
+  const selectedPortWidths = tunnelWidthIssue?.widths?.find((w) => w.compId === comp.id);
+  const mismatchedLocalPins = (selectedPortWidths?.localPins ?? []).filter(
+    (p) => tunnelWidthIssue?.expected !== undefined && p.bits !== tunnelWidthIssue.expected,
+  );
 
   const unnamed =
     ADDRESSABLE.has(comp.type) && comp.type !== "wiring.probe" && (comp.name ?? "") === "";
@@ -696,6 +713,20 @@ export default function InspectorPanel({
           ⚠ {problem.message}
         </p>
       ))}
+      {mismatchedLocalPins.length > 0 && onLocatePin !== undefined && (
+        <div className="inspector-buttons inspector-buttons-full">
+          {mismatchedLocalPins.map((pin) => (
+            <button
+              key={`${pin.compId}:${pin.pin}`}
+              className="secondary"
+              title="Highlight the pin at the other end of this connection"
+              onClick={() => onLocatePin(pin.compId, pin.pin)}
+            >
+              Show {pin.compId}.{pin.pin} ({pin.bits}-bit)
+            </button>
+          ))}
+        </div>
+      )}
       {tunnelWidthIssue?.expected !== undefined && tunnelWidthIssue.widths !== undefined && (
         <button
           className="secondary"

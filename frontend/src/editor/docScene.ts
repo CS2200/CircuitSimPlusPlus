@@ -909,6 +909,11 @@ export interface SceneOverlay {
    * tunnel group individually.
    */
   revealGeneratedWires?: boolean;
+  /**
+   * A specific pin to flash (Inspector “Show c320.b” for a tunnel width
+   * mismatch), so the student can see the other end of the bad connection.
+   */
+  pinSpotlight?: { compId: string; pin: string } | null;
 }
 
 const CELL = 8;
@@ -2998,6 +3003,28 @@ export class DocScene {
             weight: 700,
           });
         }
+      }
+    }
+
+    // “Show other end” (Inspector tunnel width warning): a flashing ring and
+    // pin name on the connected comparator/register pin.
+    if (overlay.pinSpotlight !== null && overlay.pinSpotlight !== undefined) {
+      const spot = overlay.pinSpotlight;
+      const pin = this.layouts.get(spot.compId)?.pins.find((p) => p.name === spot.pin);
+      if (pin !== undefined) {
+        const t = overlay.now;
+        const on = t === undefined ? true : Math.floor(t / 120) % 2 === 0;
+        renderer.drawPath(circlePath(pin.x, pin.y, PIN_R * (on ? 2.2 : 1.7)), {
+          stroke: theme.accent,
+          lineWidth: 0.16,
+          alpha: on ? 1 : 0.35,
+        });
+        renderer.drawText(pin.x, pin.y - 1.15, pin.name, {
+          color: theme.accent,
+          size: 0.72,
+          align: "center",
+        });
+        renderer.flush();
       }
     }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CircuitDocument } from "../model/document";
 import { deriveNets } from "../model/nets";
 import { isPinEndpoint } from "../model/csx";
-import { tunnelProblems } from "./tunnels";
+import { safeTunnelWidthTarget, tunnelProblems } from "./tunnels";
 import { compLayout } from "./layout";
 import { pinShown } from "./catalog";
 import type { CsxComponent } from "../model/csx";
@@ -310,6 +310,109 @@ describe("tunnelProblems", () => {
       connectedTo: "wide.out",
     });
     expect(width!.message).toContain("t2 connects to wide.out (4-bit)");
+  });
+
+  it("follows a join chain from the local lead to the pin that disagrees", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "join-width",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              { id: "one", type: "wiring.constant", pos: [0, 0], attrs: { bitsize: 1 } },
+              { id: "wide", type: "wiring.constant", pos: [0, 8], attrs: { bitsize: 4 } },
+              { id: "t1", type: "wiring.tunnel", pos: [8, 0], attrs: { label: "X", bitsize: 1 } },
+              { id: "t2", type: "wiring.tunnel", pos: [8, 6], attrs: { label: "X", bitsize: 1 } },
+            ],
+            wires: [
+              {
+                a: { comp: "t2", pin: "local" },
+                b: { comp: "one", pin: "out" },
+                points: [
+                  [9, 7],
+                  [3, 1],
+                ],
+              },
+              // t1's lead ends free; a branch joins it and reaches the 4-bit pin.
+              {
+                a: { comp: "t1", pin: "local" },
+                b: { free: [9, 13] },
+                points: [
+                  [9, 1],
+                  [9, 13],
+                ],
+              },
+              {
+                a: { comp: "wide", pin: "out" },
+                b: { join: { wire: 1, segment: 0 } },
+                points: [
+                  [3, 9],
+                  [9, 9],
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const width = tunnelProblems(doc.circuit(0), doc.circuits).find(
+      (p) => p.label === "X" && p.expected !== undefined,
+    );
+    expect(width).toMatchObject({ expected: 1, offending: ["t1"] });
+    expect(width!.widths?.find((w) => w.compId === "t1")?.localPins).toContainEqual({
+      compId: "wide",
+      pin: "out",
+      bits: 4,
+    });
+  });
+
+  it("offers a safe bulk width only when every local lead agrees", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "safe-width",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              { id: "wide1", type: "wiring.constant", pos: [0, 0], attrs: { bitsize: 4 } },
+              { id: "wide2", type: "wiring.constant", pos: [0, 6], attrs: { bitsize: 4 } },
+              { id: "t1", type: "wiring.tunnel", pos: [8, 0], attrs: { label: "X", bitsize: 1 } },
+              { id: "t2", type: "wiring.tunnel", pos: [8, 6], attrs: { label: "X", bitsize: 1 } },
+            ],
+            wires: [
+              {
+                a: { comp: "t1", pin: "local" },
+                b: { comp: "wide1", pin: "out" },
+                points: [
+                  [9, 1],
+                  [3, 1],
+                ],
+              },
+              {
+                a: { comp: "t2", pin: "local" },
+                b: { comp: "wide2", pin: "out" },
+                points: [
+                  [9, 7],
+                  [3, 7],
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const width = tunnelProblems(doc.circuit(0), doc.circuits).find(
+      (p) => p.label === "X" && p.expected !== undefined,
+    );
+    expect(width?.offending).toEqual(["t1", "t2"]);
+    expect(safeTunnelWidthTarget(width!)).toBe(4);
   });
 
   it("flags only the port that disagrees with the group's majority width", () => {
