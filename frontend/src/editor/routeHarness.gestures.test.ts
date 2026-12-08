@@ -306,7 +306,7 @@ describe("gesture zoo — confused & mistaken", () => {
       click(`${not}.in`),
       { kind: "selectAll" },
       { kind: "copy" },
-      { kind: "paste" },
+      { kind: "paste", at: { x: 50, y: 30 } },
     ]);
   });
 
@@ -318,7 +318,7 @@ describe("gesture zoo — confused & mistaken", () => {
       click(`${not}.in`),
       { kind: "selectAll" },
       { kind: "cut" },
-      { kind: "paste" },
+      { kind: "paste", at: { x: 50, y: 30 } },
     ]);
   });
 
@@ -538,7 +538,7 @@ describe("gesture zoo — structural commands don't corrupt geometry", () => {
       click(`${not}.in`),
       { kind: "selectAll" },
       { kind: "copy" },
-      { kind: "paste" },
+      { kind: "paste", at: { x: 50, y: 30 } },
     ]);
     expect(h.doc.validateStructure()).toEqual([]);
   });

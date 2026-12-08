@@ -275,7 +275,7 @@ export type HarnessStep =
   | { kind: "delete" }
   | { kind: "copy" }
   | { kind: "cut" }
-  | { kind: "paste" }
+  | { kind: "paste"; at?: PointRef }
   | { kind: "selectAll" }
   | {
       kind: "startPlacing";
@@ -355,7 +355,11 @@ export function applyStep(h: Harness, s: HarnessStep): void {
       h.tool.cut();
       break;
     case "paste":
+      // A paste is a ghost until dropped. The script can position it with `at`;
+      // otherwise it uses the tool's last pointer, like the real keypress.
+      if (s.at !== undefined) h.tool.move(resolvePoint(h, s.at));
       h.tool.paste();
+      h.tool.finishPaste();
       break;
     case "selectAll":
       h.tool.selectAll();

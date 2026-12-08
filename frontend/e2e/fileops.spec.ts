@@ -447,3 +447,41 @@ test("File → Export view as PNG… downloads the canvas as a real PNG", async 
   expect([...bytes.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   expect(bytes.subarray(12, 16).toString("latin1")).toBe("IHDR");
 });
+
+test("Paste follows the pointer and only drops on click; Esc cancels", async ({ page }) => {
+  await page.goto("/");
+  await placeAndGate(page);
+  const first = (await doc(page)).circuits[0].components[0];
+  // The placed gate stays selected, so Ctrl+C copies it.
+  await page.keyboard.press("Control+c");
+
+  // Move over the canvas first: the paste ghost starts under the pointer.
+  const box = await page.locator("canvas.circuit-canvas").boundingBox();
+  if (box === null) throw new Error("canvas not visible");
+  const start = { x: box.x + box.width / 2 + 100, y: box.y + box.height / 2 - 40 };
+  await page.mouse.move(start.x, start.y);
+  await page.keyboard.press("Control+v");
+
+  // Nothing is inserted (or reconnected) while the ghost is pending.
+  expect((await doc(page)).circuits[0].components).toHaveLength(1);
+  await expect(page.locator(".app-statusbar")).toContainText("pasting 1 part");
+
+  // Move again — the ghost should follow — then click to drop it there.
+  const drop = { x: box.x + box.width / 2 + 140, y: box.y + box.height / 2 + 20 };
+  await page.mouse.move(drop.x, drop.y);
+  await page.mouse.click(drop.x, drop.y);
+  await expect
+    .poll(async () => (await doc(page)).circuits[0].components.length, { message: "paste dropped" })
+    .toBe(2);
+  const pasted = (await doc(page)).circuits[0].components[1];
+  expect(pasted.pos[0]).toBeGreaterThan(first.pos[0]);
+  expect(pasted.pos[1]).toBeGreaterThan(first.pos[1]);
+
+  // A second pending paste can be abandoned without touching the document.
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(page.locator(".app-statusbar")).toContainText("pasting 1 part");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".app-statusbar")).not.toContainText("pasting");
+  expect((await doc(page)).circuits[0].components).toHaveLength(2);
+});

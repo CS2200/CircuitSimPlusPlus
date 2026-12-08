@@ -46,6 +46,8 @@ export interface EditorStatus {
   placing: string | null;
   /** Full placement seed (see `placementKey` in tools.ts) for palette highlighting. */
   placingKey: string | null;
+  /** Parts waiting to be dropped by a paste ghost, or null. */
+  pasting: number | null;
   /** True while a wire is being drawn (UI: the status bar says how to finish). */
   wiring: boolean;
   busy: boolean;
@@ -439,6 +441,7 @@ export default forwardRef<
       dirty: doc.dirty,
       placing: tool.placingType,
       placingKey: tool.placingKey,
+      pasting: tool.pastingCount,
       wiring: tool.isWiring,
       busy: tool.isBusy,
       canUndo: doc.canUndo,
@@ -481,6 +484,7 @@ export default forwardRef<
       else if (mod && e.key.toLowerCase() === "v") tool.paste();
       else if (mod && e.key.toLowerCase() === "a") tool.selectAll();
       else if (e.key === "Enter" && tool.isWiring) tool.finishFree();
+      else if (e.key === "Enter" && tool.isPasting) tool.finishPaste();
       else if (e.key === "Escape") tool.cancel();
       else if (e.key === "Delete" || e.key === "Backspace") tool.deleteSelection();
       else if (e.key.toLowerCase() === "r" && !mod) tool.rotateSelection();

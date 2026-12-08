@@ -851,12 +851,20 @@ describe("delete / copy / paste / rotate", () => {
     tool.up(PI());
     tool.selectAll();
     tool.copy();
+    // A paste is a ghost until dropped. Point it one grid unit right/below the
+    // copied group's centre (the group spans x 10..23, y 10..13).
+    tool.move({ x: 17, y: 12 });
     tool.paste();
+    // The ghost shows exactly where the parts will land; capture that spot and
+    // assert the drop keeps it.
+    const ghostPos = tool.overlay().pasting?.components[0].pos;
+    tool.finishPaste();
     const circuit = doc.circuit(0);
     expect(circuit.components).toHaveLength(4);
     expect(circuit.wires).toHaveLength(2);
     const pasted = circuit.components.slice(2);
-    expect(pasted[0].pos).toEqual([11, 11]); // offset +1
+    expect(pasted[0].pos).toEqual(ghostPos); // drops under the pointer ghost
+    expect(pasted[0].pos).not.toEqual([10, 10]); // and is offset from the copy
     expect(sel.components.has(pasted[0].id)).toBe(true);
     // pasted wire references the pasted components, not the originals
     expect(circuit.wires[1].a).toEqual({ comp: pasted[0].id, pin: "out" });

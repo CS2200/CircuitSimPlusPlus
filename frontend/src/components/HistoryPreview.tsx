@@ -19,6 +19,7 @@ const IDLE_OVERLAY: SceneOverlay = {
   hoverHit: null,
   wireInProgress: null,
   placing: null,
+  pasting: null,
   boxRect: null,
   wireInfo: null,
 };

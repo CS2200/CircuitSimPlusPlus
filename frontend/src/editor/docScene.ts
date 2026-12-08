@@ -866,6 +866,14 @@ export interface SceneOverlay {
     rot: CsxComponent["rot"];
     attrs?: Record<string, unknown>;
   } | null;
+  /**
+   * A pending paste: the copied parts (already translated under the pointer)
+   * and their internal wire geometry. Drawn translucent until the drop.
+   */
+  pasting: {
+    components: readonly CsxComponent[];
+    wires: readonly { points: readonly [number, number][] }[];
+  } | null;
   /** Box-select rectangle in progress. */
   boxRect: Rect | null;
   /** Shift-click wire info card: which wire, where to anchor, and which base it reads in. */
@@ -1137,6 +1145,79 @@ function nearestOnPolyline(
   }
   return best ?? { x: target[0][0], y: target[0][1] };
 }
+/**
+ * Draw a translucent ghost of `ghost` — the shape the real part will have —
+ * plus its visible pins. Shared by the palette placement ghost and the pending
+ * paste (which may draw several parts).
+ */
+function drawGhostComponent(
+  renderer: Renderer,
+  theme: Theme,
+  ghost: CsxComponent,
+  circuits: readonly CsxCircuit[],
+): void {
+  const layout = compLayout(ghost, circuits);
+  // Preview the REAL part: the component's silhouette (gate shape or box) plus
+  // its pins — not just the bounding rectangle (UI_OVERHAUL §10).
+  const local = compSize(ghost, circuits);
+  const rot = ghost.rot ?? "E";
+  const gcx = layout.rect.x + layout.rect.w / 2;
+  const gcy = layout.rect.y + layout.rect.h / 2;
+  const shape = gateShape(
+    ghost.type,
+    gcx - local.w / 2,
+    gcy - local.h / 2,
+    local.w,
+    local.h,
+    [],
+    gateInputCount(ghost.attrs ?? {}),
+  );
+  const stroke = { stroke: theme.accent, lineWidth: 0.16 };
+  if (shape !== null) {
+    renderer.drawPath(rotatePath(shape.body, gcx, gcy, rot), {
+      ...stroke,
+      fill: "rgba(91,141,239,0.10)",
+    });
+    for (const extra of shape.extra) {
+      renderer.drawPath(rotatePath(extra, gcx, gcy, rot), stroke);
+    }
+    if (shape.outBubble !== null) {
+      const b = rotPt(shape.outBubble.x, shape.outBubble.y, gcx, gcy, rot);
+      renderer.drawPath(circlePath(b.x, b.y, BUBBLE_R), stroke);
+    }
+  } else if (ghost.type === "wiring.splitter") {
+    // Match the placed body: the probe's silhouette is its hexagon, a memory
+    // part is a chip, and the splitter is a bus rail (UI_OVERHAUL §50).
+    const { rail, taps } = splitterPaths(layout, rot);
+    renderer.drawPath(rail, { ...stroke, lineWidth: 0.22 });
+    renderer.drawPath(taps, { ...stroke, lineWidth: 0.14 });
+  } else {
+    // Match the placed body exactly — an output pin's stadium included
+    // (UI_OVERHAUL §55).
+    const outPin = ghost.type === "wiring.pin" && ghost.attrs?.isOutput === true;
+    const tunnelLocal =
+      ghost.type === "wiring.tunnel" ? layout.pins.find((p) => p.name === "local") : undefined;
+    const body =
+      tunnelLocal !== undefined
+        ? tunnelTagPath({ x: tunnelLocal.x, y: tunnelLocal.y }, rot, 2.2, 1.1)
+        : ghost.type === "wiring.probe"
+          ? probePath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
+          : ghost.type === "mem.ram" || ghost.type === "mem.rom"
+            ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
+            : pinBodyPath(layout.rect, outPin);
+    renderer.drawPath(body, {
+      ...stroke,
+      fill: "rgba(91,141,239,0.10)",
+    });
+  }
+  renderer.flush();
+  renderer.drawDots(
+    layout.pins.filter((p) => pinShown(ghost, p.name)).map((p) => ({ x: p.x, y: p.y })),
+    PIN_R,
+    theme.accent,
+  );
+}
+
 export class DocScene {
   private circuitIdx = -1;
   private revision = -1;
@@ -3016,6 +3097,24 @@ export class DocScene {
       });
       renderer.flush();
     }
+    if (overlay.pasting !== null) {
+      // The copied group's own wires, then its parts over them — the same layer
+      // order the real document uses.
+      for (const w of overlay.pasting.wires) {
+        if (w.points.length < 2) continue;
+        renderer.drawPath(
+          roundedPath(
+            w.points.map(([x, y]) => ({ x, y })),
+            WIRE_RADIUS,
+          ),
+          { stroke: theme.accent, lineWidth: WIRE_W },
+        );
+      }
+      renderer.flush();
+      for (const comp of overlay.pasting.components) {
+        drawGhostComponent(renderer, theme, comp, this.circuits);
+      }
+    }
     if (overlay.placing !== null) {
       const ghost: CsxComponent = {
         id: "$ghost",
@@ -3024,70 +3123,7 @@ export class DocScene {
         rot: overlay.placing.rot ?? "E",
         ...(overlay.placing.attrs !== undefined && { attrs: overlay.placing.attrs }),
       };
-      const layout = compLayout(ghost, this.circuits);
-      // Preview the REAL part: the component's silhouette (gate shape or
-      // box) plus its pins — not just the bounding rectangle (UI_OVERHAUL §10).
-      const local = compSize(ghost, this.circuits);
-      const rot = ghost.rot ?? "E";
-      const gcx = layout.rect.x + layout.rect.w / 2;
-      const gcy = layout.rect.y + layout.rect.h / 2;
-      const shape = gateShape(
-        ghost.type,
-        gcx - local.w / 2,
-        gcy - local.h / 2,
-        local.w,
-        local.h,
-        [],
-        gateInputCount(ghost.attrs ?? {}),
-      );
-      const stroke = { stroke: theme.accent, lineWidth: 0.16 };
-      if (shape !== null) {
-        renderer.drawPath(rotatePath(shape.body, gcx, gcy, rot), {
-          ...stroke,
-          fill: "rgba(91,141,239,0.10)",
-        });
-        for (const extra of shape.extra) {
-          renderer.drawPath(rotatePath(extra, gcx, gcy, rot), stroke);
-        }
-        if (shape.outBubble !== null) {
-          const b = rotPt(shape.outBubble.x, shape.outBubble.y, gcx, gcy, rot);
-          renderer.drawPath(circlePath(b.x, b.y, BUBBLE_R), stroke);
-        }
-      } else {
-        // Match the placed body: the probe's silhouette is its hexagon, a memory
-        // part is a chip, and the splitter is a bus rail (UI_OVERHAUL §50).
-        if (ghost.type === "wiring.splitter") {
-          const { rail, taps } = splitterPaths(layout, rot);
-          renderer.drawPath(rail, { ...stroke, lineWidth: 0.22 });
-          renderer.drawPath(taps, { ...stroke, lineWidth: 0.14 });
-        } else {
-          // Match the placed body exactly — an output pin's stadium included
-          // (UI_OVERHAUL §55).
-          const outPin = ghost.type === "wiring.pin" && ghost.attrs?.isOutput === true;
-          const ghostLocal =
-            ghost.type === "wiring.tunnel"
-              ? layout.pins.find((p) => p.name === "local")
-              : undefined;
-          const body =
-            ghostLocal !== undefined
-              ? tunnelTagPath({ x: ghostLocal.x, y: ghostLocal.y }, rot, 2.2, 1.1)
-              : ghost.type === "wiring.probe"
-                ? probePath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
-                : ghost.type === "mem.ram" || ghost.type === "mem.rom"
-                  ? chipPath(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h)
-                  : pinBodyPath(layout.rect, outPin);
-          renderer.drawPath(body, {
-            ...stroke,
-            fill: "rgba(91,141,239,0.10)",
-          });
-        }
-      }
-      renderer.flush();
-      renderer.drawDots(
-        layout.pins.filter((p) => pinShown(ghost, p.name)).map((p) => ({ x: p.x, y: p.y })),
-        PIN_R,
-        theme.accent,
-      );
+      drawGhostComponent(renderer, theme, ghost, this.circuits);
     }
     if (overlay.boxRect !== null) {
       const r = overlay.boxRect;

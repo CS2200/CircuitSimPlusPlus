@@ -169,7 +169,11 @@ describe("routeHarness — gesture replay", () => {
       { kind: "click", at: { x: 17, y: 12 } }, // junction onto wire 0
     ]);
     expect(h.wires()).toHaveLength(2);
-    runScript(h, [{ kind: "selectAll" }, { kind: "copy" }, { kind: "paste" }]);
+    runScript(h, [
+      { kind: "selectAll" },
+      { kind: "copy" },
+      { kind: "paste", at: { x: 50, y: 30 } },
+    ]);
     // Original wires 0,1; the paste lands at 2,3. The pasted branch must
     // junction onto the PASTED trunk (2), never the original (0).
     const wires = h.wires();

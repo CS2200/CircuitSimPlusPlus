@@ -3257,3 +3257,28 @@ Clearing a wire's **Name** already turned a tunnel back into a plain wire, but
 the only way to do it was to know that an empty Name field meant “no tunnel.”
 The wire Inspector now shows a **Make plain wire** button whenever the wire is
 named; it clears the name through the same `setWireName` path (one undo step).
+
+## 118. Paste follows the pointer, then drops on release (2026-12-08)
+
+Ctrl+V used to insert the copy immediately at a fixed (+1, +1) offset. That
+made the pasted part land beside the pointer, and any carried/control wiring
+reconnected before the user could place it.
+
+A paste is now a **pending ghost**:
+
+- The copied group is centered under the pointer and drawn translucently with
+  its fully-internal wires; the source selection is cleared, and nothing is
+  inserted or reconnected yet.
+- Moving the pointer (or dragging) moves the ghost. A click/release drops it at
+  that exact spot as **one undo step**, then selects the new parts. `Enter` drops
+  it where it is; `Esc`/right-click abandons it without touching the document.
+- Only wires wholly inside the clipboard are previewed. A control wire or an
+  explicitly selected wire that reaches outside the clipboard is re-routed on
+  drop, so drawing its old translated route would promise geometry the paste
+  does not keep.
+- With no known pointer, the old (+1, +1) offset still seeds the ghost.
+
+**Acceptance:** `tools.test.ts` checks the ghost position equals the dropped
+position; `routeHarness` drives paste-then-drop and the fuzz corpus keeps
+passing; `fileops.spec.ts` checks Ctrl+V inserts nothing before the click,
+drops under the pointer, and Esc cancels. Frontend lint / unit / e2e/build green.

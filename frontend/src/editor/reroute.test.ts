@@ -255,8 +255,23 @@ describe("wire midpoints — maintenance across edits", () => {
     const h = twoGates();
     withMidpoint(h);
     expect(h.wires()[0].midpoints).toEqual([[16, 4]]);
-    runScript(h, [{ kind: "selectAll" }, { kind: "copy" }, { kind: "paste" }]);
-    expect(h.wires()[1].midpoints).toEqual([[17, 5]]); // paste offset +1, +1
+    const [and, not] = h.ids;
+    const rects = [and, not].map(
+      (id) =>
+        compLayout(
+          h.circuit().components.find((c) => c.id === id)!,
+          h.doc.circuits,
+        ).rect,
+    );
+    const cx = (Math.min(...rects.map((r) => r.x)) + Math.max(...rects.map((r) => r.x + r.w))) / 2;
+    const cy = (Math.min(...rects.map((r) => r.y)) + Math.max(...rects.map((r) => r.y + r.h))) / 2;
+    // The paste ghost centres the clipboard under the pointer; ask for a drop
+    // one grid unit right/below the original so this test pins the translation.
+    const at = { x: Math.round(cx + 1), y: Math.round(cy + 1) };
+    const dx = Math.round(Math.round(at.x) - cx);
+    const dy = Math.round(Math.round(at.y) - cy);
+    runScript(h, [{ kind: "selectAll" }, { kind: "copy" }, { kind: "paste", at }]);
+    expect(h.wires()[1].midpoints).toEqual([[16 + dx, 4 + dy]]);
   });
 
   it("offsets midpoints when a whole wire translates with both parts", () => {

@@ -230,7 +230,7 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     rows: [
       ["R", "rotate selection / ghost (clockwise)"],
       ["← ↑ → ↓", "point the selection / ghost (W / N / E / S)"],
-      ["Ctrl+C / Ctrl+X / Ctrl+V", "copy / cut / paste"],
+      ["Ctrl+C / Ctrl+X / Ctrl+V", "copy / cut / paste (follows the pointer)"],
       ["Ctrl+A", "select all"],
       ["Shift+click palette", "place many (Esc to stop)"],
       ["Esc / right-click", "cancel wiring / placement"],
@@ -3004,6 +3004,12 @@ export default function App() {
         )}
         {status?.placing && (
           <span>placing {status.placing} — click to drop, R rotate, Esc cancel</span>
+        )}
+        {status?.pasting != null && (
+          <span>
+            pasting {status.pasting} part{status.pasting === 1 ? "" : "s"} — move to position, click
+            or Enter to drop, Esc cancel
+          </span>
         )}
         {status?.wiring && (
           <span>wiring — click a pin to finish, click to plant a bend, Esc cancel</span>

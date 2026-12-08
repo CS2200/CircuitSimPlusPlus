@@ -74,7 +74,7 @@ Execute in order. U9 (mock core) comes before anything that needs a running simu
 
 **Spec:** DESIGN.md §7.1. **Depends on:** U2
 
-- Palette drag-drop; place/rotate (R key); wire routing with click-placed bends; junction on drop-onto-wire (dot); drag components with wires attached (routes stretch); multi-select (box + shift); copy/paste; delete semantics per §5.2 (junction dependents).
+- Palette drag-drop; place/rotate (R key); wire routing with click-placed bends; junction on drop-onto-wire (dot); drag components with wires attached (routes stretch); multi-select (box + shift); copy/paste (the paste ghost follows the pointer until a click/Enter); delete semantics per §5.2 (junction dependents).
 - Keyboard map documented in-app (help overlay).
 
 **Done when:** Playwright interaction suite green: place, wire, junction, drag, delete-branch, undo-all.

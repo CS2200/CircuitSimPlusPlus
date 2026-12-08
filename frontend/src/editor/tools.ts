@@ -291,6 +291,16 @@ const PASTE_OFFSET = 1;
  */
 const RELEASE_PIN_TOL = 1;
 
+/** The clipboard payload. `externalJoins` is keyed by clipboard-wire index. */
+type PasteBuffer = {
+  components: CsxComponent[];
+  wires: CsxWire[];
+  defaults: ClipboardDefault[];
+  externalJoins: Map<number, { a?: number; b?: number }>;
+  /** Circuit the clipboard was taken from; outside refs only make sense there. */
+  sourceCircuit: number;
+};
+
 /**
  * Body top-left for a placement whose CENTER sits at `pos` (UI_OVERHAUL §10):
  * the ghost follows the cursor under its middle — like the palette drag-drop
@@ -394,14 +404,15 @@ export class ToolMachine {
    * from a deliberate drag that happens to end back near where it began.
    */
   private pressMaxDist = 0;
-  private clipboard: {
-    components: CsxComponent[];
-    wires: CsxWire[];
-    defaults: ClipboardDefault[];
-    externalJoins: Map<number, { a?: number; b?: number }>;
-    /** Circuit the clipboard was taken from; outside refs only make sense there. */
-    sourceCircuit: number;
-  } | null = null;
+  /** The pointer's last world position (paste drops under the mouse). */
+  private lastPointer: Vec2 | null = null;
+  private clipboard: PasteBuffer | null = null;
+  /**
+   * A paste waiting to be dropped: the clipboard payload plus the translation
+   * currently under the pointer. Nothing is inserted into the document (and
+   * nothing reconnects) until the click/release.
+   */
+  private pasting: (PasteBuffer & { offset: Vec2; center: Vec2 }) | null = null;
   /** Fired when a component is double-clicked (opens the right-dock Inspector). */
   onEditComponent?: (compId: string, focusField?: string) => void;
   /** Fired by Shift+click on a clock: step the simulation one tick (§47). */
@@ -441,15 +452,17 @@ export class ToolMachine {
     this.changed();
   }
 
-  /** Esc / right-click: abort wiring, placement, or any in-progress gesture. */
+  /** Esc / right-click: abort wiring, placement, a pending paste, or any gesture. */
   cancel(): void {
     const any =
       this.wiring !== null ||
       this.placing !== null ||
+      this.pasting !== null ||
       this.drag.kind !== "idle" ||
       this.wireInfo !== null;
     this.wiring = null;
     this.placing = null;
+    this.pasting = null;
     this.drag = { kind: "idle" };
     this.wireInfo = null;
     this.pressStart = null;
@@ -514,11 +527,17 @@ export class ToolMachine {
   // ---- pointer input ----
 
   down(world: Vec2, info: PointerInfo): void {
+    this.lastPointer = world;
     if (info.button === 2) {
       // Idle right-click on a subcircuit instance opens its definition.
       // Otherwise right-click is the universal cancel — and, with nothing in
       // progress to cancel, it opens the canvas context menu (§75).
-      if (this.placing === null && this.wiring === null && this.drag.kind === "idle") {
+      if (
+        this.pasting === null &&
+        this.placing === null &&
+        this.wiring === null &&
+        this.drag.kind === "idle"
+      ) {
         const hit = this.scene.pickComponent(world);
         if (hit !== null) {
           const comp = this.doc
@@ -537,6 +556,14 @@ export class ToolMachine {
       return;
     }
     if (info.button !== 0) return;
+    if (this.pasting !== null) {
+      // The press only repositions the ghost; the release drops it. Swallow the
+      // press so it cannot also start a selection/drag underneath the paste.
+      const offset = this.pasteOffsetAt(world, this.pasting.center);
+      this.pasting = { ...this.pasting, offset };
+      this.changed();
+      return;
+    }
     // any fresh gesture dismisses the wire info card
     this.wireInfo = null;
     // Track this press: a press that sweeps (before releasing) is a drag.
@@ -781,7 +808,7 @@ export class ToolMachine {
    * true when the press was consumed.
    */
   tickClockAt(world: Vec2): boolean {
-    if (this.placing !== null || this.wiring !== null) return false;
+    if (this.pasting !== null || this.placing !== null || this.wiring !== null) return false;
     const hit = this.scene.pickComponent(world);
     if (hit === null) return false;
     const comp = this.doc.circuit(this.circuitIdx()).components.find((x) => x.id === hit.compId);
@@ -791,6 +818,15 @@ export class ToolMachine {
   }
 
   move(world: Vec2): void {
+    this.lastPointer = world;
+    if (this.pasting !== null) {
+      const offset = this.pasteOffsetAt(world, this.pasting.center);
+      if (offset.x !== this.pasting.offset.x || offset.y !== this.pasting.offset.y) {
+        this.pasting = { ...this.pasting, offset };
+        this.changed();
+      }
+      return;
+    }
     this.hover(world);
     // Drag-vs-click: remember whether this press has travelled far enough to
     // count as a drag (drives drag-wiring on release).
@@ -1018,6 +1054,18 @@ export class ToolMachine {
 
   up(info: PointerInfo, world?: Vec2): void {
     if (info.button !== 0) return;
+    if (world !== undefined) this.lastPointer = world;
+    if (this.pasting !== null) {
+      if (world !== undefined) {
+        this.pasting = { ...this.pasting, offset: this.pasteOffsetAt(world, this.pasting.center) };
+      }
+      this.pressStart = null;
+      this.pressSwept = false;
+      this.pressMaxDist = 0;
+      this.pressWireIdx = null;
+      this.commitPaste();
+      return;
+    }
     if (this.pressButton !== null) {
       // Release the momentary button. If it never became a drag, the same
       // press/up is just the button gesture.
@@ -1318,6 +1366,15 @@ export class ToolMachine {
   }
 
   hover(world: Vec2): void {
+    this.lastPointer = world;
+    if (this.pasting !== null) {
+      const offset = this.pasteOffsetAt(world, this.pasting.center);
+      if (offset.x !== this.pasting.offset.x || offset.y !== this.pasting.offset.y) {
+        this.pasting = { ...this.pasting, offset };
+        this.changed();
+      }
+      return;
+    }
     if (this.placing !== null) {
       this.placing = { ...this.placing, pos: world };
       this.hoverWarning = null;
@@ -1373,6 +1430,7 @@ export class ToolMachine {
    * is edited inline by typing (App handles it).
    */
   doubleClick(world: Vec2): void {
+    if (this.pasting !== null) return;
     const comp = this.scene.pickComponent(world);
     if (comp === null) return;
     this.selection.set([comp.compId], []);
@@ -1518,19 +1576,69 @@ export class ToolMachine {
     this.changed();
   }
 
+  /**
+   * Begin a paste: the copied group follows the pointer as a ghost until a
+   * click/release drops it. Nothing is inserted or reconnected while it moves,
+   * so the user positions it before the document settles.
+   */
   paste(): void {
     if (this.clipboard === null || this.clipboard.components.length === 0) return;
-    this.wiring = null; // fresh geometry under an in-progress wire invalidates it
-    const { components, wires, defaults, externalJoins, sourceCircuit } = this.clipboard;
-    // One undo step for the paste and the default control wiring it reconnects
-    // (the same rule as placement: `applyPasteDefaults` explains the intent).
+    this.cancel();
+    this.selection.clear();
+    const pointer = this.lastPointer;
+    const center = this.clipboardCenter();
+    this.pasting = {
+      ...this.clipboard,
+      center,
+      offset:
+        pointer === null
+          ? { x: PASTE_OFFSET, y: PASTE_OFFSET }
+          : this.pasteOffsetAt(pointer, center),
+    };
+    this.changed();
+  }
+
+  /** Bounding-box centre of the clipboard's parts (computed once per paste). */
+  private clipboardCenter(): Vec2 {
+    const comps = this.clipboard?.components;
+    if (comps === undefined || comps.length === 0) return { x: 0, y: 0 };
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const comp of comps) {
+      const r = compLayout(comp, this.doc.circuits).rect;
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.w);
+      maxY = Math.max(maxY, r.y + r.h);
+    }
+    if (!Number.isFinite(minX)) return { x: 0, y: 0 };
+    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  }
+
+  /** Translation that puts the clipboard's bounding-box centre under `pointer`. */
+  private pasteOffsetAt(pointer: Vec2, center: Vec2): Vec2 {
+    // Whole grid units: pasted positions are integers.
+    return {
+      x: Math.round(Math.round(pointer.x) - center.x),
+      y: Math.round(Math.round(pointer.y) - center.y),
+    };
+  }
+
+  /** Drop the pending paste at its current translation (one undo step). */
+  private commitPaste(): void {
+    const p = this.pasting;
+    if (p === null) return;
+    const { components, wires, defaults, externalJoins, sourceCircuit, offset } = p;
+    this.pasting = null;
     const key = `paste:${nextPlaceSeq()}`;
     const sameCircuit = this.circuitIdx() === sourceCircuit;
     const pasted = this.doc.paste(
       this.circuitIdx(),
       components,
       wires,
-      { x: PASTE_OFFSET, y: PASTE_OFFSET },
+      offset,
       key,
       externalJoins,
       sameCircuit,
@@ -1563,6 +1671,9 @@ export class ToolMachine {
   // ---- overlay for the renderer ----
 
   overlay(): SceneOverlay {
+    const paste = this.pasting;
+    const pasteIds =
+      paste === null ? new Set<string>() : new Set(paste.components.map((c) => c.id));
     return {
       hoverHit: this.hoverHit,
       bubbleHover: this.hoverBubble,
@@ -1573,6 +1684,30 @@ export class ToolMachine {
         this.placing === null
           ? null
           : { ...this.placing, pos: placementBodyPos(this.placing, this.doc.circuits) },
+      pasting:
+        paste === null
+          ? null
+          : {
+              components: paste.components.map((c) => ({
+                ...c,
+                pos: [c.pos[0] + paste.offset.x, c.pos[1] + paste.offset.y] as [number, number],
+              })),
+              // Only fully-internal wires can be previewed faithfully. A control
+              // or explicitly-copied wire that reaches outside the clipboard is
+              // re-routed at drop, so showing its old translated route would
+              // promise geometry the paste does not keep.
+              wires: paste.wires.flatMap((w, i) => {
+                if (paste.externalJoins.has(i)) return [];
+                if ([w.a, w.b].some((e) => isPinEndpoint(e) && !pasteIds.has(e.comp))) return [];
+                return [
+                  {
+                    points: w.points.map(
+                      (p) => [p[0] + paste.offset.x, p[1] + paste.offset.y] as [number, number],
+                    ),
+                  },
+                ];
+              }),
+            },
       boxRect: this.drag.kind === "boxing" ? normRect(this.drag.start, this.drag.current) : null,
       wireInfo: this.wireInfo,
       warning: this.hoverWarning,
@@ -1580,11 +1715,17 @@ export class ToolMachine {
   }
 
   get isBusy(): boolean {
-    return this.wiring !== null || this.placing !== null || this.drag.kind !== "idle";
+    return (
+      this.wiring !== null ||
+      this.placing !== null ||
+      this.pasting !== null ||
+      this.drag.kind !== "idle"
+    );
   }
 
   /** CSS cursor for the canvas given the current gesture/hover (UI_OVERHAUL §55). */
   get cursor(): string | undefined {
+    if (this.pasting !== null) return "copy";
     if (this.placing !== null) return "copy";
     if (this.wiring !== null) return "crosshair";
     if (this.drag.kind === "wire-bend") return "grabbing";
@@ -1613,8 +1754,25 @@ export class ToolMachine {
     return this.placing === null ? null : placementKey(this.placing);
   }
 
+  /** How many parts a pending paste will drop, or null when not pasting. */
+  get pastingCount(): number | null {
+    return this.pasting?.components.length ?? null;
+  }
+
   get isWiring(): boolean {
     return this.wiring !== null;
+  }
+
+  /** A paste ghost is waiting to be dropped. */
+  get isPasting(): boolean {
+    return this.pasting !== null;
+  }
+
+  /** Enter while a paste ghost is pending: drop it where it is. */
+  finishPaste(): boolean {
+    if (this.pasting === null) return false;
+    this.commitPaste();
+    return true;
   }
 
   // ---- internals ----
