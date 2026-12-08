@@ -1,0 +1,14 @@
+# Keep the Gradescope build context small. The Dockerfile only needs the Rust
+# workspace, docs, and fixtures; the desktop frontend, cargo target tree, and
+# local tooling are not copied into the builder image.
+.git
+.github
+target
+**/target
+frontend
+**/node_modules
+macos-signing
+test-results
+*.zip
+*.dmg
+*.AppImage
