@@ -28,6 +28,11 @@ git tag v0.4.1 && git push public v0.4.1
 #    https://github.com/CS2200/CircuitSimPlusPlus/releases
 ```
 
+A tag with a prerelease suffix (e.g. `v0.6.0-rc1`) is published as a GitHub
+**prerelease** automatically, so the in-app update nudge (which reads
+`/releases/latest`) ignores it. The version in `tauri.conf.json` still matches
+the tag's core version (`0.6.0`), not the suffix.
+
 No self-hosted runners, no paid signing keys, no three-machine choreography.
 
 ---

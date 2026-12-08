@@ -233,6 +233,13 @@ jobs:
             tag="v${version}"
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          # A tag with a prerelease suffix (v0.6.0-rc1) is a prerelease, so the
+          # in-app update nudge (which reads /releases/latest) ignores it.
+          if [[ "$tag" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # A tag that disagrees with the bundled version makes the in-app nudge
       # lie (it semver-compares the tag against the baked-in version). The
@@ -259,7 +266,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.tag }}
           body_path: release-notes.md
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          prerelease: ${{ github.event.inputs.prerelease == 'true' || steps.meta.outputs.prerelease == 'true' }}
           files: artifacts/**/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

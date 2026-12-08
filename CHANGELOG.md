@@ -10,6 +10,62 @@ install footer); `node scripts/changelog.mjs` extracts it and
 section. Write entries by hand when the work lands — do not let the git log
 stand in for a changelog.
 
+## [0.6.0] - 2026-12-08
+
+A recoverability and teaching release: damaged files open instead of locking
+students out, the editor shows where a problem is, and the simulation explains
+itself better.
+
+### Added
+
+- **Version history lives in the `.csx` itself.** Saves append a binary,
+  checksummed history container. The History drawer browses and restores states,
+  verifies or compacts a file, and its preview honours the current navigation
+  preferences. An old JSON file is imported as state 0.
+- **A Repairs panel for load-time repairs.** Opening a file the loader had to fix
+  now lists every repaired or dropped component/wire. The student can save the
+  cleaned copy or keep the original file untouched; autosave is paused until
+  they choose.
+- **Circuit ▸ Check Circuit…** validates the live document without resetting the
+  simulation, lists every structural and netlist-level problem (including tunnel
+  group problems), and can jump to each one.
+- **View ▸ Show tunnel wiring** reveals the generated net-side routes on demand.
+- **Observed timing paths** list the longest paths and replay the route when a
+  row is clicked.
+- **Paste follows the pointer** and drops on release.
+
+### Changed
+
+- **Subcircuit definition sheets simulate standalone.** Their input pins are
+  pokeable root inputs (the old CircuitSim behaviour); an instance view keeps
+  the real root, and the chosen root is carried through load/resync/save.
+- **Load errors are student-facing.** Wire messages no longer expose endpoint
+  `a`/`b`; the banner names the sheet, part/pin and grid position, and Fix moves
+  the camera to the wire or part and flashes it (with an edge arrow when it is
+  off-screen).
+- **Saving a damaged draft is always possible.** The editor saves through the
+  core, repairs or drops the offending component/wire, writes a loadable file,
+  and adopts the written document so the canvas matches disk. The autograder and
+  CLI deliberately keep the strict loader.
+- **The waveform traces named probes only**, including in the history preview
+  and after run-until, and the UI copy around probes, watches and selection
+  matches that rule.
+
+### Fixed
+
+- **v12 → v13 tunnel migration remaps forward joins through earlier removals**,
+  so a migrated file cannot acquire a self-joining wire.
+- **Self-joining wires are salvaged to a free end on load**, and new self-joins
+  are rejected by the model and the tunnel-lead drop path.
+- **Save/load races** no longer mark newer edits clean or overwrite a file that
+  changed on disk; saves are serialized with the engine state.
+- **Subcircuit halts, watches, timing and reset** resolve against the active
+  simulated root rather than always the root sheet.
+- **History preview, run-until and probes** keep their navigation preferences,
+  tick-play, and named-probe semantics.
+- **Whole-app UX audit**: save labels and guards, in-app confirmations, no
+  half-renames, new/dirty document states, and close prompts.
+
 ## [0.5.0] - 2026-12-05
 
 A wiring and navigation release: tunnels are first-class ports, connections grow
