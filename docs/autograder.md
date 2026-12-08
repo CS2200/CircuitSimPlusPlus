@@ -27,6 +27,10 @@ csim nets file.csx [--pin id.pin] [--comp id] [--label name] [--cycles N] [--com
   `{ "ok": bool, "errors": [LoadError], "named": [string] }` — `named` is the
   autograder-visible component list (`NamedComponent.name`), so a caller can resolve
   register/probe names without a second launch; exit 0 or 6.
+  Every CLI path uses the **strict** loader. The editor's lenient loader
+  (`load_document_for_editor`, which repairs self-joins and drops invalid
+  components/wires) is deliberately not used for grading: a broken submission must be
+  reported, never silently repaired.
 - `timing` — **observed (DTA) timing** (F9): runs the grading engine for `--cycles` cycles
   (default **1000**; 0 disables) and reports `dta.{cycles, t_obs, est_time, top_paths}`. The
   informational structural bound (`--sta`, `t_sta`, `sta_paths`, `sta_note`) is **gone** —

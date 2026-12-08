@@ -135,6 +135,33 @@ describe("SimController", () => {
     expect(ctl.needsRetry(doc)).toBe(false);
   });
 
+  it("saves a draft even when the engine refuses to load it", async () => {
+    // The load-before-save guard used to return ok:false without writing when
+    // the document had a validation error, so a student could not keep a
+    // broken draft at all. The core writes it (dropping the offending
+    // elements); the save must reach it.
+    const core = createMockCore();
+    const api = core.api as unknown as CoreApi;
+    api.loadCircuit = async () => ({
+      ok: false,
+      errors: [{ kind: "other", message: "broken wire", circuit: "t" }],
+      net_map: [],
+      named: [],
+    });
+    const saves: string[] = [];
+    const realSave = api.saveCircuit.bind(api);
+    api.saveCircuit = async (path, document, autosave, label) => {
+      saves.push(path);
+      return realSave(path, document, autosave, label);
+    };
+    const ctl = new SimController(core, (cb) => cb());
+    const doc = CircuitDocument.create("t");
+    const res = await ctl.save(doc, "/work/broken.csx");
+    expect(res.ok).toBe(true);
+    expect(saves).toEqual(["/work/broken.csx"]);
+    expect(ctl.store.loadErrors).toHaveLength(1); // the banner still explains why
+  });
+
   it("loads a document: net map inverted, named comps stored", async () => {
     const ctl = makeController();
     const ok = await ctl.load(buildMockDemoDoc());

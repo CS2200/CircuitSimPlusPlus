@@ -1340,4 +1340,24 @@ describe("renames propagate across the hierarchy", () => {
     doc.updateComponent(1, pin, { name: "" });
     expect(doc.circuit(0).wires).toHaveLength(0);
   });
+
+  it("adopts the saved document when a repair changed the circuits", () => {
+    const doc = CircuitDocument.create("t");
+    doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const next = JSON.parse(doc.toJson()) as CsxDocument;
+    next.circuits[0].components = [];
+    expect(doc.adoptSavedData(next)).toBe(true);
+    expect(doc.circuit(0).components).toHaveLength(0);
+    expect(doc.dirty).toBe(false);
+    expect(doc.canUndo).toBe(false); // old snapshots describe the pre-repair doc
+  });
+
+  it("a metadata-only save keeps undo history and the live selection", () => {
+    const doc = CircuitDocument.create("t");
+    doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const next = JSON.parse(doc.toJson()) as CsxDocument;
+    next.notice = "new notice"; // sealing only
+    expect(doc.adoptSavedData(next)).toBe(false);
+    expect(doc.canUndo).toBe(true);
+  });
 });

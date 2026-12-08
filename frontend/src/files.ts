@@ -42,9 +42,12 @@ export function readFileText(path: string): Promise<string> {
  * history container, so decoding happens Rust-side; the browser dev build can
  * only read JSON.
  */
-export async function readCircuitText(path: string): Promise<{ text: string; repaired: boolean }> {
+export async function readCircuitText(
+  path: string,
+): Promise<{ text: string; repaired: boolean; repairs: string[]; original: string }> {
   if (isTauri()) return invoke("read_circuit_text", { path });
-  return { text: await readTextFile(path), repaired: false };
+  const text = await readTextFile(path);
+  return { text, repaired: false, repairs: [], original: text };
 }
 
 const HISTORY_MAGIC = [0x43, 0x53, 0x58, 0x48]; // "CSXH"
@@ -71,6 +74,10 @@ export interface OpenedCircuit {
   text: string;
   /** The loader salvaged an invalid wire; the renderer must save the fix. */
   repaired: boolean;
+  /** One human-readable line per repaired/dropped element (desktop loader). */
+  repairs: string[];
+  /** The parsed document BEFORE repairs, for “keep the original file”. */
+  originalText: string;
 }
 
 export function baseName(path: string): string {
@@ -99,7 +106,14 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
     const sel = await dialogOpen({ multiple: false, directory: false, filters: CSX_FILTERS });
     if (sel === null) return null;
     const read = await readCircuitText(sel);
-    return { path: sel, name: baseName(sel), text: read.text, repaired: read.repaired };
+    return {
+      path: sel,
+      name: baseName(sel),
+      text: read.text,
+      repaired: read.repaired,
+      repairs: read.repairs,
+      originalText: read.original,
+    };
   }
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
@@ -125,11 +139,14 @@ export async function openCircuitFile(): Promise<OpenedCircuit | null> {
             reject(new Error("Binary .csx files require the desktop app"));
             return;
           }
+          const text = new TextDecoder().decode(bytes);
           resolve({
             path: null,
             name: file.name,
-            text: new TextDecoder().decode(bytes),
+            text,
             repaired: false,
+            repairs: [],
+            originalText: text,
           });
         },
         () => {

@@ -42,6 +42,10 @@ export default function SimBar({
   waveOpen = false,
   onToggleWave,
   onLocateError,
+  errorWhere,
+  repairs = null,
+  onSaveRepairs,
+  onKeepOriginalRepairs,
 }: {
   ctl: SimController;
   doc: CircuitDocument;
@@ -59,6 +63,14 @@ export default function SimBar({
   onToggleWave?: () => void;
   /** Jump to the part a load error names (§100); absent = no Fix buttons. */
   onLocateError?: (err: LoadError) => void;
+  /** Human “where” for an error (part/pin + grid position), from the document. */
+  errorWhere?: (err: LoadError) => string | null;
+  /** Repairs/drops the editor loader had to make on open/reload. */
+  repairs?: readonly string[] | null;
+  /** Write the repaired document (the student chose the cleaned copy). */
+  onSaveRepairs?: () => void;
+  /** Put the pre-repair document back in the editor; the file stays untouched. */
+  onKeepOriginalRepairs?: () => void;
 }) {
   useSyncExternalStore(ctl.store.subscribe, ctl.store.getVersion.bind(ctl.store));
   const s = ctl.store;
@@ -158,14 +170,19 @@ export default function SimBar({
     s.loadErrors.length,
     cmdError,
     s.contendedNets.size,
+    repairs?.length ?? 0,
   ]);
   const [dismissedBanner, setDismissedBanner] = useState<string | null>(null);
+  // A pending repair is a decision, so it always shows; ordinary notices can be
+  // dismissed until the problem changes.
+  const hasRepairs = repairs !== null && repairs.length > 0;
   const bannerUp =
-    (s.halted !== null ||
+    hasRepairs ||
+    ((s.halted !== null ||
       s.loadErrors.length > 0 ||
       cmdError !== null ||
       s.contendedNets.size > 0) &&
-    dismissedBanner !== bannerKey;
+      dismissedBanner !== bannerKey);
 
   return (
     <>
@@ -305,19 +322,53 @@ export default function SimBar({
         )}
       </div>
       {bannerUp && (
-        <div className={`sim-banner${paused ? " breakpoint" : ""}`} role="alert">
-          <button
-            type="button"
-            className="sim-banner-close"
-            aria-label="Dismiss"
-            title="Dismiss — it comes back if the problem changes"
-            onClick={() => {
-              setDismissedBanner(bannerKey);
-              setCmdError(null);
-            }}
-          >
-            <CloseIcon />
-          </button>
+        <div
+          className={`sim-banner${paused ? " breakpoint" : ""}${hasRepairs ? " repairs" : ""}`}
+          role="alert"
+        >
+          {/* A pending repair is a decision, not a notice: no dismiss button
+              until the student saves the cleaned copy or keeps the original. */}
+          {repairs === null && (
+            <button
+              type="button"
+              className="sim-banner-close"
+              aria-label="Dismiss"
+              title="Dismiss — it comes back if the problem changes"
+              onClick={() => {
+                setDismissedBanner(bannerKey);
+                setCmdError(null);
+              }}
+            >
+              <CloseIcon />
+            </button>
+          )}
+          {repairs !== null && repairs.length > 0 && (
+            <div className="sim-load-errors sim-repairs">
+              <span>
+                🔧 Repaired {repairs.length} item{repairs.length === 1 ? "" : "s"} on load — the
+                file on disk is untouched until you choose:
+              </span>
+              <ul>
+                {repairs.map((message, i) => (
+                  <li key={i}>{message}</li>
+                ))}
+              </ul>
+              {(onSaveRepairs !== undefined || onKeepOriginalRepairs !== undefined) && (
+                <span className="sim-repairs-actions">
+                  {onSaveRepairs !== undefined && (
+                    <button type="button" className="sim-err-fix" onClick={onSaveRepairs}>
+                      Save repaired file
+                    </button>
+                  )}
+                  {onKeepOriginalRepairs !== undefined && (
+                    <button type="button" className="sim-err-fix" onClick={onKeepOriginalRepairs}>
+                      Keep file as-is
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
           {s.halted !== null &&
             (paused ? (
               // A breakpoint, a floating read, and a caller watch are not failures
@@ -342,22 +393,26 @@ export default function SimBar({
                 {s.loadErrors.length === 1 ? "error" : "errors"}) — it clears by itself once fixed:
               </span>
               <ul>
-                {s.loadErrors.slice(0, 3).map((e, i) => (
-                  <li key={i}>
-                    <span className="sim-err-msg">{e.message}</span>
-                    {e.circuit !== "" && <span className="sim-err-where"> on “{e.circuit}”</span>}
-                    {onLocateError !== undefined && locatable(e) && (
-                      <button
-                        type="button"
-                        className="sim-err-fix"
-                        onClick={() => onLocateError(e)}
-                        title="Go to the part or wire this is about"
-                      >
-                        Fix
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {s.loadErrors.slice(0, 3).map((e, i) => {
+                  const where = errorWhere?.(e) ?? null;
+                  return (
+                    <li key={i}>
+                      <span className="sim-err-msg">{e.message}</span>
+                      {e.circuit !== "" && <span className="sim-err-where"> on “{e.circuit}”</span>}
+                      {where !== null && <span className="sim-err-where"> — {where}</span>}
+                      {onLocateError !== undefined && locatable(e) && (
+                        <button
+                          type="button"
+                          className="sim-err-fix"
+                          onClick={() => onLocateError(e)}
+                          title="Go to the part or wire this is about"
+                        >
+                          Fix
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
               {s.loadErrors.length > 3 && <span>…and {s.loadErrors.length - 3} more</span>}
             </div>

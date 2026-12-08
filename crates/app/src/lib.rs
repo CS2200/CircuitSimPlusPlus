@@ -19,8 +19,8 @@ mod pinch;
 mod recovery;
 
 use csim_core::api::{
-    CompId, EventSink, LoadResult, NetDiffs, SaveResult, Sim, SimHalted, SimStatus, TimingUpdate,
-    Watch, WireValue,
+    CompId, EventSink, LoadError, LoadResult, NetDiffs, SaveResult, Sim, SimHalted, SimStatus,
+    TimingUpdate, Watch, WireValue,
 };
 use csim_core::session::Session;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -131,39 +131,82 @@ fn save_circuit(
     autosave: Option<bool>,
     label: Option<String>,
 ) -> Result<SaveResult, String> {
-    let mut guard = lock(&state)?;
-    Ok(session(&mut guard)?.save_circuit_with_mode(
+    // Saving must not depend on a successfully loaded engine session: a draft
+    // with a validation error is still written (the core drops the offending
+    // elements and reports them as warnings). This is what lets a student keep
+    // working on a file the engine refused to load.
+    //
+    // Still take the state lock: it serialises a save against a concurrent
+    // load/autosave, even when no session exists yet.
+    let _guard = lock(&state)?;
+    match csim_core::format::save_history_atomic_with_mode_outcome(
         &path,
         &document,
         autosave.unwrap_or(false),
         label.as_deref(),
-    ))
+    ) {
+        Ok(outcome) => Ok(SaveResult {
+            ok: true,
+            errors: outcome.warnings,
+            document: Some(outcome.document),
+        }),
+        Err(errors) => Ok(SaveResult {
+            ok: false,
+            errors,
+            document: None,
+        }),
+    }
 }
 
-/// Canonical text plus whether the loader had to salvage something. A repaired
+/// Validate the live editor document without loading it into the engine. This
+/// is the “Check circuit” action's backend: it returns every error, including
+/// netlist-level ones, and never disturbs the running simulation.
+#[tauri::command]
+fn validate_circuit(document: serde_json::Value) -> Result<Vec<LoadError>, String> {
+    Ok(csim_core::format::validate_document_json(&document))
+}
+
+/// Canonical text plus what the editor loader had to repair. A repaired
 /// document is marked dirty by the renderer so the next save writes the fix.
 #[derive(serde::Serialize)]
 struct ReadCircuit {
     text: String,
     repaired: bool,
+    /// One human-readable line per repaired/dropped element.
+    repairs: Vec<String>,
+    /// The parsed document BEFORE repairs (canonical JSON), so the UI can offer
+    /// "keep the original file on disk" instead of a destructive drop.
+    original: String,
 }
 
 /// Read a circuit file as canonical JSON text for the renderer. Handles both
 /// today's JSON import and the binary history container (the live format).
+///
+/// This uses the **editor** loader: invalid components/wires are dropped with a
+/// notice instead of refusing the open, so a student can always reach Save.
 #[tauri::command]
 fn read_circuit_text(path: String) -> Result<ReadCircuit, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-    let (document, repaired) =
-        csim_core::format::load_document_with_repair(&bytes).map_err(|errors| {
+    let (document, original, repairs) = csim_core::format::load_document_for_editor(&bytes)
+        .map_err(|errors| {
             errors
                 .iter()
                 .map(|e| e.message.as_str())
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
+    let repairs: Vec<String> = repairs.into_iter().map(|e| e.message).collect();
+    let repaired = !repairs.is_empty();
     Ok(ReadCircuit {
         text: csim_core::format::to_canonical_json(&document),
         repaired,
+        repairs,
+        // Only pay for the pre-repair copy when there is something to undo.
+        original: if repaired {
+            serde_json::to_string(&original).unwrap_or_default()
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -619,6 +662,7 @@ pub fn run() {
             load_circuit,
             save_circuit,
             read_circuit_text,
+            validate_circuit,
             save_image,
             sim_play,
             sim_pause,
@@ -714,4 +758,57 @@ pub fn run() {
         tauri::RunEvent::Exit => startup::info("exited"),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("csim-app-{}-{tag}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn editor_read_sanitizes_but_keeps_the_original_for_undo() {
+        let dir = tmp("read-sanitize");
+        let path = dir.join("broken.csx");
+        let json = r#"{
+            "format":"circuitsim-plus-plus",
+            "version":13,
+            "name":"broken",
+            "settings":{"clockHz":1,"delayTable":"mips-r2000-2um-v1"},
+            "circuits":[{"name":"main","components":[
+                {"id":"c0","type":"wiring.constant","pos":[0,0],"attrs":{"value":"1"}}
+            ],"wires":[
+                {"a":{"comp":"c0","pin":"out"},"b":{"comp":"missing","pin":"in"},
+                 "points":[[3,1],[6,1]]}
+            ]}]
+        }"#;
+        std::fs::write(&path, json).unwrap();
+        let read = read_circuit_text(path.to_string_lossy().into_owned()).unwrap();
+        assert!(read.repaired);
+        assert!(!read.repairs.is_empty());
+        assert!(!read.text.contains("\"missing\""), "bad wire is dropped");
+        assert!(
+            read.original.contains("\"missing\""),
+            "original is preserved"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn editor_read_refuses_a_format_this_build_does_not_understand() {
+        let dir = tmp("read-future");
+        let path = dir.join("future.csx");
+        std::fs::write(
+            &path,
+            r#"{"format":"circuitsim-plus-plus","version":99,"name":"f","settings":{},"circuits":[]}"#,
+        )
+        .unwrap();
+        assert!(read_circuit_text(path.to_string_lossy().into_owned()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

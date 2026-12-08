@@ -386,6 +386,46 @@ export class MockCore implements CoreApi {
     return { ok: true, errors: [] };
   }
 
+  /**
+   * A deliberately small stand-in for the real validator: the mock core only
+   * needs to let the Problems panel render in the browser/e2e surface. The
+   * desktop core is authoritative.
+   */
+  async validateCircuit(document: unknown): Promise<LoadError[]> {
+    const parsed = document as {
+      circuits?: {
+        name?: string;
+        components?: { id?: string; type?: string; name?: string }[];
+        wires?: { a?: { comp?: string }; b?: { comp?: string } }[];
+      }[];
+    };
+    const errors: LoadError[] = [];
+    for (const circuit of parsed.circuits ?? []) {
+      const ids = new Set((circuit.components ?? []).map((c) => c.id ?? ""));
+      for (const comp of circuit.components ?? []) {
+        if (comp.type === "wiring.pin" && (comp.name ?? "") === "") {
+          errors.push({
+            kind: "other",
+            message: `component '${comp.id ?? "?"}': wiring.pin components must be named`,
+            circuit: circuit.name ?? "",
+          });
+        }
+      }
+      for (const wire of circuit.wires ?? []) {
+        for (const ep of [wire.a, wire.b]) {
+          if (ep?.comp !== undefined && ep.comp !== "" && !ids.has(ep.comp)) {
+            errors.push({
+              kind: "unresolved-pin",
+              message: `wire is attached to unknown component '${ep.comp}'`,
+              circuit: circuit.name ?? "",
+            });
+          }
+        }
+      }
+    }
+    return errors;
+  }
+
   // ---- simulation control ----
 
   async play(hz: number): Promise<void> {

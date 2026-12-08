@@ -160,6 +160,11 @@ pub struct SaveResult {
     pub ok: bool,
     /// Errors encountered while saving; empty on success.
     pub errors: Vec<LoadError>,
+    /// The exact canonical document that was written, present on a successful
+    /// save. The editor adopts it when the save repaired or dropped elements,
+    /// so the canvas and the file on disk cannot disagree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
 }
 
 /// One net's new value within a [`NetDiffs`] batch.

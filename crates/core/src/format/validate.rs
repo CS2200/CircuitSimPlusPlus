@@ -144,32 +144,35 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
     let mut seen_names: BTreeSet<&str> = BTreeSet::new();
     for (idx, comp) in circuit.components.iter().enumerate() {
         if by_id.contains_key(comp.id.as_str()) {
-            err(
-                errors,
-                LoadErrorKind::DuplicateId,
-                cname,
-                format!("duplicate component id '{}'", comp.id),
-            );
+            errors.push(LoadError {
+                kind: LoadErrorKind::DuplicateId,
+                message: format!("duplicate component id '{}'", comp.id),
+                circuit: cname.clone(),
+                comp_id: Some(CompId(idx as u32)),
+                wire_idx: None,
+            });
         }
 
         if !comp.name.is_empty() && !seen_names.insert(&comp.name) {
-            err(
-                errors,
-                LoadErrorKind::DuplicateName,
-                cname,
-                format!("duplicate component name '{}'", comp.name),
-            );
+            errors.push(LoadError {
+                kind: LoadErrorKind::DuplicateName,
+                message: format!("duplicate component name '{}'", comp.name),
+                circuit: cname.clone(),
+                comp_id: Some(CompId(idx as u32)),
+                wire_idx: None,
+            });
         }
         if comp.type_ == "wiring.pin" && comp.name.is_empty() {
-            err(
-                errors,
-                LoadErrorKind::Other,
-                cname,
-                format!(
+            errors.push(LoadError {
+                kind: LoadErrorKind::Other,
+                message: format!(
                     "component '{}': wiring.pin components must be named — they form the subcircuit interface",
                     comp.id
                 ),
-            );
+                circuit: cname.clone(),
+                comp_id: Some(CompId(idx as u32)),
+                wire_idx: None,
+            });
         }
 
         let pins = if comp.type_ == "subcircuit" {
@@ -250,7 +253,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
         // A wire must land on SOMETHING at at least one end: a pin or a free
         // (dangling) stop. Two junctions would be a wire that connects nothing.
         let mut anchored_endpoints = 0;
-        for (label, endpoint) in [("a", &wire.a), ("b", &wire.b)] {
+        for endpoint in [&wire.a, &wire.b] {
             if endpoint.as_free().is_some() {
                 anchored_endpoints += 1;
             } else if let Some((comp_id, pin)) = endpoint.as_pin() {
@@ -259,7 +262,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                     None => errors.push(LoadError {
                         kind: LoadErrorKind::UnresolvedPin,
                         message: format!(
-                            "wire {widx} endpoint '{label}' references unknown component '{comp_id}'"
+                            "wire {widx} is attached to unknown component '{comp_id}'"
                         ),
                         circuit: cname.clone(),
                         comp_id: None,
@@ -271,7 +274,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                             errors.push(LoadError {
                                 kind: LoadErrorKind::UnresolvedPin,
                                 message: format!(
-                                    "wire {widx} endpoint '{label}': component '{comp_id}' has no pin '{pin}'"
+                                    "wire {widx}: component '{comp_id}' has no pin '{pin}'"
                                 ),
                                 circuit: cname.clone(),
                                 comp_id: None,
@@ -286,7 +289,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                     errors.push(LoadError {
                         kind: LoadErrorKind::UnresolvedJoin,
                         message: format!(
-                            "wire {widx} endpoint '{label}' joins wire {}, which does not exist",
+                            "wire {widx} joins wire {}, which does not exist",
                             join.wire
                         ),
                         circuit: cname.clone(),
@@ -296,7 +299,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                 } else if target == widx {
                     errors.push(LoadError {
                         kind: LoadErrorKind::UnresolvedJoin,
-                        message: format!("wire {widx} endpoint '{label}' joins itself"),
+                        message: format!("wire {widx} loops back onto itself"),
                         circuit: cname.clone(),
                         comp_id: None,
                         wire_idx: Some(WireIdx(widx as u32)),
@@ -305,7 +308,7 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                     errors.push(LoadError {
                         kind: LoadErrorKind::UnresolvedJoin,
                         message: format!(
-                            "wire {widx} endpoint '{label}' joins segment {} of wire {}, which has {} segment(s)",
+                            "wire {widx} joins segment {} of wire {}, which has {} segment(s)",
                             join.segment,
                             join.wire,
                             circuit.wires[target].segment_count()

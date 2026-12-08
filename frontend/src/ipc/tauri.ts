@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CoreApi } from "./types";
 import type { CoreEvents, CoreEventHandler, CoreEventName, Unlisten } from "./events";
-import type { CompId, LoadResult, SaveResult, Watch, WireValue } from "./types";
+import type { CompId, LoadError, LoadResult, SaveResult, Watch, WireValue } from "./types";
 
 class TauriEvents implements CoreEvents {
   on<E extends CoreEventName>(event: E, handler: CoreEventHandler<E>): Unlisten {
@@ -65,6 +65,10 @@ class TauriCore implements CoreApi {
     label?: string,
   ): Promise<SaveResult> {
     return invoke("save_circuit", { path, document, autosave, label });
+  }
+
+  validateCircuit(document: unknown): Promise<LoadError[]> {
+    return invoke("validate_circuit", { document });
   }
 
   play(hz: number): Promise<void> {

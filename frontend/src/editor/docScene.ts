@@ -894,6 +894,19 @@ export interface SceneOverlay {
   changedIds?: ReadonlySet<string> | null;
   /** Canvas clock (ms) for animated warnings; absent → static. */
   now?: number;
+  /**
+   * A wire to flash because a load-error "Fix" jumped to it. This is a
+   * temporary spotlight, not selection: the wire may be hidden generated
+   * tunnel wiring, so the spotlight reveals and flashes it even when ordinary
+   * selection would leave it hidden.
+   */
+  spotlightWire?: number | null;
+  /**
+   * View ▸ Show tunnel wiring: reveal every generated net-side wire at once,
+   * so a student can see the autorouted infrastructure without selecting each
+   * tunnel group individually.
+   */
+  revealGeneratedWires?: boolean;
 }
 
 const CELL = 8;
@@ -1996,7 +2009,11 @@ export class DocScene {
     // selected (or a generated wire is revealed through the wire-info card).
     // Hovering a port must not leak the hidden hub back onto the sheet.
     const revealedGenerated = new Set<number>(selection.wires);
+    if (overlay.revealGeneratedWires === true) {
+      for (const i of this.generatedWires) revealedGenerated.add(i);
+    }
     if (overlay.wireInfo !== null) revealedGenerated.add(overlay.wireInfo.wireIdx);
+    if (overlay.spotlightWire != null) revealedGenerated.add(overlay.spotlightWire);
     for (const id of selection.components) {
       const comp = this.compsById.get(id);
       if (comp === undefined) continue;
@@ -2075,6 +2092,19 @@ export class DocScene {
         renderer.drawPath(this.wirePaths[i], {
           stroke,
           lineWidth: selected ? width * 1.25 : width,
+        });
+      }
+      // A load-error Fix spotlights its wire: flash a bright accent halo so the
+      // offending wire is obvious even when it is hidden generated tunnel
+      // wiring that the normal view never draws. The spotlight reveals it
+      // above; this is the "here it is" pulse.
+      if (overlay.spotlightWire === i) {
+        const t = overlay.now;
+        const on = t === undefined ? true : Math.floor(t / 110) % 2 === 0;
+        renderer.drawPath(this.wirePaths[i], {
+          stroke: theme.accent,
+          lineWidth: width * 2.2 + (on ? 0.45 : 0.05),
+          alpha: on ? 1 : 0.3,
         });
       }
       // Every named wire's TAG is drawn in the overlay pass below (UI_OVERHAUL
@@ -3234,6 +3264,70 @@ export class DocScene {
         valueCardLines(val, overlay.wireInfo.mode, bits),
       );
     }
+
+    // A selected target the user has panned off-screen: a small arrow at the
+    // viewport edge points toward it, so "Fix" (or a manual selection) never
+    // silently points at nothing.
+    this.drawOffscreenSelection(renderer, theme, camera, view, selection);
+  }
+
+  /** Edge arrows for selected wires/components outside the visible world rect. */
+  private drawOffscreenSelection(
+    renderer: Renderer,
+    theme: Theme,
+    camera: Camera,
+    view: ViewSize,
+    selection: SelectionModel,
+  ): void {
+    const visible = camera.visibleWorldRect(view);
+    const px = 1 / camera.scale;
+    const inset = 14 * px;
+    const targets: Vec2[] = [];
+    for (const i of selection.wires) {
+      const wire = this.wires[i];
+      if (wire === undefined || wire.points.length === 0) continue;
+      const mid = wire.points[Math.floor(wire.points.length / 2)];
+      targets.push(p2v(mid));
+    }
+    for (const id of selection.components) {
+      const layout = this.layouts.get(id);
+      if (layout === undefined) continue;
+      targets.push({
+        x: layout.rect.x + layout.rect.w / 2,
+        y: layout.rect.y + layout.rect.h / 2,
+      });
+    }
+    let drew = false;
+    for (const target of targets) {
+      if (
+        target.x >= visible.x &&
+        target.x <= visible.x + visible.w &&
+        target.y >= visible.y &&
+        target.y <= visible.y + visible.h
+      ) {
+        continue;
+      }
+      const cx = Math.max(visible.x + inset, Math.min(visible.x + visible.w - inset, target.x));
+      const cy = Math.max(visible.y + inset, Math.min(visible.y + visible.h - inset, target.y));
+      const dx = target.x - cx;
+      const dy = target.y - cy;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-9) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const tip = { x: cx + ux * 11 * px, y: cy + uy * 11 * px };
+      const base = { x: cx - ux * 4 * px, y: cy - uy * 4 * px };
+      const half = 6 * px;
+      const cmds: PathCmd[] = [
+        { t: "M", x: tip.x, y: tip.y },
+        { t: "L", x: base.x - uy * half, y: base.y + ux * half },
+        { t: "L", x: base.x + uy * half, y: base.y - ux * half },
+        { t: "Z" },
+      ];
+      renderer.drawPath(cmds, { fill: theme.accent, stroke: theme.accent, lineWidth: 1 * px });
+      drew = true;
+    }
+    if (drew) renderer.flush();
   }
 }
 

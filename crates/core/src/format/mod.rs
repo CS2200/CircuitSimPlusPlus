@@ -10,12 +10,12 @@
 //! object keys, every field always emitted, single trailing newline —
 //! saving twice is byte-identical.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
 
-use crate::api::{LoadError, LoadErrorKind};
+use crate::api::{CompId, LoadError, LoadErrorKind, WireIdx};
 
 pub mod rle;
 pub mod tunnel_migration;
@@ -405,30 +405,8 @@ pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
 /// the repaired form (otherwise a student could submit the still-broken file
 /// after fixing it only in memory).
 pub fn load_document_with_repair(bytes: &[u8]) -> Result<(Document, bool), Vec<LoadError>> {
-    if crate::history_file::is_history_container(bytes) {
-        return match crate::history_file::open_document(bytes) {
-            Ok(mut document) => {
-                let repaired = repair_self_joins(&mut document);
-                Ok((document.sealed(), repaired))
-            }
-            Err(error) => Err(vec![parse_error(format!("invalid history file: {error}"))]),
-        };
-    }
-    let mut raw: Json = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
-    };
-    migrate(&mut raw);
-    let version = raw.get("version").and_then(Json::as_u64);
-    let mut doc: Document = match serde_json::from_value(raw) {
-        Ok(d) => d,
-        Err(e) => return Err(vec![parse_error(format!("invalid .csx JSON: {e}"))]),
-    };
-    if version == Some(12) {
-        let _warnings = tunnel_migration::migrate(&mut doc);
-    }
-    tunnel_migration::normalize_tunnel_labels(&mut doc);
-    let repaired = repair_self_joins(&mut doc);
+    let mut doc = parse_and_migrate(bytes)?;
+    let repaired = !repair_self_joins(&mut doc).is_empty();
     let errors = validate::validate(&doc);
     if errors.is_empty() {
         // Return the sealed form (current notice + recomputed digest) so the
@@ -439,15 +417,97 @@ pub fn load_document_with_repair(bytes: &[u8]) -> Result<(Document, bool), Vec<L
     }
 }
 
+/// Open a document for the **editor**, not the autograder.
+///
+/// The editor must never lock a student out of a damaged file: a validation
+/// error that names a component or wire is repaired by dropping that element
+/// (and every wire that depended on it), and the removals are returned as
+/// notices so the UI can say what changed and save the cleaned form. Header,
+/// parse and other unfixable errors still fail the open.
+///
+/// The autograder and CLI deliberately keep using [`load_document`]: a broken
+/// submission must be reported, never silently repaired.
+pub fn load_document_for_editor(
+    bytes: &[u8],
+) -> Result<(Document, Json, Vec<LoadError>), Vec<LoadError>> {
+    let mut doc = parse_and_migrate(bytes)?;
+    // Never silently rewrite a file this build does not understand: only the
+    // current format/version is safe to open and save back.
+    if doc.format != FORMAT_NAME {
+        return Err(vec![parse_error(format!(
+            "unknown format '{}', expected '{FORMAT_NAME}'",
+            doc.format
+        ))]);
+    }
+    if doc.version != FORMAT_VERSION {
+        return Err(vec![parse_error(format!(
+            "unsupported format version {} (this build understands {FORMAT_VERSION})",
+            doc.version
+        ))]);
+    }
+    // The pre-repair document, so the UI can offer "keep the original file"
+    // instead of committing to a destructive drop.
+    let original = serde_json::to_value(&doc)
+        .map_err(|e| vec![parse_error(format!("could not serialize document: {e}"))])?;
+    let mut notices = repair_self_joins(&mut doc);
+    notices.extend(retire_wire_names(&mut doc));
+    notices.extend(sanitize_invalid_elements(&mut doc));
+    Ok((doc.sealed(), original, notices))
+}
+
+/// A v13 document must not carry a wire `name` (the v12 tunnel label). A file
+/// that still does is almost always a half-migrated save; clear it rather than
+/// dropping the whole wire. Returns one notice per changed wire.
+fn retire_wire_names(doc: &mut Document) -> Vec<LoadError> {
+    let mut notices = Vec::new();
+    for circuit in &mut doc.circuits {
+        let name = circuit.name.clone();
+        for (idx, wire) in circuit.wires.iter_mut().enumerate() {
+            if wire.name.take().is_some() {
+                notices.push(LoadError {
+                    kind: LoadErrorKind::Other,
+                    message: "a wire still carried a retired name; it was cleared".to_string(),
+                    circuit: name.clone(),
+                    comp_id: None,
+                    wire_idx: Some(WireIdx(idx as u32)),
+                });
+            }
+        }
+    }
+    notices
+}
+
+/// Parse a JSON or history-container file and run the version migrations, but
+/// do **not** validate yet. Shared by the strict and editor loaders.
+fn parse_and_migrate(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
+    if crate::history_file::is_history_container(bytes) {
+        return crate::history_file::open_document(bytes)
+            .map_err(|error| vec![parse_error(format!("invalid history file: {error}"))]);
+    }
+    let mut raw: Json = serde_json::from_slice(bytes)
+        .map_err(|e| vec![parse_error(format!("invalid .csx JSON: {e}"))])?;
+    migrate(&mut raw);
+    let version = raw.get("version").and_then(Json::as_u64);
+    let mut doc: Document = serde_json::from_value(raw)
+        .map_err(|e| vec![parse_error(format!("invalid .csx JSON: {e}"))])?;
+    if version == Some(12) {
+        let _warnings = tunnel_migration::migrate(&mut doc);
+    }
+    tunnel_migration::normalize_tunnel_labels(&mut doc);
+    Ok(doc)
+}
+
 /// Salvage a wire whose endpoint joins the wire it belongs to. A saved file can
 /// carry this from the pre-guard editor (dragging an endpoint onto its own
 /// wire); a self-join can never mean anything, so turn that end into a free stop
 /// at the drawn coordinate. The wire stays visible and the student can reattach
 /// it instead of being locked out of the file.
-fn repair_self_joins(doc: &mut Document) -> bool {
-    let mut repaired = false;
+fn repair_self_joins(doc: &mut Document) -> Vec<LoadError> {
+    let mut notices = Vec::new();
     for circuit in &mut doc.circuits {
+        let name = circuit.name.clone();
         for (idx, wire) in circuit.wires.iter_mut().enumerate() {
+            let mut repaired_here = false;
             for end in [0usize, 1usize] {
                 let self_join = match (end, &wire.a, &wire.b) {
                     (0, Endpoint::Join(join), _) => join.join.wire as usize == idx,
@@ -469,11 +529,157 @@ fn repair_self_joins(doc: &mut Document) -> bool {
                 } else {
                     wire.b = replacement;
                 }
-                repaired = true;
+                repaired_here = true;
+            }
+            if repaired_here {
+                notices.push(LoadError {
+                    kind: LoadErrorKind::Other,
+                    message: "a wire was joined to itself; its loose end was left unconnected"
+                        .to_string(),
+                    circuit: name.clone(),
+                    comp_id: None,
+                    wire_idx: Some(WireIdx(idx as u32)),
+                });
             }
         }
     }
-    repaired
+    notices
+}
+
+/// Drop elements that validation rejects, returning a notice for each removal.
+///
+/// This is the editor's escape hatch (and the save path's safety net): a wire
+/// that references a missing part, joins a missing wire, or a component whose
+/// own attributes are invalid is removed instead of blocking the file forever.
+/// Removing a wire cascades to every wire joined to it; removing a component
+/// removes every wire attached to it. The loop re-validates after each round so
+/// indices stay meaningful. Errors that do not name a component or wire (the
+/// header, settings, duplicate circuit names) are left for the caller.
+fn sanitize_invalid_elements(doc: &mut Document) -> Vec<LoadError> {
+    let mut notices = Vec::new();
+    // A pathologically broken file could otherwise keep producing a fresh
+    // element-level error forever. Dropping is best-effort; stop well before
+    // the loop could become a denial of service.
+    for _round in 0..512 {
+        let errors = validate::validate(doc);
+        if errors.is_empty() {
+            break;
+        }
+        let mut wire_removals: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut comp_removals: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut fixable: Vec<LoadError> = Vec::new();
+        for error in &errors {
+            let wire = error.wire_idx.map(|WireIdx(w)| w as usize);
+            let comp = error.comp_id.map(|CompId(c)| c as usize);
+            if wire.is_none() && comp.is_none() {
+                continue;
+            }
+            fixable.push(error.clone());
+            if let Some(w) = wire {
+                wire_removals
+                    .entry(error.circuit.clone())
+                    .or_default()
+                    .insert(w);
+            }
+            if let Some(c) = comp {
+                comp_removals
+                    .entry(error.circuit.clone())
+                    .or_default()
+                    .insert(c);
+            }
+        }
+        if fixable.is_empty() {
+            break; // header/settings/circuit-level problems: not ours to drop.
+        }
+        let mut removed_any = false;
+        for circuit in &mut doc.circuits {
+            let comps = comp_removals.remove(&circuit.name).unwrap_or_default();
+            let mut wires = wire_removals.remove(&circuit.name).unwrap_or_default();
+            // A wire attached to a dropped component cannot survive either.
+            if !comps.is_empty() {
+                let ids: BTreeSet<&str> = comps
+                    .iter()
+                    .filter_map(|&i| circuit.components.get(i).map(|c| c.id.as_str()))
+                    .collect();
+                for (i, wire) in circuit.wires.iter().enumerate() {
+                    for endpoint in [&wire.a, &wire.b] {
+                        if let Endpoint::Pin(pin) = endpoint {
+                            if ids.contains(pin.comp.as_str()) {
+                                wires.insert(i);
+                            }
+                        }
+                    }
+                }
+            }
+            if wires.is_empty() && comps.is_empty() {
+                continue;
+            }
+            removed_any |= remove_wires_and_cascade(circuit, &wires);
+            for &i in comps.iter().rev() {
+                if i < circuit.components.len() {
+                    circuit.components.remove(i);
+                    removed_any = true;
+                }
+            }
+        }
+        if !removed_any {
+            break; // stale indices: stop rather than spin forever.
+        }
+        notices.extend(fixable);
+    }
+    notices
+}
+
+/// Remove `wires` (by old index) and every wire joined to one of them, then
+/// remap the surviving joins to the compacted wire array.
+fn remove_wires_and_cascade(circuit: &mut Circuit, wires: &BTreeSet<usize>) -> bool {
+    let mut doomed = wires.clone();
+    loop {
+        let mut grew = false;
+        for (i, wire) in circuit.wires.iter().enumerate() {
+            if doomed.contains(&i) {
+                continue;
+            }
+            for endpoint in [&wire.a, &wire.b] {
+                if let Endpoint::Join(join) = endpoint {
+                    if doomed.contains(&(join.join.wire as usize)) {
+                        doomed.insert(i);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    if doomed.is_empty() {
+        return false;
+    }
+    let mut new_index: Vec<Option<usize>> = vec![None; circuit.wires.len()];
+    let mut next = 0usize;
+    for (i, _) in circuit.wires.iter().enumerate() {
+        if !doomed.contains(&i) {
+            new_index[i] = Some(next);
+            next += 1;
+        }
+    }
+    let mut kept = Vec::with_capacity(next);
+    for (i, mut wire) in std::mem::take(&mut circuit.wires).into_iter().enumerate() {
+        if doomed.contains(&i) {
+            continue;
+        }
+        for endpoint in [&mut wire.a, &mut wire.b] {
+            if let Endpoint::Join(join) = endpoint {
+                if let Some(new) = new_index.get(join.join.wire as usize).copied().flatten() {
+                    join.join.wire = new as u32;
+                }
+            }
+        }
+        kept.push(wire);
+    }
+    circuit.wires = kept;
+    true
 }
 
 /// A `.csx` JSON parse failure.
@@ -933,6 +1139,17 @@ pub fn save_history_atomic(path: &str, document: &Json) -> Result<Vec<LoadError>
     save_history_atomic_with_mode(path, document, false, None)
 }
 
+/// A successful save: the warnings plus the exact canonical document written.
+/// The editor adopts `document` when a save repaired or dropped elements, so
+/// the canvas and the file on disk cannot disagree.
+#[derive(Debug, Clone)]
+pub struct SaveOutcome {
+    /// Problems found while saving (repaired/dropped elements + unfixable ones).
+    pub warnings: Vec<LoadError>,
+    /// The sealed, canonical document that is now on disk.
+    pub document: Json,
+}
+
 /// [`save_history_atomic`] with the autosave flag: an autosave appends the new
 /// state but may leave the full-document snapshot block untouched.
 pub fn save_history_atomic_with_mode(
@@ -941,10 +1158,29 @@ pub fn save_history_atomic_with_mode(
     autosave: bool,
     label: Option<&str>,
 ) -> Result<Vec<LoadError>, Vec<LoadError>> {
-    let doc: Document = serde_json::from_value(document.clone())
+    save_history_atomic_with_mode_outcome(path, document, autosave, label).map(|o| o.warnings)
+}
+
+/// As [`save_history_atomic_with_mode`], but also returns the exact document
+/// that was written.
+pub fn save_history_atomic_with_mode_outcome(
+    path: &str,
+    document: &Json,
+    autosave: bool,
+    label: Option<&str>,
+) -> Result<SaveOutcome, Vec<LoadError>> {
+    let mut doc: Document = serde_json::from_value(document.clone())
         .map_err(|e| vec![parse_error(format!("invalid document: {e}"))])?;
-    let warnings = validate::validate(&doc);
+    // A save must always produce a file the loader can reopen. Repair or drop
+    // elements that validation rejects (and report them as warnings) rather
+    // than writing a draft that is permanently unloadable. The previous clean
+    // state stays in version history, so nothing is lost outright.
+    let mut warnings = retire_wire_names(&mut doc);
+    warnings.extend(sanitize_invalid_elements(&mut doc));
+    warnings.extend(validate::validate(&doc));
     let doc = doc.sealed();
+    let written = serde_json::to_value(&doc)
+        .map_err(|e| vec![parse_error(format!("could not serialize document: {e}"))])?;
     let target = std::path::Path::new(path);
     let at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -990,7 +1226,10 @@ pub fn save_history_atomic_with_mode(
     image
         .save_to_path(target, autosave, at_ms)
         .map_err(|error| io_error(std::io::Error::other(error.to_string())))?;
-    Ok(warnings)
+    Ok(SaveOutcome {
+        warnings,
+        document: written,
+    })
 }
 
 fn csim_history_options() -> crate::history_file::FileOptions {
@@ -1020,6 +1259,23 @@ pub fn save_json_atomic_debug(
         }]
     })?;
     Ok(warnings)
+}
+
+/// Validate an in-memory document without loading or simulating it. The
+/// editor's “Check circuit” action uses this; it includes netlist-level errors
+/// (bitsize mismatches, hierarchy) when parsing/validation succeeds.
+pub fn validate_document_json(document: &Json) -> Vec<LoadError> {
+    let doc: Document = match serde_json::from_value(document.clone()) {
+        Ok(doc) => doc,
+        Err(e) => return vec![parse_error(format!("invalid document: {e}"))],
+    };
+    let mut errors = validate::validate(&doc);
+    if errors.is_empty() {
+        if let Err(net_errors) = crate::netlist::build(&doc) {
+            errors.extend(net_errors);
+        }
+    }
+    errors
 }
 
 /// Parse, validate, and canonicalize a document JSON value into `.csx` text.
@@ -1216,11 +1472,11 @@ mod tests {
     }
 
     /// A document with VALIDATION problems is still written — losing a draft is
-    /// worse — and the problems come back as warnings. Only a document that
-    /// does not even parse is refused, so a broken in-memory value cannot
-    /// clobber a good file with garbage.
+    /// worse — and the offending elements are dropped so the file can be
+    /// reopened. Only a document that does not even parse is refused, so a
+    /// broken in-memory value cannot clobber a good file with garbage.
     #[test]
-    fn save_history_atomic_writes_with_warnings_but_refuses_garbage() {
+    fn save_history_atomic_drops_invalid_elements_but_refuses_garbage() {
         let dir = std::env::temp_dir().join(format!("csim-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("c.csx");
@@ -1233,28 +1489,127 @@ mod tests {
         assert!(!errors.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
 
-        // Parseable but invalid (an unnamed `wiring.pin`): written, reported.
+        // Parseable but invalid (an unnamed `wiring.pin`): written without the
+        // offending pin, and reported as a warning.
         let mut draft = serde_json::to_value(sample_doc()).unwrap();
         draft["circuits"][0]["components"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({ "id": "pin1", "type": "wiring.pin", "pos": [0, 0] }));
-        let warnings = save_history_atomic(path.to_str().unwrap(), &draft).unwrap();
+        let outcome =
+            save_history_atomic_with_mode_outcome(path.to_str().unwrap(), &draft, false, None)
+                .unwrap();
+        let warnings = outcome.warnings;
         assert!(!warnings.is_empty(), "the unnamed pin is reported");
         assert!(warnings[0].message.contains("wiring.pin"), "{warnings:?}");
-        // The draft DID reach the file (as the binary snapshot).
+        // The returned document is the cleaned one the editor should adopt.
+        assert!(!outcome.document["circuits"][0]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|component| component["id"] == "pin1"));
+        // The draft DID reach the file (as the binary snapshot), minus the pin
+        // that made it unloadable.
         let bytes = std::fs::read(&path).unwrap();
         assert!(crate::history_file::is_history_container(&bytes));
         let saved = crate::history_file::open_document(&bytes).unwrap();
-        assert!(saved.circuits[0]
+        assert!(!saved.circuits[0]
             .components
             .iter()
-            .any(|component| component.id == "pin1" && component.type_ == "wiring.pin"));
+            .any(|component| component.id == "pin1"));
+        assert!(
+            load_document(&bytes).is_ok(),
+            "the saved file must reopen cleanly"
+        );
 
         // …while a history snapshot of the same draft is still refused (history
         // records clean states only).
         assert!(canonical_document(&draft).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn editor_load_drops_an_invalid_wire_and_its_join_dependents() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus",
+            "version": 13,
+            "name": "broken",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } },
+                { "id": "c1", "type": "wiring.probe", "pos": [8, 0] }
+            ], "wires": [
+                { "a": { "comp": "c0", "pin": "out" },
+                  "b": { "comp": "missing", "pin": "in" },
+                  "points": [[3, 1], [6, 1]] },
+                { "a": { "comp": "c1", "pin": "in" },
+                  "b": { "join": { "wire": 0, "segment": 0 } },
+                  "points": [[6, 2], [5, 1]] }
+            ]}]}"#;
+        let (doc, original, notices) =
+            load_document_for_editor(json.as_bytes()).expect("the editor opens the file");
+        assert_eq!(
+            doc.circuits[0].wires.len(),
+            0,
+            "the bad wire and its child are gone"
+        );
+        assert!(!notices.is_empty(), "the removal is reported");
+        // The original is returned intact, so the UI can offer "keep original".
+        assert_eq!(
+            original["circuits"][0]["wires"].as_array().unwrap().len(),
+            2
+        );
+        // The strict loader still refuses the original.
+        assert!(load_document(json.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn validate_document_json_reports_the_same_errors_as_a_load() {
+        let json = json!({
+            "format": FORMAT_NAME,
+            "version": FORMAT_VERSION,
+            "name": "check",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{
+                "name": "main",
+                "components": [
+                    { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } }
+                ],
+                "wires": [{
+                    "a": { "comp": "c0", "pin": "out" },
+                    "b": { "comp": "missing", "pin": "in" },
+                    "points": [[3, 1], [6, 1]]
+                }]
+            }]
+        });
+        let errors = validate_document_json(&json);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].wire_idx, Some(WireIdx(0)));
+    }
+
+    #[test]
+    fn editor_load_drops_a_bad_component_and_its_wires() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus",
+            "version": 13,
+            "name": "broken",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } },
+                { "id": "bad", "type": "gate.mystery", "pos": [4, 0] }
+            ], "wires": [
+                { "a": { "comp": "c0", "pin": "out" },
+                  "b": { "comp": "bad", "pin": "in" },
+                  "points": [[3, 1], [4, 1]] }
+            ]}]}"#;
+        let (doc, _original, notices) =
+            load_document_for_editor(json.as_bytes()).expect("the editor opens the file");
+        assert!(!doc.circuits[0]
+            .components
+            .iter()
+            .any(|component| component.id == "bad"));
+        assert_eq!(doc.circuits[0].wires.len(), 0);
+        assert!(!notices.is_empty());
     }
 
     #[test]

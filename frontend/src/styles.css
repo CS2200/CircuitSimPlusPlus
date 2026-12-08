@@ -1670,6 +1670,16 @@ input[type="number"] {
   background: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
+.sim-repairs-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.sim-repairs-actions .sim-err-fix {
+  margin-left: 0;
+}
+
 /* Dismiss (§99): pinned to the banner's right edge, the text never runs under it. */
 .sim-banner {
   padding-right: 48px;
@@ -1709,7 +1719,8 @@ input[type="number"] {
 
 /* Paused at a breakpoint (UI_OVERHAUL §90): the run stopped, but nothing is
  * wrong — amber like the contention markers rather than the halt red. */
-.sim-banner.breakpoint {
+.sim-banner.breakpoint,
+.sim-banner.repairs {
   background: color-mix(in srgb, var(--warn) 14%, var(--surface-1));
   border-bottom-color: color-mix(in srgb, var(--warn) 55%, transparent);
 }

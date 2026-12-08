@@ -11,7 +11,7 @@ import {
 import CanvasHost, { type CanvasHostProps } from "./CanvasHost";
 import { simulationRoot, type CircuitDocument } from "../model/document";
 import { SelectionModel } from "../model/selection";
-import type { Vec2 } from "../render/geom";
+import type { Rect, Vec2 } from "../render/geom";
 import { DocScene, type SimOverlay } from "../editor/docScene";
 import { applyClockDefaults, nextPlaceSeq } from "../editor/clockDefaults";
 import { ToolMachine, type CanvasMenuState } from "../editor/tools";
@@ -124,6 +124,8 @@ export default forwardRef<
     showValues?: boolean;
     /** Frame-rate overlay in the canvas corner (Settings → Canvas); default off. */
     showPerf?: boolean;
+    /** Reveal all generated tunnel net-side wiring (View ▸ Show tunnel wiring). */
+    revealTunnelWiring?: boolean;
     /** Classic navigation (Settings → Canvas): scroll pans, pinch/Ctrl zooms. */
     classicNav?: boolean;
     /** Flip both trackpad pan axes. */
@@ -150,6 +152,7 @@ export default forwardRef<
     gridOn = false,
     showValues = true,
     showPerf = false,
+    revealTunnelWiring = false,
     classicNav = true,
     invertTouchpad = false,
     invertZoom = false,
@@ -171,6 +174,23 @@ export default forwardRef<
   // signal pulses, §19).
   const [warningLive, setWarningLive] = useState(false);
   const warningRef = useRef(false);
+  // A load-error Fix spotlights one wire for a couple of seconds: it flashes
+  // even when the wire is hidden generated tunnel wiring, so the student can
+  // see which connection the banner is talking about.
+  const [spotlight, setSpotlight] = useState<number | null>(null);
+  const spotlightTimer = useRef<number | null>(null);
+  // A load-error Fix frames the target with the same camera reveal the Timing
+  // path uses. A fresh key re-frames even when the same wire is clicked twice.
+  const [locateFocus, setLocateFocus] = useState<{ rect: Rect; key: number } | null>(null);
+  const locateKey = useRef(0);
+  const locateTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (spotlightTimer.current !== null) window.clearTimeout(spotlightTimer.current);
+      if (locateTimer.current !== null) window.clearTimeout(locateTimer.current);
+    },
+    [],
+  );
   // Tools/scene read the CURRENT sheet through a ref so a sheet switch does
   // not rebuild the whole tool machine (doc identity still does).
   const sheetRef = useRef(sheetIdx);
@@ -284,6 +304,64 @@ export default forwardRef<
   const bump = useCallback(() => setTick((t) => t + 1), []);
   const cursorRef = useRef<Vec2 | null>(null);
 
+  /** Frame a world rect (with air) so a located wire/part is actually on screen. */
+  const focusRectOn = useCallback((rect: Rect | null) => {
+    if (rect === null) return;
+    const pad = 3;
+    locateKey.current += 1;
+    setLocateFocus({
+      rect: { x: rect.x - pad, y: rect.y - pad, w: rect.w + 2 * pad, h: rect.h + 2 * pad },
+      key: locateKey.current,
+    });
+    // Do not let a one-off locate mask a later Timing-path reveal: the camera
+    // has already moved, so the override can expire.
+    if (locateTimer.current !== null) window.clearTimeout(locateTimer.current);
+    locateTimer.current = window.setTimeout(() => {
+      locateTimer.current = null;
+      setLocateFocus(null);
+    }, 2200);
+  }, []);
+
+  const rectOfWire = useCallback(
+    (wireIdx: number): Rect | null => {
+      const wire = doc.circuit(sheetRef.current).wires[wireIdx];
+      if (wire === undefined || wire.points.length === 0) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [x, y] of wire.points) {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+      return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    },
+    [doc],
+  );
+
+  const rectOfComponents = useCallback(
+    (ids: readonly string[]): Rect | null => {
+      const circuit = doc.circuit(sheetRef.current);
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const id of ids) {
+        const comp = circuit.components.find((c) => c.id === id);
+        if (comp === undefined) continue;
+        const { rect } = compLayout(comp, doc.circuits);
+        minX = Math.min(minX, rect.x);
+        minY = Math.min(minY, rect.y);
+        maxX = Math.max(maxX, rect.x + rect.w);
+        maxY = Math.max(maxY, rect.y + rect.h);
+      }
+      return Number.isFinite(minX) ? { x: minX, y: minY, w: maxX - minX, h: maxY - minY } : null;
+    },
+    [doc],
+  );
+
   // Sim frames bump the canvas (the store mutates in place; version signals).
   const simVersion = useSyncExternalStore(
     sim?.store.subscribe ?? (() => () => {}),
@@ -295,6 +373,16 @@ export default forwardRef<
   useEffect(() => {
     sel.clear();
     lastPulseChanges.current = null;
+    if (spotlightTimer.current !== null) {
+      window.clearTimeout(spotlightTimer.current);
+      spotlightTimer.current = null;
+    }
+    if (locateTimer.current !== null) {
+      window.clearTimeout(locateTimer.current);
+      locateTimer.current = null;
+    }
+    setSpotlight(null); // a wire index means nothing on another sheet
+    setLocateFocus(null);
     setTick((t) => t + 1);
   }, [sheetIdx, sel]);
 
@@ -407,7 +495,12 @@ export default forwardRef<
         camera,
         view,
         sel,
-        { ...tool.overlay(), now: pulsesOn ? tMs : undefined },
+        {
+          ...tool.overlay(),
+          now: pulsesOn || spotlight !== null ? tMs : undefined,
+          spotlightWire: spotlight,
+          revealGeneratedWires: revealTunnelWiring,
+        },
         simOverlay,
         gridOn,
         showValues,
@@ -428,6 +521,8 @@ export default forwardRef<
       gridOn,
       showValues,
       instancePath,
+      spotlight,
+      revealTunnelWiring,
     ],
   );
 
@@ -576,16 +671,24 @@ export default forwardRef<
       },
       select: (components) => {
         sel.set(components, []);
+        focusRectOn(rectOfComponents(components));
         bump();
         report();
       },
       selectWire: (wireIdx) => {
         sel.set([], [wireIdx]);
+        focusRectOn(rectOfWire(wireIdx));
+        setSpotlight(wireIdx);
+        if (spotlightTimer.current !== null) window.clearTimeout(spotlightTimer.current);
+        spotlightTimer.current = window.setTimeout(() => {
+          spotlightTimer.current = null;
+          setSpotlight(null);
+        }, 1800);
         bump();
         report();
       },
     }),
-    [doc, tool, sel, bump, report],
+    [doc, tool, sel, bump, report, focusRectOn, rectOfComponents, rectOfWire],
   );
 
   const pathFlowLive = pathPlaying && pathIds !== null && pathIds.length > 1;
@@ -594,14 +697,14 @@ export default forwardRef<
     <CanvasHost
       draw={draw}
       revision={tick + simVersion}
-      animate={pulsesLive || pathFlowLive || (pulsesOn && warningLive)}
+      animate={pulsesLive || pathFlowLive || spotlight !== null || (pulsesOn && warningLive)}
       showPerf={showPerf}
       classicNav={classicNav}
       invertTouchpad={invertTouchpad}
       invertZoom={invertZoom}
       themeName={themeName}
       sceneBounds={initialBounds}
-      focusRect={pathFocus}
+      focusRect={locateFocus ?? pathFocus}
       onPointerDown={(w, info) => tool.down(w, info)}
       onPointerMove={(w) => tool.move(w)}
       onPointerUp={(w, info) => tool.up(info, w)}

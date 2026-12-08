@@ -97,6 +97,12 @@ export interface LoadResult {
 export interface SaveResult {
   ok: boolean;
   errors: LoadError[];
+  /**
+   * The exact canonical document written, on a successful save. When the save
+   * repaired or dropped elements, the editor adopts this so the canvas and the
+   * file on disk agree.
+   */
+  document?: unknown;
 }
 
 export interface NetChange {
@@ -223,6 +229,12 @@ export interface CoreApi {
     autosave?: boolean,
     label?: string,
   ): Promise<SaveResult>;
+  /**
+   * Validate an in-memory document without loading it into the engine. Returns
+   * every problem (including netlist-level ones) for the editor's Problems
+   * panel; the running simulation is untouched.
+   */
+  validateCircuit(document: unknown): Promise<LoadError[]>;
 
   play(hz: number): Promise<void>;
   pause(): Promise<void>;

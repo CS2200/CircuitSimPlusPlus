@@ -11,6 +11,7 @@
 import type { Core } from "../ipc";
 import type {
   CompId,
+  LoadError,
   LoadResult,
   NamedComponent,
   NetId,
@@ -332,17 +333,24 @@ export class SimController {
     label?: string,
   ): Promise<SaveResult> {
     if (!this.store.loaded) {
-      const ok = await this.loadEditedAt(doc, path, this.root);
-      if (!ok) return { ok: false, errors: [...this.store.loadErrors] };
-    } else {
-      // The document now lives at `path`: remember it, so a later re-sync of a
-      // file-backed document (the live edit re-sync, the waveform's load)
-      // resolves memory autoloads next to the file (§11) instead of against the
-      // process CWD. Without this, Save As left `loadedPath` null and every
-      // re-sync after the save loaded the bytes with no base directory.
-      this.loadedPath = path;
+      // Try to establish engine context (and the autoload base directory), but
+      // DO NOT let a validation failure block the write. The shell saves
+      // without a session, and the core drops the offending elements and
+      // reports them as warnings — losing a student's draft is worse.
+      await this.loadEditedAt(doc, path, this.root);
     }
+    // The document now lives at `path`: remember it, so a later re-sync of a
+    // file-backed document (the live edit re-sync, the waveform's load)
+    // resolves memory autoloads next to the file (§11) instead of against the
+    // process CWD. Without this, Save As left `loadedPath` null and every
+    // re-sync after the save loaded the bytes with no base directory.
+    this.loadedPath = path;
     return this.core.api.saveCircuit(path, doc.data, autosave, label);
+  }
+
+  /** Validate the live document without loading or disturbing the engine. */
+  validate(doc: CircuitDocument): Promise<LoadError[]> {
+    return this.core.api.validateCircuit(doc.data);
   }
 
   unload(): void {

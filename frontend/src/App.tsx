@@ -34,6 +34,7 @@ import WaveformView from "./components/WaveformView";
 import HistoryPreview from "./components/HistoryPreview";
 import ClosePrompt, { type CloseChoice } from "./components/ClosePrompt";
 import ConfirmDialog from "./components/ConfirmDialog";
+import ProblemsPanel from "./components/ProblemsPanel";
 import RecoveryDialog from "./components/RecoveryDialog";
 import ResizeHandle from "./components/ResizeHandle";
 import SaveIndicator, { type SaveState } from "./components/SaveIndicator";
@@ -45,9 +46,10 @@ import { StressScene } from "./render/stressScene";
 import { AutosaveController } from "./model/autosave";
 import { CircuitDocument, simulationRoot } from "./model/document";
 import { pathSegmentIds } from "./model/timing";
-import type { CsxCircuit, CsxComponent } from "./model/csx";
+import type { CsxCircuit, CsxComponent, CsxDocument } from "./model/csx";
 import { formatRadixValue, parseRadixValueMasked } from "./lib/radix";
 import { saveToastText } from "./lib/saveMessage";
+import { loadErrorWhere } from "./lib/loadErrorWhere";
 import { pushToast, type Toast } from "./lib/toasts";
 import { newDocKey, recoveryStore, type RecoveryMeta } from "./model/recovery";
 import { historyStore, type HistoryUsage, type VersionMeta } from "./model/versionStore";
@@ -63,6 +65,7 @@ import {
   type PaletteItem,
 } from "./editor/catalog";
 import { compLayout } from "./editor/layout";
+import { tunnelProblems } from "./editor/tunnels";
 import { rerouteWire } from "./editor/reroute";
 import { buildDemoDoc } from "./editor/demoCircuit";
 import { buildMockDemoDoc } from "./editor/mockDemoCircuit";
@@ -283,6 +286,8 @@ export default function App() {
   const [pulsesOn, setPulsesOn] = useState(() => loadBoolPref(PREF_PULSES, true));
   const [pulseSpeed, setPulseSpeed] = useState(() => loadNumPref(PREF_PULSE_SPEED, 100));
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
+  /** Reveal the generated net-side wiring of every tunnel group (normally hidden). */
+  const [showTunnelWiring, setShowTunnelWiring] = useState(false);
   /** Classic navigation: plain scroll pans, pinch/Ctrl+scroll zooms (on by default). */
   const [classicNav, setClassicNav] = useState(() => loadBoolPref(PREF_CLASSIC_NAV, true));
   /** Trackpad inversion (Settings → Canvas). */
@@ -340,6 +345,21 @@ export default function App() {
     loadBoolPref(PREF_AUTOSAVE_FILE, true),
   );
   const [saveState, setSaveState] = useState<SaveState>({ kind: "new" });
+  /**
+   * A load repaired/dropped something. The panel lets the student save the
+   * cleaned copy or keep the original file on disk; autosave is paused until
+   * they choose, so a destructive repair is never committed silently.
+   */
+  const [pendingRepairs, setPendingRepairs] = useState<{
+    messages: string[];
+    originalText: string;
+    path: string | null;
+  } | null>(null);
+  const pendingRepairsRef = useRef<typeof pendingRepairs>(null);
+  /** "Check circuit" results (the full problem list, not just the banner's 3). */
+  const [problemsOpen, setProblemsOpen] = useState(false);
+  const [problems, setProblems] = useState<LoadError[]>([]);
+  const [problemsChecking, setProblemsChecking] = useState(false);
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -957,6 +977,8 @@ export default function App() {
       setFilePathNow(path);
       setSheet(0);
       setClosedSheets(new Set()); // a new file opens with every tab
+      setPendingRepairs(null); // a different document must not inherit them
+      pendingRepairsRef.current = null;
       // A new document has no observed run: do not briefly show the old
       // file's Timing table while the new load lands.
       sim.store.forgetTiming();
@@ -1030,11 +1052,22 @@ export default function App() {
     if (repaired) {
       d.markDirty();
       editorRef.current?.refresh();
-      // docRef is updated by an effect; tell autosave after that lands.
-      setTimeout(() => autosaveRef.current?.notifyChanged(), 0);
       setSaveState({ kind: "dirty" });
-      toast("Repaired a broken wire join on load — save to keep the fix");
+      const messages =
+        opened.repairs.length > 0
+          ? opened.repairs
+          : d.repairedOnLoad
+            ? ["a wire was joined to itself; its loose end was left unconnected"]
+            : [];
+      // Do NOT autosave a destructive repair: the student chooses whether the
+      // cleaned copy replaces the file, or whether the original stays untouched.
+      setPendingRepairs({
+        messages,
+        originalText: opened.originalText,
+        path: opened.path ?? null,
+      });
     } else {
+      setPendingRepairs(null);
       setSaveState({ kind: "clean" });
     }
     await discardRecovery();
@@ -1044,10 +1077,11 @@ export default function App() {
     docKeyRef.current = newDocKey();
     forgetSavedFileHandle(); // opened a different file (§38)
     diskConflictRef.current = false;
-    // Engine side: path-load in the shell (autoloads resolve next to the
-    // file, DESIGN.md §5.2); bytes-load in the browser/mock. Failures land
-    // in the sim banner via the store.
-    const load = opened.path !== null ? sim.loadFromPath(d, opened.path) : sim.load(d);
+    // Engine side: send the TEXT the editor loader just sanitized, with the
+    // path only as the autoload base (contract v1.5, DESIGN.md §5.2). Reading
+    // the raw file again would hand the engine the invalid element the editor
+    // just repaired. Failures land in the sim banner via the store.
+    const load = opened.path !== null ? sim.loadEditedAt(d, opened.path) : sim.load(d);
     if (opened.path !== null) void recordWriteStat(opened.path);
     void load.then((ok) => {
       if (ok) toast(`Opened ${opened.name}`);
@@ -1066,11 +1100,26 @@ export default function App() {
           toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
           return;
         }
+        // An explicit save accepts the repaired document.
+        setPendingRepairs(null);
+        pendingRepairsRef.current = null;
         // The bytes on disk do not include anything newer than `revision`.
         // Leave the document dirty (and keep its recovery copy) when an edit
         // raced the write; a later save/autosave will persist the newer state.
         const stillOpen = docRef.current === doc;
         const current = stillOpen && doc.markCleanIfUnchanged(revision);
+        // A save may have repaired or dropped elements. Adopt the exact
+        // document that reached the disk, so the canvas and the file agree and
+        // the engine can clear the load-error banner. Only do this when the
+        // write is still current — a newer edit must keep the in-memory state.
+        if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
+          const adopted = doc.adoptSavedData(res.document as CsxDocument);
+          if (adopted) {
+            editorRef.current?.select([]); // wire indexes may have shifted
+            editorRef.current?.refresh();
+            void sim.resync(doc);
+          }
+        }
         if (stillOpen) {
           setFilePathNow(path);
           editorRef.current?.refresh(); // re-report the dirty flag
@@ -1107,6 +1156,30 @@ export default function App() {
   );
 
   /**
+   * The Repairs panel's “Keep original” action: put the pre-repair document
+   * back in the editor. The file on disk was never overwritten (autosave was
+   * paused while repairs were pending), so this restores exactly what the
+   * student opened and lets them fix it by hand. The engine will report the
+   * original errors again in the load banner, which is the point.
+   */
+  const keepOriginalRepairs = useCallback(async () => {
+    const pending = pendingRepairsRef.current;
+    if (pending === null) return;
+    let original: CircuitDocument;
+    try {
+      original = initDoc(CircuitDocument.fromJson(pending.originalText));
+    } catch (err) {
+      toast(`Could not restore the original: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    adoptDoc(original, pending.path);
+    setPendingRepairs(null);
+    setSaveState({ kind: "clean" });
+    void (pending.path !== null ? sim.loadEditedAt(original, pending.path) : sim.load(original));
+    await discardRecovery();
+  }, [adoptDoc, discardRecovery, sim, toast]);
+
+  /**
    * Browser save (§38): with a file already chosen this writes straight to it,
    * so Ctrl+S behaves like a real save instead of re-asking for a name. Only
    * "Save As" (or the first save) opens the picker.
@@ -1116,6 +1189,8 @@ export default function App() {
       const revision = doc.revision;
       const saved = await saveTextFile(suggested, doc.toJson(), { forcePicker });
       if (!saved) return false; // cancelled — nothing was written
+      setPendingRepairs(null); // an explicit save accepts the cleaned document
+      pendingRepairsRef.current = null;
       // Like a shell save, a write that finished after a newer edit must not
       // clear the dirty flag or throw away the recovery copy.
       const stillOpen = docRef.current === doc;
@@ -1309,6 +1384,13 @@ export default function App() {
       }
       recoveryKeyRef.current = key;
 
+      // A destructive load repair is waiting on the student: never let the
+      // autosave silently replace the original file with the cleaned copy.
+      if (pendingRepairsRef.current !== null) {
+        setSaveState({ kind: "dirty" });
+        return;
+      }
+
       if (realPath !== null && autosaveFileRef.current) {
         // External-change guard: never silently overwrite a file that changed
         // underneath us (another editor, a git checkout, a dropbox sync).
@@ -1337,6 +1419,16 @@ export default function App() {
         // the trailing autosave flush will write that state.
         const stillOpen = docRef.current === d;
         const current = stillOpen && d.markCleanIfUnchanged(revision);
+        // Keep the canvas on the same document the autosave just wrote when it
+        // had to repair/drop elements. A newer edit keeps the live state.
+        if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
+          const adopted = d.adoptSavedData(res.document as CsxDocument);
+          if (adopted) {
+            editorRef.current?.select([]);
+            editorRef.current?.refresh();
+            void sim.resync(d);
+          }
+        }
         if (stillOpen) {
           editorRef.current?.refresh();
           if (current) {
@@ -1365,6 +1457,9 @@ export default function App() {
   useEffect(() => {
     docRef.current = doc;
   }, [doc]);
+  useEffect(() => {
+    pendingRepairsRef.current = pendingRepairs;
+  }, [pendingRepairs]);
   useEffect(() => {
     filePathRef.current = filePath;
   }, [filePath]);
@@ -1760,15 +1855,27 @@ export default function App() {
       const read = await readCircuitText(path);
       const reloaded = initDoc(CircuitDocument.fromJson(read.text));
       adoptDoc(reloaded, path);
-      void sim.loadFromPath(reloaded, path);
+      // The text just read is the editor-sanitized copy; load that (not the
+      // raw file again) so the engine sees the same document the canvas does.
+      void sim.loadEditedAt(reloaded, path);
       diskConflictRef.current = false;
       if (read.repaired || reloaded.repairedOnLoad) {
         reloaded.markDirty();
         editorRef.current?.refresh();
-        setTimeout(() => autosaveRef.current?.notifyChanged(), 0);
         setSaveState({ kind: "dirty" });
-        toast(`Reloaded ${baseName(path)} — repaired a broken wire join; save to keep the fix`);
+        const messages =
+          read.repairs.length > 0
+            ? read.repairs
+            : reloaded.repairedOnLoad
+              ? ["a wire was joined to itself; its loose end was left unconnected"]
+              : [];
+        setPendingRepairs({
+          messages,
+          originalText: read.original,
+          path,
+        });
       } else {
+        setPendingRepairs(null);
         setSaveState({ kind: "clean" });
       }
       await discardRecovery();
@@ -2004,6 +2111,42 @@ export default function App() {
     [doc, switchSheet],
   );
 
+  /** The banner's human “where”: sheet + part/pin + grid position. */
+  const errorWhere = useCallback((err: LoadError) => loadErrorWhere(doc, err), [doc]);
+
+  /**
+   * Check Circuit: validate the live document without loading it into the
+   * engine, so a running simulation is never reset just to look for problems.
+   * The results panel can be rechecked after each fix.
+   */
+  const checkCircuit = useCallback(async () => {
+    setProblemsOpen(true);
+    setProblemsChecking(true);
+    try {
+      const engineErrors = await sim.validate(doc);
+      // Tunnel-group structure is an editor concern (generated net touching
+      // ordinary copper, mismatched widths, an unwired local pin), so merge it
+      // into the same panel.
+      const tunnelErrors: LoadError[] = doc.circuits.flatMap((circuit) =>
+        tunnelProblems(circuit).map((problem) => {
+          const idx = circuit.components.findIndex((c) => c.id === problem.compIds[0]);
+          return {
+            kind: "other" as const,
+            message: problem.message,
+            circuit: circuit.name,
+            comp_id: idx >= 0 ? idx : undefined,
+          };
+        }),
+      );
+      setProblems([...engineErrors, ...tunnelErrors]);
+    } catch (err) {
+      toast(`Check failed: ${err instanceof Error ? err.message : String(err)}`);
+      setProblems([]);
+    } finally {
+      setProblemsChecking(false);
+    }
+  }, [doc, sim, toast]);
+
   // Whatever brings a closed circuit to the canvas — the hierarchy tree, the
   // tab strip, a double-click into an instance, the scope bar's way back —
   // reopens its tab.
@@ -2111,6 +2254,15 @@ export default function App() {
           },
         ],
       },
+      {
+        label: "Circuit",
+        items: [
+          {
+            label: "Check Circuit…",
+            onSelect: () => void checkCircuit(),
+          },
+        ],
+      },
       // The Simulation menu is retired for now (UI_OVERHAUL §15): the sim
       // transport bar owns step/reset/run-to, the speed slider owns the clock
       // (the Hz preset list was redundant), and the T_obs chip toggles the
@@ -2136,6 +2288,11 @@ export default function App() {
             label: "Show live values",
             checked: showValues,
             onSelect: () => setShowValues(!showValues),
+          },
+          {
+            label: "Show tunnel wiring",
+            checked: showTunnelWiring,
+            onSelect: () => setShowTunnelWiring(!showTunnelWiring),
           },
           {
             label: "Animate signal pulses",
@@ -2190,6 +2347,7 @@ export default function App() {
     reloadFromDisk,
     gridOn,
     showValues,
+    showTunnelWiring,
     pulsesOn,
     showPerf,
     pathOn,
@@ -2199,6 +2357,7 @@ export default function App() {
     timingTabVisible,
     sim,
     simVersion,
+    checkCircuit,
     waveOpen,
     openWaveform,
   ]);
@@ -2556,6 +2715,10 @@ export default function App() {
               waveOpen={waveOpen}
               onToggleWave={() => (waveOpen ? setWaveOpen(false) : void openWaveform())}
               onLocateError={locateLoadError}
+              errorWhere={errorWhere}
+              repairs={pendingRepairs?.messages ?? null}
+              onSaveRepairs={() => void saveNow(false)}
+              onKeepOriginalRepairs={() => void keepOriginalRepairs()}
             />
           ) : undefined
         }
@@ -2766,6 +2929,7 @@ export default function App() {
                   invertZoom={invertZoom}
                   showValues={showValues}
                   showPerf={showPerf}
+                  revealTunnelWiring={showTunnelWiring}
                 />
                 {/* §94: an empty sheet says what goes here. Hidden the moment a
                     part is being placed, so the ghost has the canvas to itself. */}
@@ -3108,6 +3272,18 @@ export default function App() {
           }}
         />
       )}
+      <ProblemsPanel
+        open={problemsOpen}
+        doc={doc}
+        errors={problems}
+        checking={problemsChecking}
+        onClose={() => setProblemsOpen(false)}
+        onRecheck={() => void checkCircuit()}
+        onLocate={(err) => {
+          setProblemsOpen(false);
+          locateLoadError(err);
+        }}
+      />
       {recoveryOpen && recoveries.length > 0 && (
         <RecoveryDialog
           entries={recoveries}

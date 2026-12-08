@@ -640,12 +640,17 @@ impl Sim for Session {
         // One shared implementation: parse → seal → append to the history
         // container. Validation problems do NOT block the write — they ride
         // back as warnings, so a mid-edit draft is never lost.
-        match format::save_history_atomic_with_mode(path, document, autosave, label) {
-            Ok(warnings) => SaveResult {
+        match format::save_history_atomic_with_mode_outcome(path, document, autosave, label) {
+            Ok(outcome) => SaveResult {
                 ok: true,
-                errors: warnings,
+                errors: outcome.warnings,
+                document: Some(outcome.document),
             },
-            Err(errors) => SaveResult { ok: false, errors },
+            Err(errors) => SaveResult {
+                ok: false,
+                errors,
+                document: None,
+            },
         }
     }
 

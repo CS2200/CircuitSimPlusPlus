@@ -14,6 +14,7 @@ import {
   type Rotation,
 } from "./csx";
 import { UndoHistory, type Command, type HistoryEvent } from "./history";
+import { canonicalJson } from "./historyFile";
 import { migrateNamedWiresToTunnels } from "./tunnelMigration";
 import {
   normalizeTunnelLabel,
@@ -101,7 +102,7 @@ export class CircuitDocument {
   /** The loader salvaged an invalid self-joining wire; save to persist it. */
   repairedOnLoad = false;
 
-  private constructor(readonly data: CsxDocument) {
+  private constructor(public data: CsxDocument) {
     this.history.onEvent = (e) => this.onHistoryEvent?.(e);
   }
 
@@ -179,6 +180,30 @@ export class CircuitDocument {
   /** Test/debug serialization; saving goes through the backend's canonical serializer. */
   toJson(): string {
     return JSON.stringify(this.data, null, 2);
+  }
+
+  /**
+   * Adopt the exact document a successful save wrote. The save path repairs or
+   * drops invalid elements, so the in-memory document can differ from the file;
+   * replacing the data here keeps the canvas and the file in step. Undo history
+   * is cleared because its snapshots describe the pre-repair document (the file
+   * was just written, so the safe state is the one on disk). Returns true when
+   * the circuits actually changed.
+   */
+  adoptSavedData(next: CsxDocument): boolean {
+    // Compare structurally: the backend's canonical serializer may order keys
+    // differently from the in-memory objects even when the circuits are equal.
+    if (canonicalJson(this.data.circuits) === canonicalJson(next.circuits)) {
+      // Same design (a clean save only re-stamped the notice/signature): keep
+      // undo history and the live selection untouched.
+      this.data = next;
+      return false;
+    }
+    this.data = next;
+    this.history.clear();
+    this._revision++;
+    this._dirty = false;
+    return true;
   }
 
   get name(): string {
