@@ -8,6 +8,15 @@ interface Collected {
   labels: Set<string>;
 }
 
+/** Match a component/pin label as a whole token, not as a substring of c30. */
+function mentionsAny(message: string, labels: Iterable<string>): boolean {
+  for (const label of labels) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(message)) return true;
+  }
+  return false;
+}
+
 function collect(doc: CircuitDocument): Collected {
   const errors: LoadError[] = [];
   const labels = new Set<string>();
@@ -51,7 +60,7 @@ export function tunnelLoadErrors(doc: CircuitDocument): LoadError[] {
 export function explainedByTunnelWidth(err: LoadError, doc: CircuitDocument): boolean {
   if (err.kind !== "bitsize-mismatch") return false;
   const { labels } = collect(doc);
-  return [...labels].some((label) => err.message.includes(label));
+  return mentionsAny(err.message, labels);
 }
 
 /** Tunnel rows first, with explained core bitsize rows removed. */
@@ -63,9 +72,6 @@ export function mergeTunnelLoadErrors(
   if (tunnel.length === 0) return [...errors];
   return [
     ...tunnel,
-    ...errors.filter(
-      (e) =>
-        !(e.kind === "bitsize-mismatch" && [...labels].some((label) => e.message.includes(label))),
-    ),
+    ...errors.filter((e) => !(e.kind === "bitsize-mismatch" && mentionsAny(e.message, labels))),
   ];
 }
