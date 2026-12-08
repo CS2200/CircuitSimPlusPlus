@@ -740,6 +740,8 @@ export interface SceneWarning {
   widths?: number[];
   /** Width mismatch: every pin on the net, with its declared width. */
   pins?: WarningPin[];
+  /** Width mismatch on a tunnel group rather than a wire net. */
+  tunnel?: boolean;
   /** Dangling pin: the part's display name (e.g. "Register"). */
   partName?: string;
 }
@@ -1268,6 +1270,9 @@ export class DocScene {
   private tunnelLeads: { wire: number; comp: string; a: Vec2; b: Vec2; far: Vec2 }[] = [];
   /** Tunnel ports/groups with an editor-invalid state, blinking on the canvas. */
   private tunnelInvalid = new Set<string>();
+  /** Width-mismatch offenders (red, flashing) and the rest of their group (yellow). */
+  private tunnelWidthBad = new Set<string>();
+  private tunnelWidthRest = new Set<string>();
   /** Pin positions left dangling on a wired-up part (computed in `sync`). */
   private danglingPins: Vec2[] = [];
   /** Diagnostics the canvas draws and hover explains (computed in `sync`). */
@@ -1308,9 +1313,24 @@ export class DocScene {
     for (const wires of this.generatedByLabel.values()) {
       for (const i of wires) this.generatedWires.add(i);
     }
+    const tunnelIssues = tunnelProblems(c, this.circuits);
     this.tunnelInvalid = new Set<string>();
-    for (const problem of tunnelProblems(c)) {
-      for (const id of problem.compIds) this.tunnelInvalid.add(id);
+    this.tunnelWidthBad = new Set<string>();
+    this.tunnelWidthRest = new Set<string>();
+    for (const problem of tunnelIssues) {
+      if (problem.offending !== undefined && problem.offending.length > 0) {
+        // Only the port(s) that disagree flash red; the rest of the group is
+        // the yellow "check the others too" context.
+        for (const id of problem.offending) {
+          this.tunnelInvalid.add(id);
+          this.tunnelWidthBad.add(id);
+        }
+        for (const id of problem.compIds) {
+          if (!problem.offending.includes(id)) this.tunnelWidthRest.add(id);
+        }
+      } else {
+        for (const id of problem.compIds) this.tunnelInvalid.add(id);
+      }
     }
     this.tagWidths.clear();
     this.layouts = new Map(c.components.map((x) => [x.id, compLayout(x, this.circuits)]));
@@ -1474,6 +1494,38 @@ export class DocScene {
         message: "Open wire end — connect it to a pin, or delete the wire.",
         at: { x: at.x, y: at.y },
       });
+    }
+    // Tunnel width mismatch: the warning belongs to the exact port that
+    // disagrees, so hover/Inspector name that connection rather than the whole
+    // group. The rest of the group gets the yellow marker in the draw pass.
+    for (const problem of tunnelIssues) {
+      if (problem.expected === undefined || problem.offending === undefined) continue;
+      const widths = [...new Set(problem.widths?.map((w) => w.bits) ?? [])].sort((a, b) => a - b);
+      const pins = (problem.widths ?? []).map((w) => ({
+        compId: w.compId,
+        pin: "local",
+        bits: w.bits,
+      }));
+      for (const id of problem.offending) {
+        const layout = this.layouts.get(id);
+        if (layout === undefined) continue;
+        const local = layout.pins.find((p) => p.name === "local");
+        warnings.push({
+          kind: "width-mismatch",
+          message: problem.message,
+          at:
+            local !== undefined
+              ? { x: local.x, y: local.y }
+              : {
+                  x: layout.rect.x + layout.rect.w / 2,
+                  y: layout.rect.y + layout.rect.h / 2,
+                },
+          compId: id,
+          widths,
+          pins,
+          tunnel: true,
+        });
+      }
     }
     this.warnings = warnings;
     this.bounds = computeBounds(
@@ -1721,7 +1773,11 @@ export class DocScene {
     // An open wire end is a diagnostic but not an animation: the X already
     // marks it, while a mismatch, a dangling pin, or an invalid tunnel group
     // keeps the canvas animating.
-    return this.tunnelInvalid.size > 0 || this.warnings.some((w) => w.kind !== "open-wire");
+    return (
+      this.tunnelInvalid.size > 0 ||
+      this.tunnelWidthRest.size > 0 ||
+      this.warnings.some((w) => w.kind !== "open-wire")
+    );
   }
 
   /** Every diagnostic on this sheet, for badges, hover, and the status bar. */
@@ -1758,6 +1814,14 @@ export class DocScene {
       }
     }
     if (bestPin !== null) return bestPin;
+    // A tunnel width mismatch lives on the port body/local pin, not on a wire.
+    const comp = this.pickComponent(world);
+    if (comp !== null) {
+      const warning = this.warnings.find(
+        (w) => w.kind === "width-mismatch" && w.tunnel === true && w.compId === comp.compId,
+      );
+      if (warning !== undefined) return warning;
+    }
     const wire = this.pickWire(world);
     if (wire !== null) {
       const warning = this.warningForWire(wire.wireIdx);
@@ -2886,8 +2950,26 @@ export class DocScene {
       }
     }
 
+    // Tunnel width mismatch: the rest of the group is YELLOW context; the port
+    // that actually disagrees is the RED flashing one below.
+    if (this.tunnelWidthRest.size > 0) {
+      for (const id of this.tunnelWidthRest) {
+        const layout = this.layouts.get(id);
+        if (layout === undefined || this.tunnelInvalid.has(id)) continue;
+        const r = layout.rect;
+        renderer.drawPath(roundRectPath(r.x - 0.12, r.y - 0.12, r.w + 0.24, r.h + 0.24, 0.4), {
+          stroke: theme.violation,
+          lineWidth: 0.12,
+          alpha: 0.9,
+        });
+      }
+      renderer.flush();
+    }
+
     // Invalid tunnel ports/groups blink like an unconnected pin: a hard ring
-    // plus a small "!" badge. Steady when the canvas is not animating.
+    // plus a small "!" badge. Steady when the canvas is not animating. A width
+    // offender gets its "!" at the local connection point; other tunnel errors
+    // keep the body-corner badge.
     if (this.tunnelInvalid.size > 0) {
       const t = overlay.now;
       if (t === undefined || Math.floor(t / 300) % 2 === 0) {
@@ -2899,8 +2981,11 @@ export class DocScene {
             stroke: theme.wire.x,
             lineWidth: 0.16,
           });
-          const bx = r.x + r.w + 0.15;
-          const by = r.y - 0.15;
+          const local = this.tunnelWidthBad.has(id)
+            ? layout.pins.find((p) => p.name === "local")
+            : undefined;
+          const bx = local !== undefined ? local.x : r.x + r.w + 0.15;
+          const by = local !== undefined ? local.y - 0.55 : r.y - 0.15;
           renderer.drawPath(circlePath(bx, by, 0.38), {
             fill: theme.wire.x,
             stroke: theme.panel,
@@ -3166,7 +3251,9 @@ export class DocScene {
     // badge above the offending net names it while the wire itself flashes; the
     // hover card (and the Inspector) carry the sentence. Drawing the badge
     // regardless of `overlay.now` keeps it visible when animation is off.
-    const mismatchWarnings = this.warnings.filter((w) => w.kind === "width-mismatch");
+    const mismatchWarnings = this.warnings.filter(
+      (w) => w.kind === "width-mismatch" && w.tunnel !== true,
+    );
     if (mismatchWarnings.length > 0) {
       const badgeR = 0.5;
       const badges: PathCmd[] = [];

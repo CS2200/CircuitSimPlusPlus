@@ -8,13 +8,28 @@
  */
 import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire } from "../model/csx";
 import { isFreeEndpoint, isJoinEndpoint, isPinEndpoint } from "../model/csx";
+import { compLayout } from "./layout";
 
 export type PinPos = (comp: CsxComponent, pin: string) => { pos: [number, number] } | null;
 
 export interface TunnelProblem {
   label: string;
+  /** Every port the problem belongs to (the Inspector shows it on each). */
   compIds: string[];
   message: string;
+  /** Width mismatch: the width the group should have (the majority width). */
+  expected?: number;
+  /** Width mismatch: the ports that disagree with `expected`. */
+  offending?: string[];
+  /** Width mismatch: every port in the group and its declared width. */
+  widths?: {
+    compId: string;
+    bits: number;
+    /** The width of the pin on the other side of the port's local lead, if known. */
+    localBits?: number;
+    /** That other pin's `comp.pin`, e.g. "c320.b". */
+    connectedTo?: string;
+  }[];
 }
 
 /** Trim and upper-case a user-entered tunnel label. Empty means ungrouped. */
@@ -146,8 +161,36 @@ function connectedNetPins(circuit: CsxCircuit, ports: readonly CsxComponent[]): 
   return seenPins.size;
 }
 
+/**
+ * The declared width of the pin a tunnel's local lead reaches, when it reaches
+ * a real pin. This is what catches the common case where every tunnel in a
+ * group says 1-bit but one of them is wired to a 4-bit comparator input: the
+ * group itself is consistent, the CONNECTION is not.
+ */
+function localConnectionWidth(
+  circuit: CsxCircuit,
+  portId: string,
+  circuits: readonly CsxCircuit[],
+): { bits: number; connectedTo: string } | null {
+  const wire = circuit.wires.find((w) =>
+    [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === portId && e.pin === "local"),
+  );
+  if (wire === undefined) return null;
+  const other =
+    isPinEndpoint(wire.a) && wire.a.comp === portId && wire.a.pin === "local" ? wire.b : wire.a;
+  if (!isPinEndpoint(other)) return null;
+  const comp = circuit.components.find((c) => c.id === other.comp);
+  if (comp === undefined) return null;
+  const pin = compLayout(comp, circuits).pins.find((p) => p.name === other.pin);
+  if (pin === undefined) return null;
+  return { bits: Math.max(1, pin.bitsize ?? 1), connectedTo: `${other.comp}.${other.pin}` };
+}
+
 /** Editor-invalid tunnel-group states. Load-valid; the canvas blinks them. */
-export function tunnelProblems(circuit: CsxCircuit): TunnelProblem[] {
+export function tunnelProblems(
+  circuit: CsxCircuit,
+  circuits: readonly CsxCircuit[] = [circuit],
+): TunnelProblem[] {
   const problems: TunnelProblem[] = [];
   const groups = new Map<string, CsxComponent[]>();
   for (const comp of circuit.components) {
@@ -189,17 +232,54 @@ export function tunnelProblems(circuit: CsxCircuit): TunnelProblem[] {
         message: `Tunnel group ${label} is unpaired — it needs at least two ports.`,
       });
     }
-    const widths = new Set(
-      ports.map((p) => {
-        const bits = p.attrs?.bitsize;
-        return typeof bits === "number" && Number.isFinite(bits) ? bits : 1;
-      }),
-    );
-    if (widths.size > 1) {
+    const portWidths = ports.map((p) => {
+      const bits = p.attrs?.bitsize;
+      const local = localConnectionWidth(circuit, p.id, circuits);
+      return {
+        compId: p.id,
+        bits: typeof bits === "number" && Number.isFinite(bits) ? Math.max(1, bits) : 1,
+        ...(local !== null && { localBits: local.bits, connectedTo: local.connectedTo }),
+      };
+    });
+    const declared = [...new Set(portWidths.map((w) => w.bits))].sort((a, b) => a - b);
+    const connected = [
+      ...new Set(portWidths.flatMap((w) => (w.localBits === undefined ? [] : [w.localBits]))),
+    ].sort((a, b) => a - b);
+    if (declared.length > 1 || connected.some((b) => b !== portWidths[0].bits)) {
+      // "The rest of the group" is the majority DECLARED width (the tunnel's own
+      // bitsize); on a tie the first port the student placed is the reference.
+      // A port is offending when its declaration or the pin it actually reaches
+      // disagrees with that width.
+      const counts = new Map<number, number>();
+      for (const w of portWidths) counts.set(w.bits, (counts.get(w.bits) ?? 0) + 1);
+      let expected = portWidths[0]?.bits ?? 1;
+      let best = counts.get(expected) ?? 0;
+      for (const [bits, count] of counts) {
+        if (count > best) {
+          best = count;
+          expected = bits;
+        }
+      }
+      const offendingPorts = portWidths.filter(
+        (w) => w.bits !== expected || (w.localBits !== undefined && w.localBits !== expected),
+      );
+      const offending = offendingPorts.map((w) => w.compId);
+      const details = offendingPorts.map((w) =>
+        w.localBits !== undefined && w.localBits !== w.bits
+          ? `${w.compId} connects to ${w.connectedTo} (${w.localBits}-bit)`
+          : `${w.compId} is ${w.bits}-bit`,
+      );
+      const list = declared.map((w) => `${w}-bit`).join(" and ");
       problems.push({
         label,
         compIds,
-        message: `Tunnel group ${label} mixes bit sizes; every port must be the same width.`,
+        message:
+          `Width mismatch — tunnel group ${label} expects ${expected}-bit` +
+          (declared.length > 1 ? ` (declared: ${list})` : "") +
+          `. ${details.join("; ")}. Make the tunnel and the parts it connects to agree.`,
+        expected,
+        offending,
+        widths: portWidths,
       });
     }
     for (const port of ports) {

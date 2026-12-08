@@ -235,6 +235,37 @@ describe("canvas diagnostics", () => {
     expect(scene.hasWarning()).toBe(true);
   });
 
+  it("puts a tunnel width warning on the offending port, not the whole group", () => {
+    const d = CircuitDocument.create();
+    d.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [0, 0],
+      attrs: { label: "X", bitsize: 8 },
+    });
+    d.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [8, 0],
+      attrs: { label: "X", bitsize: 8 },
+    });
+    const bad = d.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [16, 0],
+      attrs: { label: "X", bitsize: 1 },
+    });
+    const scene = new DocScene();
+    scene.sync(d, 0);
+    const warnings = scene
+      .warningsOnSheet()
+      .filter((w) => w.kind === "width-mismatch" && w.tunnel === true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ compId: bad, widths: [1, 8] });
+    expect(warnings[0].message).toContain("expects 8-bit");
+    // Hovering the offending port finds the same warning.
+    const comp = d.circuit(0).components.find((c) => c.id === bad)!;
+    const local = compLayout(comp, d.circuits).pins.find((p) => p.name === "local")!;
+    expect(scene.warningAt({ x: local.x, y: local.y })).toBe(warnings[0]);
+  });
+
   it("keeps one width warning per net, not one per wire in the net", () => {
     const d = CircuitDocument.create();
     const not = d.addComponent(0, { type: "gate.not", pos: [0, 0], attrs: { bitsize: 1 } });

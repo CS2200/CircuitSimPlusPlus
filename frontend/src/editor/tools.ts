@@ -1651,6 +1651,16 @@ export class ToolMachine {
       if (pins.length === 0) continue;
       applyPasteDefaults(this.doc, this.circuitIdx(), pasted[i], key, pins);
     }
+    // The dropped copy should connect to whatever its pins landed on, exactly
+    // like a part placed from the palette. Tunnels keep their rule (they
+    // connect when moved), so they are excluded. The scene is synced first so
+    // pin/wire picking sees the pasted geometry, not the pre-paste document.
+    this.scene.sync(this.doc, this.circuitIdx());
+    const circuit = this.doc.circuit(this.circuitIdx());
+    const connectable = new Set(
+      pasted.filter((id) => circuit.components.find((c) => c.id === id)?.type !== "wiring.tunnel"),
+    );
+    this.autoConnectIds(connectable, key);
     this.selection.set(pasted, []);
     this.changed();
   }

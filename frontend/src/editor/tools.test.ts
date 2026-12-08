@@ -861,7 +861,9 @@ describe("delete / copy / paste / rotate", () => {
     tool.finishPaste();
     const circuit = doc.circuit(0);
     expect(circuit.components).toHaveLength(4);
-    expect(circuit.wires).toHaveLength(2);
+    // The copied wire is always carried; a coincident pasted pin may also grow
+    // a reconnect lead (that is the new drop behaviour).
+    expect(circuit.wires.length).toBeGreaterThanOrEqual(2);
     const pasted = circuit.components.slice(2);
     expect(pasted[0].pos).toEqual(ghostPos); // drops under the pointer ghost
     expect(pasted[0].pos).not.toEqual([10, 10]); // and is offset from the copy
@@ -871,6 +873,32 @@ describe("delete / copy / paste / rotate", () => {
     expect(circuit.wires[1].b).toEqual({ comp: pasted[1].id, pin: "in" });
     doc.undo();
     expect(doc.circuit(0).components).toHaveLength(2);
+  });
+
+  it("a dropped paste reconnects coincident pins like a placed part", () => {
+    const { doc, tool, and } = setup();
+    // Select the NOT, copy it, and drop the copy so its input lands exactly on
+    // the AND output (15,12). The dropped copy must grow the connection; the
+    // paste itself carries no wire between these two parts.
+    tool.down({ x: 21, y: 11 }, PI());
+    tool.up(PI());
+    tool.copy();
+    tool.move({ x: 16, y: 12 });
+    tool.paste();
+    tool.finishPaste();
+    const circuit = doc.circuit(0);
+    expect(circuit.components).toHaveLength(3);
+    const pastedNot = circuit.components[2];
+    expect(pastedNot.pos).toEqual([15, 11]);
+    const connected = circuit.wires.some((w) => {
+      const a = isPinEndpoint(w.a) ? `${w.a.comp}:${w.a.pin}` : "";
+      const b = isPinEndpoint(w.b) ? `${w.b.comp}:${w.b.pin}` : "";
+      return (
+        (a === `${pastedNot.id}:in` && b === `${and}:out`) ||
+        (b === `${pastedNot.id}:in` && a === `${and}:out`)
+      );
+    });
+    expect(connected).toBe(true);
   });
 
   it("copy of a junction chain remaps join targets", () => {

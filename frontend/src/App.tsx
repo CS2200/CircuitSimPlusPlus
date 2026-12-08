@@ -65,7 +65,7 @@ import {
   type PaletteItem,
 } from "./editor/catalog";
 import { compLayout } from "./editor/layout";
-import { tunnelProblems } from "./editor/tunnels";
+import { mergeTunnelLoadErrors } from "./lib/tunnelDiagnostics";
 import { rerouteWire } from "./editor/reroute";
 import { buildDemoDoc } from "./editor/demoCircuit";
 import { buildMockDemoDoc } from "./editor/mockDemoCircuit";
@@ -2124,21 +2124,10 @@ export default function App() {
     setProblemsChecking(true);
     try {
       const engineErrors = await sim.validate(doc);
-      // Tunnel-group structure is an editor concern (generated net touching
-      // ordinary copper, mismatched widths, an unwired local pin), so merge it
-      // into the same panel.
-      const tunnelErrors: LoadError[] = doc.circuits.flatMap((circuit) =>
-        tunnelProblems(circuit).map((problem) => {
-          const idx = circuit.components.findIndex((c) => c.id === problem.compIds[0]);
-          return {
-            kind: "other" as const,
-            message: problem.message,
-            circuit: circuit.name,
-            comp_id: idx >= 0 ? idx : undefined,
-          };
-        }),
-      );
-      setProblems([...engineErrors, ...tunnelErrors]);
+      // Tunnel rows replace the core's first-pin bitsize error; unrelated core
+      // errors still remain. Tunnel-group structure is an editor concern, so it
+      // belongs in the same panel.
+      setProblems(mergeTunnelLoadErrors(engineErrors, doc));
     } catch (err) {
       toast(`Check failed: ${err instanceof Error ? err.message : String(err)}`);
       setProblems([]);

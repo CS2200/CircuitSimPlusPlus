@@ -467,8 +467,23 @@ export default function InspectorPanel({
 
   const tunnelIssues =
     comp.type === "wiring.tunnel"
-      ? tunnelProblems(doc.circuit(circuitIdx)).filter((p) => p.compIds.includes(comp.id))
+      ? tunnelProblems(doc.circuit(circuitIdx), doc.circuits).filter((p) =>
+          p.compIds.includes(comp.id),
+        )
       : [];
+  const tunnelWidthIssue = tunnelIssues.find(
+    (p) => p.expected !== undefined && p.widths !== undefined,
+  );
+  // If every connected local pin agrees (e.g. all 32-bit), the useful fix is to
+  // move the tunnel group to THAT width. With mixed local widths, fall back to
+  // the group's declared majority and let the student fix the odd part.
+  const tunnelLocalWidths = [
+    ...new Set(
+      tunnelWidthIssue?.widths?.flatMap((w) => (w.localBits === undefined ? [] : [w.localBits])) ??
+        [],
+    ),
+  ];
+  const tunnelTarget = tunnelLocalWidths.length === 1 ? tunnelLocalWidths[0] : undefined;
 
   const unnamed =
     ADDRESSABLE.has(comp.type) && comp.type !== "wiring.probe" && (comp.name ?? "") === "";
@@ -673,10 +688,37 @@ export default function InspectorPanel({
       ))}
 
       {tunnelIssues.map((problem) => (
-        <p key={problem.message} className="inspector-note" data-note="tunnel-invalid">
+        <p
+          key={problem.message}
+          className="inspector-note"
+          data-note={problem.expected !== undefined ? "tunnel-width" : "tunnel-invalid"}
+        >
           ⚠ {problem.message}
         </p>
       ))}
+      {tunnelWidthIssue?.expected !== undefined && tunnelWidthIssue.widths !== undefined && (
+        <button
+          className="secondary"
+          title="Set every port in this tunnel group to one width (one undo step)"
+          onClick={() => {
+            const target = tunnelTarget ?? tunnelWidthIssue.expected!;
+            const key = `tunnel-width:${circuitIdx}:${tunnelWidthIssue.label}`;
+            for (const w of tunnelWidthIssue.widths!) {
+              const port = doc.circuit(circuitIdx).components.find((c) => c.id === w.compId);
+              if (port === undefined || port.attrs?.bitsize === target) continue;
+              doc.updateComponent(
+                circuitIdx,
+                port.id,
+                { attrs: { ...(port.attrs ?? {}), bitsize: target } },
+                key,
+              );
+            }
+            onEdit();
+          }}
+        >
+          Make every tunnel port {tunnelTarget ?? tunnelWidthIssue.expected}-bit
+        </button>
+      )}
 
       {comp.type === "wiring.tunnel" && tunnelLabel(comp) !== "" && (
         <div className="inspector-buttons inspector-buttons-full">

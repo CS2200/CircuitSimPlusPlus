@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { SimController } from "../sim/controller";
 import type { CircuitDocument } from "../model/document";
 import type { HaltReason, LoadError, Watch } from "../ipc/types";
+import { mergeTunnelLoadErrors } from "../lib/tunnelDiagnostics";
 import RunUntilDialog from "./RunUntilDialog";
 import {
   CircuitIcon,
@@ -74,6 +75,10 @@ export default function SimBar({
 }) {
   useSyncExternalStore(ctl.store.subscribe, ctl.store.getVersion.bind(ctl.store));
   const s = ctl.store;
+  // The core's bitsize error names the first pin on a merged net; the tunnel
+  // diagnostic names the port that actually disagrees. Prefer the tunnel row.
+  const loadErrors =
+    s.loadErrors.length > 0 ? mergeTunnelLoadErrors(s.loadErrors, doc) : s.loadErrors;
   const [runTo, setRunTo] = useState("");
   const [cmdError, setCmdError] = useState<string | null>(null);
   const [watchOpen, setWatchOpen] = useState(false);
@@ -166,8 +171,8 @@ export default function SimBar({
     s.halted?.cycle,
     s.halted?.reason,
     s.halted?.details,
-    s.loadErrors[0]?.message,
-    s.loadErrors.length,
+    loadErrors[0]?.message,
+    loadErrors.length,
     cmdError,
     s.contendedNets.size,
     repairs?.length ?? 0,
@@ -179,7 +184,7 @@ export default function SimBar({
   const bannerUp =
     hasRepairs ||
     ((s.halted !== null ||
-      s.loadErrors.length > 0 ||
+      loadErrors.length > 0 ||
       cmdError !== null ||
       s.contendedNets.size > 0) &&
       dismissedBanner !== bannerKey);
@@ -383,17 +388,17 @@ export default function SimBar({
                 ⛔ Halted at cycle {s.halted.cycle} — {s.halted.reason}: {s.halted.details}
               </span>
             ))}
-          {s.loadErrors.length > 0 && (
+          {loadErrors.length > 0 && (
             // Every problem, WHERE it is, and a way there (§100): the bare first
             // message gave no sheet, so a problem on another sheet looked like
             // one that refused to clear after the visible one was fixed.
             <div className="sim-load-errors">
               <span>
-                ⛔ Load failed ({s.loadErrors.length}{" "}
-                {s.loadErrors.length === 1 ? "error" : "errors"}) — it clears by itself once fixed:
+                ⛔ Load failed ({loadErrors.length} {loadErrors.length === 1 ? "error" : "errors"})
+                — it clears by itself once fixed:
               </span>
               <ul>
-                {s.loadErrors.slice(0, 3).map((e, i) => {
+                {loadErrors.slice(0, 3).map((e, i) => {
                   const where = errorWhere?.(e) ?? null;
                   return (
                     <li key={i}>
@@ -414,7 +419,7 @@ export default function SimBar({
                   );
                 })}
               </ul>
-              {s.loadErrors.length > 3 && <span>…and {s.loadErrors.length - 3} more</span>}
+              {loadErrors.length > 3 && <span>…and {loadErrors.length - 3} more</span>}
             </div>
           )}
           {cmdError !== null && <span>⛔ {cmdError}</span>}

@@ -241,8 +241,102 @@ describe("tunnelProblems", () => {
       }),
     );
     const problems = tunnelProblems(doc.circuit(0));
-    expect(problems.some((p) => p.label === "X" && p.message.includes("bit sizes"))).toBe(true);
+    const width = problems.find((p) => p.label === "X" && p.expected !== undefined);
+    expect(width).toBeDefined();
+    // With one 1-bit and one 8-bit port the first (t1) is the tie-break
+    // reference, so the 8-bit t2 is the offending port.
+    expect(width).toMatchObject({ expected: 1, offending: ["t2"] });
+    expect(width!.compIds).toEqual(["t1", "t2"]);
     expect(problems.some((p) => p.label === "X" && p.message.includes("net side"))).toBe(true);
+  });
+
+  it("flags a port whose local lead reaches a different declared width", () => {
+    // Mirrors the LC-5200 WB_REGWRITE case: every tunnel says 1-bit, but two
+    // of them are wired to 4-bit comparator inputs. The group's own attributes
+    // are consistent, so only the CONNECTION reveals the mismatch.
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "local-width",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              { id: "one", type: "wiring.constant", pos: [0, 0], attrs: { bitsize: 1 } },
+              { id: "wide", type: "wiring.constant", pos: [0, 6], attrs: { bitsize: 4 } },
+              { id: "t1", type: "wiring.tunnel", pos: [8, 0], attrs: { label: "X", bitsize: 1 } },
+              { id: "t2", type: "wiring.tunnel", pos: [8, 6], attrs: { label: "X", bitsize: 1 } },
+              { id: "t3", type: "wiring.tunnel", pos: [8, 12], attrs: { label: "X", bitsize: 1 } },
+            ],
+            wires: [
+              {
+                a: { comp: "t1", pin: "local" },
+                b: { comp: "one", pin: "out" },
+                points: [
+                  [9, 1],
+                  [3, 1],
+                ],
+              },
+              {
+                a: { comp: "t2", pin: "local" },
+                b: { comp: "wide", pin: "out" },
+                points: [
+                  [9, 7],
+                  [3, 7],
+                ],
+              },
+              {
+                a: { comp: "t3", pin: "local" },
+                b: { comp: "one", pin: "out" },
+                points: [
+                  [9, 13],
+                  [3, 13],
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const width = tunnelProblems(doc.circuit(0), doc.circuits).find(
+      (p) => p.label === "X" && p.expected !== undefined,
+    );
+    expect(width).toMatchObject({ expected: 1, offending: ["t2"] });
+    expect(width!.widths?.find((w) => w.compId === "t2")).toMatchObject({
+      bits: 1,
+      localBits: 4,
+      connectedTo: "wide.out",
+    });
+    expect(width!.message).toContain("t2 connects to wide.out (4-bit)");
+  });
+
+  it("flags only the port that disagrees with the group's majority width", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "three-widths",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "main",
+            components: [
+              { id: "t1", type: "wiring.tunnel", pos: [0, 0], attrs: { label: "X", bitsize: 8 } },
+              { id: "t2", type: "wiring.tunnel", pos: [4, 0], attrs: { label: "X", bitsize: 8 } },
+              { id: "t3", type: "wiring.tunnel", pos: [8, 0], attrs: { label: "X", bitsize: 1 } },
+            ],
+            wires: [],
+          },
+        ],
+      }),
+    );
+    const width = tunnelProblems(doc.circuit(0)).find(
+      (p) => p.label === "X" && p.expected !== undefined,
+    );
+    expect(width).toMatchObject({ expected: 8, offending: ["t3"] });
+    expect(width!.compIds).toEqual(["t1", "t2", "t3"]);
   });
 
   it("flags a generated net that touches ordinary copper", () => {
