@@ -2955,7 +2955,8 @@ derivation in `lib/subcircuit.test.ts`.
 
 - **The transport bar's "Run until…" opens a dialog** that defines one or more
   stop conditions and runs (contract v1.6). Each condition watches a **named
-  register or probe**: `is stable for N` (unchanged for N cycle boundaries),
+  probe** (a test point, not an implementation register): `is stable for N`
+  (unchanged for N cycle boundaries),
   `changes N` (N transitions), `reaches V` (becomes the value) or `is V` (equals
   it). `stable`/`changes` are the two halves of CS 2200's CPU rule (PC unchanged
   for 100 / PC changed 10 000 times).
@@ -3282,3 +3283,34 @@ A paste is now a **pending ghost**:
 position; `routeHarness` drives paste-then-drop and the fuzz corpus keeps
 passing; `fileops.spec.ts` checks Ctrl+V inserts nothing before the click,
 drops under the pointer, and Esc cancels. Frontend lint / unit / e2e/build green.
+
+## 119. Run-until watches tick-play, and stop conditions are probes (2026-12-08)
+
+Two separate bugs in the same dialog:
+
+- **Tick-paced Play ignored every watch.** `run` checks caller watches at each
+  rising boundary, but `step_tick` — the path ordinary-speed Play uses — did not.
+  "Run until…" installed the conditions, then played by ticks, so the run went
+  forever even after a condition held (the error report: "despite any of the
+  conditions being satisfied, the program continues"). `step_tick` now performs
+  the same settled pre-edge check as `run_inner`.
+- **Only probes are offered.** A stop condition is a deliberate test point;
+  registers are implementation detail (and the engine's register view is not
+  what a watcher reads). The dialog filters to `NamedKind::Probe`, and its empty
+  state/hints/errors say "probe" rather than "register or probe". The engine API
+  still accepts either name for backwards compatibility.
+
+**Acceptance:** `delay::tests::watch_stops_a_ticked_run` (a direct `step_tick`
+loop stops and does not stick); e2e "Run until" asserts `pc` is not in the
+component picker and stops on the `next_pc` probe; frontend lint / unit / e2e
+green.
+
+## 120. Version preview keeps the navigation preferences (2026-12-08)
+
+The history preview is a second `CanvasHost`, and it was mounted with default
+navigation: opening an older version reset inverted scrolling/panning even
+though Settings still showed the preference. It now receives the same
+`classicNav` / `invertTouchpad` / `invertZoom` props as the editor canvas.
+
+**Acceptance:** e2e opens a version preview with `csx.invertTouchpad=1` and
+checks a downward wheel moves the camera in the inverted direction.

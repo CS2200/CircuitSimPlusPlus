@@ -59,6 +59,14 @@ async function openHistory(page: Page) {
   return drawer;
 }
 
+async function camera(page: Page): Promise<{ x: number; y: number; scale: number }> {
+  return page.evaluate(() =>
+    (
+      window as unknown as { __circuitCamera: () => { x: number; y: number; scale: number } }
+    ).__circuitCamera(),
+  );
+}
+
 /** Pixel fingerprint of the preview canvas: different versions must differ. */
 function previewHash(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -173,4 +181,31 @@ test("the history view owns the viewport, marks a version's changes and copies t
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   expect(clip).toContain("1 part added");
   expect(clip).toContain("+ gate.and");
+});
+
+test("version history: inverted scrolling follows the setting in the preview", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("csx.invertTouchpad", "1");
+    localStorage.setItem("csx.classicNav", "1");
+  });
+  await page.goto("/");
+  await placeAndGate(page);
+  await saveAs(page); // one version, so the preview has a canvas
+  await openHistory(page);
+
+  const canvas = page.locator(".history-preview canvas");
+  await expect(canvas).toBeVisible();
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("preview canvas not visible");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const before = await camera(page);
+  await page.mouse.wheel(0, 96);
+  await page.waitForTimeout(300); // settle onto the grid like a drag
+  const after = await camera(page);
+
+  // With inverted touchpad scrolling, a downward wheel moves the camera DOWN in
+  // world coordinates (the content moves up under the finger). The bug reset
+  // this preference in the version preview, so the direction flipped back.
+  expect(after.scale).toBeCloseTo(before.scale, 5);
+  expect(after.y).toBeGreaterThan(before.y);
 });

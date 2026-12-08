@@ -223,7 +223,7 @@ export default function SimBar({
           </button>
           <button
             className="sim-btn"
-            title="Run until a condition on a named register or probe holds (Ctrl+Shift+K)"
+            title="Run until a condition on a named probe holds (Ctrl+Shift+K)"
             onClick={() => setWatchOpen(true)}
           >
             Run until…

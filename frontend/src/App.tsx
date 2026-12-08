@@ -2964,6 +2964,9 @@ export default function App() {
                   gridOn={gridOn}
                   showValues={showValues}
                   changedIds={diffHighlight}
+                  classicNav={classicNav}
+                  invertTouchpad={invertTouchpad}
+                  invertZoom={invertZoom}
                 />
               </div>
             ) : (

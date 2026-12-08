@@ -30,6 +30,9 @@ export default function HistoryPreview({
   gridOn,
   showValues,
   changedIds,
+  classicNav = true,
+  invertTouchpad = false,
+  invertZoom = false,
 }: {
   /** Canonical `.csx` of the version to draw. */
   text: string;
@@ -41,6 +44,10 @@ export default function HistoryPreview({
    * the canvas itself (§76). Removals cannot be marked — the part is not here.
    */
   changedIds?: readonly string[] | null;
+  /** Navigation preferences follow the editor rather than resetting per view. */
+  classicNav?: boolean;
+  invertTouchpad?: boolean;
+  invertZoom?: boolean;
 }) {
   const scene = useMemo(() => {
     const built = new DocScene();
@@ -76,6 +83,9 @@ export default function HistoryPreview({
       themeName={themeName}
       animate={false}
       revision={text.length}
+      classicNav={classicNav}
+      invertTouchpad={invertTouchpad}
+      invertZoom={invertZoom}
     />
   );
 }

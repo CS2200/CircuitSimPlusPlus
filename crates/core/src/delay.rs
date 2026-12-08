@@ -2389,6 +2389,13 @@ impl DelayEngine {
             };
             let due = ev.time;
             if let Some(kind) = kind {
+                // Stop conditions are boundary checks, exactly as in `run_inner`:
+                // evaluated on the settled pre-edge state of a RISING edge. A
+                // Play at ordinary speeds advances by ticks, so without this the
+                // conditions would never be consulted at all.
+                if matches!(kind, EvKind::Clock { phase: true }) {
+                    self.check_watch()?;
+                }
                 self.queue.pop();
                 if self.queue.is_empty() {
                     self.apply_transition_now(due, kind)
@@ -4212,6 +4219,27 @@ mod tests {
         assert_eq!(info.last_change_cycle, Some(0));
         assert_eq!(info.at_cycle, 3);
         assert_eq!(err.cycle, 3, "the halt's cycle is the stop's cycle");
+    }
+
+    /// Play at ordinary speeds advances by ticks, not whole-cycle `run`s. A stop
+    /// condition must be consulted on that path too, or "Run until…" silently
+    /// runs forever despite the banner saying it is watching.
+    #[test]
+    fn watch_stops_a_ticked_run() {
+        use crate::api::Watch;
+        let mut eng = engine(&watchy_json(), 50);
+        eng.set_watch(&[Watch::Is {
+            name: "r".into(),
+            value: "0".into(),
+        }])
+        .expect("installs");
+        let err = (0..10)
+            .find_map(|_| eng.step_tick().err())
+            .expect("a tick reaches the boundary and stops");
+        assert_eq!(err.reason, HaltReason::Stop);
+        assert_eq!(eng.stop_info().expect("stop recorded").when, "is");
+        // The disarmed watch is a pause, not a wedge: the same tick continues.
+        assert!(eng.step_tick().is_ok(), "a stop does not stick");
     }
 
     /// `changes` is the other half of the CS 2200 rule pair: `MAX_INSTR_COUNT = 10000`,

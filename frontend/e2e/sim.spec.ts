@@ -330,6 +330,11 @@ test("U5: 'Run until…' stops on a watch and reports a stop (contract v1.6)", a
   const dialog = page.getByRole("dialog", { name: "Run until" });
   await expect(dialog).toBeVisible();
 
+  // Stop conditions are probes only: the register `pc` is not offered.
+  await dialog.getByLabel("Condition 1 component").click();
+  await expect(page.getByRole("option", { name: "pc", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: "next_pc", exact: true }).click();
+
   // The "?" beside the condition type opens the explainer table; a click on the
   // type picker dismisses it and opens the list.
   await dialog.getByLabel("Condition 1 help").click();
@@ -337,18 +342,20 @@ test("U5: 'Run until…' stops on a watch and reports a stop (contract v1.6)", a
   await expect(help).toBeVisible();
   await expect(help).toContainText("already true counts");
 
-  // The default row watches `pc`; change it to "reaches 3".
+  // The default row watches the probe `next_pc`; ask it to reach a value ahead
+  // of the first observed one (the tick that loaded the design already moved).
   await dialog.getByLabel("Condition 1 type").click();
   await expect(help).toHaveCount(0);
   await page.getByRole("option", { name: "reaches", exact: true }).click();
-  await dialog.getByLabel("Condition 1 value").fill("3");
+  await dialog.getByLabel("Condition 1 value").fill("10");
   await dialog.getByRole("button", { name: "Run", exact: true }).click();
 
-  // The run stops when `pc` becomes 3, and the banner says which condition held.
+  // The run stops when `next_pc` becomes 10, and the banner says which condition
+  // held.
   await expect
     .poll(() => simState(page), { message: "stopped on the watch" })
     .toMatchObject({ halted: "stop" });
-  await expect(page.locator(".sim-banner")).toContainText("Stop condition met");
+  await expect(page.locator(".sim-banner")).toContainText("next_pc");
 });
 
 test("DTA: the Timing tab lists the run's longest paths and replays one", async ({ page }) => {

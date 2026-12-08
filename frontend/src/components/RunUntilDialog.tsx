@@ -4,7 +4,7 @@ import Select from "./Select";
 
 /**
  * "Run until…" (contract v1.6): define one or more stop conditions and run. Each
- * watches a named register/probe — `stable` (unchanged for N boundaries),
+ * watches a named **probe** — `stable` (unchanged for N boundaries),
  * `changes` (N transitions), `reaches` (becomes a value) or `is` (equals a
  * value). The engine stops with `reason: "stop"` when one holds, and the run
  * carries on from there like a breakpoint. `stable`/`changes` are the two halves
@@ -66,13 +66,18 @@ export default function RunUntilDialog({
   onRun: (watch: Watch[]) => void;
   onClose: () => void;
 }) {
-  // Only registers and probes carry a watchable value (the engine's
-  // `named_value` returns none for a RAM/ROM).
-  const watchable = named.filter((n) => n.kind === "register" || n.kind === "probe");
+  // Stop conditions are test points: only named probes. A register's stored
+  // value is an implementation detail (and the engine watches it at a
+  // different boundary), so the dialog deliberately does not offer it.
+  const watchable = named.filter((n) => n.kind === "probe");
   const nameOptions = watchable.map((n) => ({ value: n.name, label: n.name }));
+  const probeNames = new Set(watchable.map((n) => n.name));
+  // Drop a remembered non-probe condition (a stale register watch from an older
+  // build or a renamed probe), so the dialog can only run probe conditions.
+  const previous = initial.filter((w) => probeNames.has(w.name));
   const [rows, setRows] = useState<Row[]>(() =>
-    initial.length > 0
-      ? initial.map((w) => ({ name: w.name, when: w.when, arg: argOf(w) }))
+    previous.length > 0
+      ? previous.map((w) => ({ name: w.name, when: w.when, arg: argOf(w) }))
       : [defaultRow(watchable[0]?.name ?? "")],
   );
   const [error, setError] = useState<string | null>(null);
@@ -114,7 +119,7 @@ export default function RunUntilDialog({
     const out: Watch[] = [];
     for (const r of rows) {
       if (r.name === "") {
-        setError("Pick a register or probe to watch.");
+        setError("Pick a probe to watch.");
         return;
       }
       if (r.when === "stable" || r.when === "changes") {
@@ -161,14 +166,14 @@ export default function RunUntilDialog({
         <h2>Run until…</h2>
         {watchable.length === 0 ? (
           <p className="settings-hint">
-            Nothing to watch yet — name a register or probe (Inspector) first. A watch reads a named
-            register&apos;s stored value or a probe&apos;s input.
+            Nothing to watch yet — name a probe (Inspector) first. A watch reads the probe&apos;s
+            value.
           </p>
         ) : (
           <>
             <p className="settings-hint">
-              Run until <em>any</em> condition holds. Each watches a named register or probe; the
-              run then stops and continues from there like a breakpoint.
+              Run until <em>any</em> condition holds. Each watches a named probe; the run then stops
+              and continues from there like a breakpoint.
             </p>
             <div className="watch-rows">
               {rows.map((r, i) => (

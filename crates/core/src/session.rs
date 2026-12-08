@@ -1163,6 +1163,35 @@ mod tests {
         );
     }
 
+    /// Play at ordinary speeds advances by ticks; the stop conditions must be
+    /// consulted there (they used to be checked only by whole-cycle `run`), or
+    /// "Run until…" plays past a condition that has already held.
+    #[test]
+    fn play_stops_on_a_caller_watch_at_tick_paced_speed() {
+        let (mut s, rec) = session(&counter_doc(None));
+        // `q` is the probe on r1.q; r1 starts at 0, so `is 0` holds at the first
+        // boundary and the tick-paced play must stop immediately.
+        s.set_watch(&[crate::api::Watch::Is {
+            name: "q".into(),
+            value: "0".into(),
+        }]);
+        s.play(10);
+        std::thread::sleep(Duration::from_millis(400));
+        let r = rec.lock().unwrap();
+        assert!(
+            r.halts
+                .iter()
+                .any(|h| h.reason == crate::api::HaltReason::Stop),
+            "a tick-paced play reports the stop: {:?}",
+            r.halts
+        );
+        assert_eq!(
+            r.statuses.last().map(|s| s.running),
+            Some(false),
+            "the play loop stopped"
+        );
+    }
+
     #[test]
     fn load_emits_one_full_batch_then_diffs_only() {
         let (mut s, rec) = session(&counter_doc(None));

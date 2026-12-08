@@ -31,7 +31,8 @@ command carries on from exactly there (like `breakpoint`). A `Watch` is
 `{ when: "reaches", name, value }` | `{ when: "is", name, value }`; `name` is a
 watch-addressable register/probe (the `probe('…')` registry) and `value` a §4 literal. An empty
 array clears them; a bad name/literal is reported as an `error` halt. Mirrors `Sim::set_watch`
-(`api.rs`).
+(`api.rs`). The editor's "Run until…" dialog offers **probes only** — a stop condition is a test
+point, not an implementation register — while the engine still accepts either recorded name.
 
 **Changelog v1.4 → v1.5 (proposed 2026-10-26, needs sign-off):** `load_circuit` with **both**
 `path` and `bytes` loads the bytes as the document that lives at `path`: autoload paths resolve
