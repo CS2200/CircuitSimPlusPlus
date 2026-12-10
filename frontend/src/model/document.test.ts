@@ -443,6 +443,26 @@ describe("component ops", () => {
     expect(doc.toJson()).toBe(before);
   });
 
+  it("deleting both endpoints leaves the wire free at both ends", () => {
+    const doc = CircuitDocument.create("t");
+    const a = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
+    const b = doc.addComponent(0, { type: "gate.not", pos: [8, 0] });
+    doc.addWire(0, {
+      a: { comp: a, pin: "out" },
+      b: { comp: b, pin: "in" },
+      points: [
+        [5, 1],
+        [8, 1],
+      ],
+    });
+    doc.removeComponents(0, new Set([a, b]));
+    const wire = doc.circuit(0).wires[0];
+    expect(wire.a).toEqual({ free: [5, 1] });
+    expect(wire.b).toEqual({ free: [8, 1] });
+    // The floating shape is still a loadable document.
+    expect(CircuitDocument.fromJson(doc.toJson()).circuit(0).wires).toHaveLength(1);
+  });
+
   it("moves of different components do not coalesce", () => {
     const { doc, c, and, not } = fixture();
     const depth = doc.historyDepth;
@@ -451,15 +471,20 @@ describe("component ops", () => {
     expect(doc.historyDepth).toBe(depth + 2);
   });
 
-  it("removeComponents deletes attached wires with junction cascade", () => {
-    const { doc, c, not } = fixture();
+  it("removeComponents leaves attached wires floating instead of deleting them", () => {
+    const { doc, c, not, w0, w1 } = fixture();
     doc.removeComponents(c, new Set([not]));
     const circuit = doc.circuit(c);
     expect(circuit.components.map((x) => x.id)).toEqual(["c1", "c3"]);
-    // w0 touches `not`; w1 junctions onto w0; w2 junctions onto w1 → all gone
-    expect(circuit.wires).toHaveLength(0);
+    // The part is gone, but its copper survives with free ends at the old pins;
+    // the junction chain onto those wires is untouched.
+    expect(circuit.wires).toHaveLength(3);
+    expect(circuit.wires[w0].b).toEqual({ free: [15, 6] });
+    expect(circuit.wires[w1].a).toEqual({ free: [16, 6] });
+    expect(circuit.wires[w1].b).toEqual({ join: { wire: w0, segment: 0 } });
     expect(doc.undo()).toBe(true);
     expect(doc.circuit(c).wires).toHaveLength(3);
+    expect(doc.circuit(c).wires[w0].b).toEqual({ comp: not, pin: "in" });
   });
 });
 

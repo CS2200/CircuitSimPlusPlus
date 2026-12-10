@@ -51,6 +51,7 @@ export default function SettingsDialog({
   onPulseSpeed,
   showValues,
   showPerf,
+  wirePatterns,
   defaultBits,
   defaultInputs,
   pauseOnUnknown,
@@ -70,6 +71,7 @@ export default function SettingsDialog({
   onAutosaveFile,
   onShowValues,
   onShowPerf,
+  onWirePatterns,
   onDefaultBits,
   onDefaultInputs,
   onPauseOnUnknown,
@@ -100,6 +102,8 @@ export default function SettingsDialog({
   onPulseSpeed: (v: number) => void;
   showValues: boolean;
   showPerf: boolean;
+  /** Colorblind-friendly dash patterns for wire states. */
+  wirePatterns: boolean;
   /** Bit width seeded on newly placed parts. */
   defaultBits: number;
   /** Gate input count seeded on newly placed gates. */
@@ -125,6 +129,7 @@ export default function SettingsDialog({
   onAutosaveFile: (v: boolean) => void;
   onShowValues: (v: boolean) => void;
   onShowPerf: (v: boolean) => void;
+  onWirePatterns: (v: boolean) => void;
   onDefaultBits: (v: number) => void;
   onDefaultInputs: (v: number) => void;
 
@@ -340,6 +345,13 @@ export default function SettingsDialog({
                   "Clocks, pins, registers and I/O read out their current value.",
                   showValues,
                   onShowValues,
+                )}
+                {toggle(
+                  "Colorblind wire patterns",
+                  "Low is dotted, Z dashed, and X dash-dot, so wire states stay " +
+                    "readable without relying on colour.",
+                  wirePatterns,
+                  onWirePatterns,
                 )}
                 {choose(
                   "Pulse speed",

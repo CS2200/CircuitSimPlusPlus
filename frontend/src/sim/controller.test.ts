@@ -206,6 +206,23 @@ describe("SimController", () => {
     expect(ctl.store.loaded).toBe(true);
   });
 
+  it("notifies memory previews after reset restored the autoload image", async () => {
+    const ctl = makeController();
+    const doc = buildMockDemoDoc();
+    doc.updateComponent(0, "c5", { attrs: { autoload: "hex:11 22" } }); // c5 = imem
+    expect(await ctl.load(doc)).toBe(true);
+    const before = ctl.store.getMemoryEpoch();
+
+    await ctl.reset();
+
+    // One bump clears run state, one lands after the core has re-applied the
+    // image: an Inspector opening mid-reset can only read the restored words
+    // from the second notification.
+    expect(ctl.store.getMemoryEpoch()).toBeGreaterThan(before + 1);
+    const words = await ctl.memRead("imem", 0, 2);
+    expect(words.map((w) => Number(BigInt(`0x${w.v}`)))).toEqual([0x11, 0x22]);
+  });
+
   it("reads a named component through its value_net, even with the value pin unwired", () => {
     const ctl = makeController();
     // A register whose `q` is unwired has NO wire→net entry at all — only the

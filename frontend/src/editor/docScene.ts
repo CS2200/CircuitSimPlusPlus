@@ -16,6 +16,8 @@ import { polylinePath, rectPath, roundRectPath, roundedPath, wirePath } from "..
 import type { BodyStyle, PathCmd, Renderer } from "../render/renderer";
 import { UniformGrid } from "../render/spatial";
 import type { Theme } from "../render/theme";
+import { isReservedWireColor } from "../render/wireColors";
+import { wireStateDash } from "../render/wirePatterns";
 import type { WireValue } from "../ipc/types";
 import { formatValue, type ValueMode } from "../sim/controller";
 import { wireValueState } from "../lib/value";
@@ -717,6 +719,48 @@ export interface WarningPin {
   compId: string;
   pin: string;
   bits: number;
+  /** Pin direction, so a safe width fix can prefer the driver's width. */
+  kind: PinKind;
+}
+
+/**
+ * A width mismatch that can be repaired without guessing: the net has an
+ * unambiguous driver width (or a strict majority when no pin drives), and the
+ * pins that disagree can be resized by changing their part's `bitsize`.
+ * Inout pins (splitters/tunnels) are deliberately never auto-resized.
+ */
+export interface WidthFix {
+  width: number;
+  pins: WarningPin[];
+}
+
+export function safeWidthFix(warning: SceneWarning): WidthFix | null {
+  if (warning.kind !== "width-mismatch" || warning.tunnel === true) return null;
+  const pins = warning.pins ?? [];
+  if (pins.length < 2) return null;
+  const distinct = new Set(pins.map((p) => p.bits));
+  if (distinct.size < 2) return null;
+
+  const driverWidths = new Set(pins.filter((p) => p.kind === "out").map((p) => p.bits));
+  if (driverWidths.size > 1) return null; // drivers disagree: no safe guess
+  let width: number;
+  if (driverWidths.size === 1) {
+    width = [...driverWidths][0];
+  } else {
+    // No output pin: only a strict majority can name the intended width.
+    const counts = new Map<number, number>();
+    for (const p of pins) counts.set(p.bits, (counts.get(p.bits) ?? 0) + 1);
+    const [bestWidth, bestCount] = [...counts].sort((a, b) => b[1] - a[1])[0];
+    if (bestCount <= pins.length / 2) return null;
+    width = bestWidth;
+  }
+
+  const targets = pins.filter((p) => p.bits !== width);
+  // A splitter/tunnel pin is a connection shape, not a resizeable data pin.
+  if (targets.some((p) => p.kind === "inout")) return null;
+  // Never shrink/expand a different output driver to match a sink majority.
+  if (targets.some((p) => p.kind === "out")) return null;
+  return targets.length > 0 ? { width, pins: targets } : null;
 }
 
 /**
@@ -896,6 +940,11 @@ export interface SceneOverlay {
   changedIds?: ReadonlySet<string> | null;
   /** Canvas clock (ms) for animated warnings; absent → static. */
   now?: number;
+  /**
+   * Settings → Canvas: draw state dash patterns (low dotted, Z dashed,
+   * X dash-dot) so wire values remain distinguishable without colour.
+   */
+  wirePatterns?: boolean;
   /**
    * A wire to flash because a load-error "Fix" jumped to it. This is a
    * temporary spotlight, not selection: the wire may be hidden generated
@@ -1258,11 +1307,13 @@ export class DocScene {
   /** Junction dots at wire joins, tagged with the wire whose join they mark. */
   private junctionDots: { at: Vec2; wire: number }[] = [];
   /** Free (dangling) wire ends to mark with an "X" — electrically open stops. */
-  private freeEnds: Vec2[] = [];
+  private freeEnds: { at: Vec2; wire: number }[] = [];
   private wireIndex = new UniformGrid(CELL);
   private wireBits: number[] = [];
   /** Declared-width disagreement per wire (UI_OVERHAUL §17). */
   private wireMismatch: boolean[] = [];
+  /** Wires whose custom colour is reserved for a state/diagnostic (flashes). */
+  private reservedColorWires: boolean[] = [];
   /** Generated tunnel net-side wires, hidden unless their group is inspected. */
   private generatedWires = new Set<number>();
   private generatedByLabel = new Map<string, Set<number>>();
@@ -1358,8 +1409,9 @@ export class DocScene {
         this.junctionDots.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
       if (isJoinEndpoint(w.a)) this.junctionDots.push({ at: p2v(w.points[0]), wire: i });
       // A free end is a hanging stop, not a junction: mark it distinctly (an X).
-      if (isFreeEndpoint(w.b)) this.freeEnds.push(p2v(w.points[w.points.length - 1]));
-      if (isFreeEndpoint(w.a)) this.freeEnds.push(p2v(w.points[0]));
+      if (isFreeEndpoint(w.b))
+        this.freeEnds.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
+      if (isFreeEndpoint(w.a)) this.freeEnds.push({ at: p2v(w.points[0]), wire: i });
       // A tunnel's local lead gets its own on-top pass (see `draw`).
       if (w.points.length >= 2) {
         const n = w.points.length;
@@ -1442,6 +1494,12 @@ export class DocScene {
       const net = netId !== undefined ? this.nets.nets[netId] : undefined;
       return inferNetBits(net, this.layouts).conflict.length > 0;
     });
+    // A custom colour that collides with a state/error hue is not a safe
+    // identity: flash it and keep the canvas animating so it reads as the
+    // reserved signal it resembles, not as deliberate styling (§12).
+    this.reservedColorWires = c.wires.map(
+      (w) => typeof w.color === "string" && isReservedWireColor(w.color),
+    );
     // Pins left dangling on a part that IS wired up (see `danglingPins`).
     // Computed HERE, before the draw, so `hasWarning()` can already tell the
     // host to keep animating — computing it during the draw left the blink
@@ -1493,11 +1551,12 @@ export class DocScene {
     }
     // A hanging wire end is already marked with an X; the diagnostic is what
     // hover explains (it is not an animation — `hasWarning` excludes it).
-    for (const at of this.freeEnds) {
+    for (const end of this.freeEnds) {
       warnings.push({
         kind: "open-wire",
         message: "Open wire end — connect it to a pin, or delete the wire.",
-        at: { x: at.x, y: at.y },
+        at: end.at,
+        wireIdx: end.wire,
       });
     }
     // Tunnel width mismatch: the warning belongs to the exact port that
@@ -1510,6 +1569,7 @@ export class DocScene {
         compId: w.compId,
         pin: "local",
         bits: w.bits,
+        kind: "inout" as const,
       }));
       for (const id of problem.offending) {
         const layout = this.layouts.get(id);
@@ -1781,6 +1841,7 @@ export class DocScene {
     return (
       this.tunnelInvalid.size > 0 ||
       this.tunnelWidthRest.size > 0 ||
+      this.reservedColorWires.some(Boolean) ||
       this.warnings.some((w) => w.kind !== "open-wire")
     );
   }
@@ -2105,7 +2166,8 @@ export class DocScene {
       const bits = Math.max(1, this.wireBits[i]);
       const isBus = bits > 1;
       const simVal = sim?.valueForWire(i);
-      const contested = simVal !== undefined && wireValueState(simVal) === "x";
+      const state = simVal === undefined ? null : wireValueState(simVal);
+      const contested = state === "x";
       // The wire's identity: a user-chosen colour (UI_OVERHAUL §12), else the
       // theme's ONE bus colour. It used to cycle five rainbow hues keyed by the
       // DERIVED net id, which made a bus-heavy sheet look like confetti — and
@@ -2123,12 +2185,24 @@ export class DocScene {
         // which stays red because it is an error signal.
         stroke = custom;
       } else {
-        const state = wireValueState(simVal);
-        stroke = isBus && state !== "x" && state !== "z" ? identity : theme.wire[state];
+        stroke = isBus && state !== "x" && state !== "z" ? identity : theme.wire[state!];
       }
       // Thickness ∝ width (UI_OVERHAUL §12/§15): sqrt-ish growth, so 8/16/32
       // bit buses read as clearly different weights beside a 1-bit wire.
       const width = wireWidthForBits(bits);
+      // A reserved state/error colour is not an identity colour: flash it
+      // (hard on/off, 180 ms) so a red/amber/blue wire cannot impersonate an
+      // X, a warning, or a low level (§12). The canvas is kept animating by
+      // `hasWarning`, and without a clock it stays steadily visible.
+      const reserved = this.reservedColorWires[i] === true;
+      const flashOn = overlay.now === undefined || Math.floor(overlay.now / 180) % 2 === 0;
+      const flashAlpha = reserved && !flashOn ? 0.28 : 1;
+      const flashWidth = reserved && flashOn ? 1.35 : 1;
+      // Optional non-colour state encoding (Settings → Canvas). Solid high is
+      // the norm; low becomes dotted, Z dashed, and X dash-dot, so a student
+      // can read the state even when the palette's hues are not distinguishable.
+      const stateDash =
+        overlay.wirePatterns === true && state !== null ? wireStateDash(state) : null;
       // Halos nest: mismatch (widest) → selection → core. A width mismatch
       // BLINKS in the wire's OWN color (UI_OVERHAUL §42) — a pulsing glow rather
       // than a fixed amber ring — while the canvas is animating (§19); selection
@@ -2154,14 +2228,24 @@ export class DocScene {
         // inspection rather than as ordinary wiring (§87).
         renderer.drawDashedPath(
           this.wirePaths[i],
-          { stroke, lineWidth: selected ? width * 1.25 : width, alpha: 0.95 },
+          {
+            stroke,
+            lineWidth: (selected ? width * 1.25 : width) * flashWidth,
+            alpha: 0.95 * flashAlpha,
+          },
           TUNNEL_DASH,
         );
       } else {
-        renderer.drawPath(this.wirePaths[i], {
+        const style = {
           stroke,
-          lineWidth: selected ? width * 1.25 : width,
-        });
+          lineWidth: (selected ? width * 1.25 : width) * flashWidth,
+          alpha: flashAlpha,
+        };
+        if (stateDash !== null && stateDash.length > 0) {
+          renderer.drawDashedPath(this.wirePaths[i], style, stateDash);
+        } else {
+          renderer.drawPath(this.wirePaths[i], style);
+        }
       }
       // A load-error Fix spotlights its wire: flash a bright accent halo so the
       // offending wire is obvious even when it is hidden generated tunnel
@@ -2945,13 +3029,13 @@ export class DocScene {
       renderer.flush();
     }
 
-    // Dangling pins (computed in `sync`): a fast HARD blink in the danger
-    // colour, so a forgotten input is unmissable. Steady red while the canvas is
+    // Dangling pins (computed in `sync`): a fast HARD blink in the warning
+    // colour, so a forgotten input is unmissable. Steady while the canvas is
     // not animating, so it is never invisible.
     if (this.danglingPins.length > 0) {
       const t = overlay.now;
       if (t === undefined || Math.floor(t / 260) % 2 === 0) {
-        renderer.drawDots(this.danglingPins, PIN_R * 1.35, theme.wire.x);
+        renderer.drawDots(this.danglingPins, PIN_R * 1.35, theme.warning);
       }
     }
 
@@ -2963,7 +3047,7 @@ export class DocScene {
         if (layout === undefined || this.tunnelInvalid.has(id)) continue;
         const r = layout.rect;
         renderer.drawPath(roundRectPath(r.x - 0.12, r.y - 0.12, r.w + 0.24, r.h + 0.24, 0.4), {
-          stroke: theme.violation,
+          stroke: theme.warning,
           lineWidth: 0.12,
           alpha: 0.9,
         });
@@ -3043,13 +3127,13 @@ export class DocScene {
     // hanging wire is never mistaken for a connected one.
     if (this.freeEnds.length > 0) {
       const r = PIN_R * 1.15;
-      const crosses: PathCmd[] = this.freeEnds.flatMap((p) => [
+      const crosses: PathCmd[] = this.freeEnds.flatMap(({ at: p }) => [
         { t: "M", x: p.x - r, y: p.y - r },
         { t: "L", x: p.x + r, y: p.y + r },
         { t: "M", x: p.x - r, y: p.y + r },
         { t: "L", x: p.x + r, y: p.y - r },
       ]);
-      renderer.drawPath(crosses, { stroke: theme.wire.disconnected, lineWidth: 0.16 });
+      renderer.drawPath(crosses, { stroke: theme.warning, lineWidth: 0.16 });
     }
 
     // Handles on selected wires: a dot on every interior bend (drag the corner)
@@ -3471,8 +3555,10 @@ function netPinWidths(net: NetInfo, layouts: ReadonlyMap<string, CompLayout>): W
   const out: WarningPin[] = [];
   for (const key of net.pins) {
     const [compId, pin] = key.split(":");
-    const bits = layouts.get(compId)?.pins.find((p) => p.name === pin)?.bitsize;
-    if (bits !== undefined) out.push({ compId, pin, bits });
+    const layoutPin = layouts.get(compId)?.pins.find((p) => p.name === pin);
+    if (layoutPin !== undefined) {
+      out.push({ compId, pin, bits: layoutPin.bitsize, kind: layoutPin.kind });
+    }
   }
   return out.sort((a, b) => a.bits - b.bits || a.pin.localeCompare(b.pin));
 }

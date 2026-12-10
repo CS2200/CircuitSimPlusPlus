@@ -12,6 +12,7 @@ import {
   memPreviewWord,
   pickWireLabelAt,
   readableOn,
+  safeWidthFix,
   splitterPaths,
   tunnelTagSites,
   valueCardLines,
@@ -363,6 +364,40 @@ describe("canvas diagnostics", () => {
     expect(scene.hasWarning()).toBe(false); // the X marks it; no blink
   });
 
+  it("keeps the canvas animating for a reserved custom wire colour", () => {
+    const d = CircuitDocument.create();
+    const k = d.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    d.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { free: [7, 1] },
+      points: [
+        [3, 1],
+        [7, 1],
+      ],
+    });
+    d.setWireColor(0, 0, "#e5534b");
+    const scene = new DocScene();
+    scene.sync(d, 0);
+    expect(scene.hasWarning()).toBe(true);
+  });
+
+  it("does not animate a custom identity wire colour", () => {
+    const d = CircuitDocument.create();
+    const k = d.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    d.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { free: [7, 1] },
+      points: [
+        [3, 1],
+        [7, 1],
+      ],
+    });
+    d.setWireColor(0, 0, "#b478e6");
+    const scene = new DocScene();
+    scene.sync(d, 0);
+    expect(scene.hasWarning()).toBe(false);
+  });
+
   it("wraps a long diagnostic sentence for the hover card", () => {
     const lines = wrapCardText("Width mismatch: this net joins 1-bit and 8-bit pins.");
     expect(lines.join(" ")).toBe("Width mismatch: this net joins 1-bit and 8-bit pins.");
@@ -376,6 +411,61 @@ describe("canvas diagnostics", () => {
       "x".repeat(10),
       "x".repeat(10),
     ]);
+  });
+
+  it("offers a safe width fix only when one driver's width is unambiguous", () => {
+    const base = {
+      kind: "width-mismatch" as const,
+      message: "mismatch",
+      at: { x: 0, y: 0 },
+    };
+    // One 8-bit output driver, one 1-bit sink: use the driver's width.
+    expect(
+      safeWidthFix({
+        ...base,
+        pins: [
+          { compId: "reg", pin: "q", bits: 8, kind: "out" },
+          { compId: "probe", pin: "in", bits: 1, kind: "in" },
+        ],
+      }),
+    ).toEqual({
+      width: 8,
+      pins: [{ compId: "probe", pin: "in", bits: 1, kind: "in" }],
+    });
+
+    // Two output drivers disagree: never guess which side is intended.
+    expect(
+      safeWidthFix({
+        ...base,
+        pins: [
+          { compId: "a", pin: "q", bits: 8, kind: "out" },
+          { compId: "b", pin: "out", bits: 4, kind: "out" },
+        ],
+      }),
+    ).toBeNull();
+
+    // No driver, but a strict majority names the width.
+    expect(
+      safeWidthFix({
+        ...base,
+        pins: [
+          { compId: "a", pin: "in", bits: 8, kind: "in" },
+          { compId: "b", pin: "in", bits: 8, kind: "in" },
+          { compId: "c", pin: "in", bits: 1, kind: "in" },
+        ],
+      })?.width,
+    ).toBe(8);
+
+    // A splitter/tunnel pin is a shape, not a resizeable data pin.
+    expect(
+      safeWidthFix({
+        ...base,
+        pins: [
+          { compId: "reg", pin: "q", bits: 8, kind: "out" },
+          { compId: "split", pin: "bus", bits: 4, kind: "inout" },
+        ],
+      }),
+    ).toBeNull();
   });
 });
 

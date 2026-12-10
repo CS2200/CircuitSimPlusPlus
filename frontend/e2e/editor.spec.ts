@@ -518,3 +518,29 @@ test("placement wires a part's clock and reset (one clock source)", async ({ pag
   };
   expect(mine.map(labelAt).sort()).toEqual(["CLK", "RST"]);
 });
+
+test("warnings: the status-bar count opens the list, and Go focuses the part", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "AND", exact: true }).click();
+  await clickWorld(page, 2.5, 1.5);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "NOT", exact: true }).click();
+  await clickWorld(page, 11.5, 1);
+  await page.keyboard.press("Escape");
+  // Wire the AND output into the NOT input: the AND is now "wired up", so its
+  // two unconnected inputs become dangling-pin warnings.
+  await clickWorld(page, 5, 1.5);
+  await clickWorld(page, 10, 1);
+
+  const chip = page.locator(".statusbar-warnings");
+  await expect(chip).toContainText("warning");
+  await chip.click();
+
+  const panel = page.getByRole("dialog", { name: "Circuit problems" });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Warnings");
+  await expect(panel).toContainText("Unconnected input");
+  await panel.getByRole("button", { name: "Go" }).first().click();
+  await expect(panel).not.toBeVisible();
+  await expect(page.locator(".inspector-id")).toHaveText("AND Gate");
+});

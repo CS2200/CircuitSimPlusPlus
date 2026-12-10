@@ -262,7 +262,7 @@ const RADIX_BUCKETS: usize = 65;
 ///
 /// Invariant: when the radix part is non-empty, bucket 0 (`time == last`) holds
 /// its minimum.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct EventQueue {
     /// `buckets[i][p]`: slab indices in insertion order whose key's most
     /// significant differing bit from `last` is `i`, priority class `p`.
@@ -689,7 +689,7 @@ impl SnapEv {
 }
 
 /// Static per-component data precomputed at engine build.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct CompData {
     class: Class,
     /// Consumed input pins: (pin slot, net). For splitters: all pins.
@@ -810,7 +810,7 @@ impl WatchState {
 }
 
 /// The delay-aware engine. See module docs for the semantics.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DelayEngine {
     netlist: Netlist,
     comps: Vec<Behavior>,
@@ -1542,6 +1542,17 @@ impl DelayEngine {
     /// `docs/bugs-archive.md`). Version 4 was per-sink views (F14); the setup/hold tracker
     /// and its violations list are gone, `half_period`/`next_boundary` are gone, and the clock
     /// origin is `clock_start` (`docs/derived-clock.md`).
+    /// Approximate heap bytes a clone of this engine's mutable state copies.
+    /// The interactive step-back ring uses this to refuse huge memory images
+    /// rather than clone tens of megabytes once per cycle.
+    pub fn state_bytes(&self) -> usize {
+        let mem: usize = self.comps.iter().map(Behavior::state_bytes).sum();
+        let queue = self.queue.len * std::mem::size_of::<Ev>();
+        let values = self.net_values.len() * std::mem::size_of::<Value>()
+            + self.net_scheduled.len() * std::mem::size_of::<Value>();
+        mem + queue + values
+    }
+
     pub fn snapshot(&self) -> String {
         let mut queue: Vec<&Ev> = self.queue.iter().collect();
         queue.sort_by_key(|e| (e.time, e.prio, e.seq));

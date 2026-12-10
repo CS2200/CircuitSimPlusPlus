@@ -50,10 +50,10 @@ describe("resolveTheme", () => {
       "--text": "rgb(242, 242, 247)",
       "--text-dim": "rgb(156, 156, 173)",
       "--accent": "rgb(122, 162, 255)",
-      "--wire-low": "rgb(74, 143, 216)",
+      "--wire-low": "rgb(138, 138, 138)",
       "--wire-high": "rgb(46, 232, 122)",
       "--wire-x": "rgb(255, 92, 82)",
-      "--wire-z": "rgb(125, 125, 136)",
+      "--wire-z": "rgb(90, 133, 179)",
       "--wire-disconnected": "rgb(118, 118, 128)",
       "--bus-a": "rgb(255, 201, 77)",
       "--bus-b": "rgb(197, 140, 255)",
@@ -61,6 +61,7 @@ describe("resolveTheme", () => {
       "--bus-d": "rgb(255, 133, 189)",
       "--bus-e": "rgb(201, 247, 90)",
       "--violation": "rgb(255, 171, 61)",
+      "--warning": "rgb(245, 197, 66)",
     };
     globalThis.getComputedStyle = (() => ({
       getPropertyValue: (name: string) => values[name] ?? "",
@@ -69,9 +70,14 @@ describe("resolveTheme", () => {
     const theme = resolveTheme({} as Element);
     expect(theme.bg).toBe("#000000");
     expect(theme.wire.high).toBe("#2ee87a");
+    // Old-CircuitSim state order: low grey, Z blue, contention red.
+    expect(theme.wire.low).toBe("#8a8a8a");
+    expect(theme.wire.z).toBe("#5a85b3");
+    expect(theme.wire.x).toBe("#ff5c52");
+    expect(theme.warning).toBe("#f5c542");
     expect(theme.bus[0]).toBe("#ffc94d");
     // Every value is a hex string, never the raw rgb() input.
-    for (const c of [theme.bg, theme.wire.low, theme.bus[4], theme.violation]) {
+    for (const c of [theme.bg, theme.wire.low, theme.bus[4], theme.violation, theme.warning]) {
       expect(c).toMatch(/^#[0-9a-f]{6}$/);
     }
   });
@@ -83,5 +89,6 @@ describe("resolveTheme", () => {
     const theme = resolveTheme({} as Element);
     expect(theme.bg).toBe(FALLBACK_THEME.bg);
     expect(theme.wire.high).toBe(FALLBACK_THEME.wire.high);
+    expect(theme.warning).toBe(FALLBACK_THEME.warning);
   });
 });

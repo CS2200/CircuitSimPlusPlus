@@ -376,7 +376,12 @@ export class SimController {
     this.waves.clear();
     this.clearPoked();
     this.store.resetRunState();
-    return this.core.api.reset();
+    await this.core.api.reset();
+    // The full batch already repaints the nets; this second notification is
+    // for MEMORY previews, which can only read the restored autoload image
+    // after the command has finished. Without it an Inspector opened during
+    // the reset raced the reload and showed the old (or blank) contents.
+    this.store.touch();
   }
 
   // ---- commands (delegate; errors propagate to the caller's UI) ----
@@ -398,6 +403,12 @@ export class SimController {
   stepCycle(): Promise<void> {
     this.clearPoked();
     return this.core.api.stepCycles(1);
+  }
+
+  /** Rewind one full cycle to the previous checkpoint (when available). */
+  stepBack(): Promise<void> {
+    this.clearPoked();
+    return this.core.api.stepBack();
   }
 
   runUntil(cycle: number): Promise<void> {

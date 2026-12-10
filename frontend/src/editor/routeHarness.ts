@@ -376,6 +376,7 @@ export function applyStep(h: Harness, s: HarnessStep): void {
     }
     case "edit":
       h.doc.updateComponent(h.currentCircuit, s.id, s.patch);
+      h.tool.documentEdited(); // an outside edit invalidates a routing start anchor
       h.scene.sync(h.doc, h.currentCircuit);
       break;
   }

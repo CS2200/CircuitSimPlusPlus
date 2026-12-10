@@ -1,4 +1,5 @@
 import type { CircuitDocument } from "../model/document";
+import { removeWiresCascade, wireRemovalRemap } from "../model/document";
 import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire, Rotation } from "../model/csx";
 import { isJoinEndpoint, isPinEndpoint } from "../model/csx";
 import type { SelectionModel } from "../model/selection";
@@ -297,6 +298,8 @@ type PasteBuffer = {
   wires: CsxWire[];
   defaults: ClipboardDefault[];
   externalJoins: Map<number, { a?: number; b?: number }>;
+  /** Geometry keys for the outside parent wires, keyed the same way. */
+  externalKeys: Map<number, { a?: string; b?: string }>;
   /** Circuit the clipboard was taken from; outside refs only make sense there. */
   sourceCircuit: number;
 };
@@ -449,6 +452,35 @@ export class ToolMachine {
   ): void {
     this.cancel();
     this.placing = { type, pos: { x: 0, y: 0 }, rot, attrs, sticky, name };
+    this.changed();
+  }
+
+  /**
+   * An OUT-OF-BAND document edit (Inspector commit, undo/redo, history
+   * restore) can move the pin an in-progress wire started from. Re-anchor the
+   * first leg to the new geometry; if the pin disappeared (a type/width
+   * change), abandon the route rather than commit a dangling endpoint. A
+   * junction-started route is abandoned too: its parent wire may have changed
+   * shape underneath it.
+   */
+  documentEdited(): void {
+    const w = this.wiring;
+    if (w === null) return;
+    if (!isPinEndpoint(w.from)) {
+      this.wiring = null;
+      this.changed();
+      return;
+    }
+    this.scene.sync(this.doc, this.circuitIdx());
+    const pos = this.scene.pinPosition(w.from.comp, w.from.pin);
+    if (pos === null) {
+      this.wiring = null;
+      this.changed();
+      return;
+    }
+    w.anchors[0] = pos;
+    w.startDir = this.scene.pinFacing(w.from.comp, w.from.pin);
+    w.startBody = this.scene.rectOf(w.from.comp);
     this.changed();
   }
 
@@ -857,7 +889,10 @@ export class ToolMachine {
           };
           this.drag = { kind: "dragging", start, applied: { x: 0, y: 0 } };
           if ((total.x !== 0 || total.y !== 0) && this.selection.components.size > 0) {
-            this.doc.moveComponents(this.circuitIdx(), this.selection.components, total);
+            // Parts move live; their wires settle once, on release (see up).
+            this.doc.moveComponents(this.circuitIdx(), this.selection.components, total, {
+              moveWires: false,
+            });
             this.drag = { ...this.drag, applied: total };
           }
           this.changed();
@@ -921,7 +956,11 @@ export class ToolMachine {
         const delta = { x: total.x - this.drag.applied.x, y: total.y - this.drag.applied.y };
         if (delta.x !== 0 || delta.y !== 0) {
           if (this.selection.components.size > 0) {
-            this.doc.moveComponents(this.circuitIdx(), this.selection.components, delta);
+            // Live drag: only the parts. The wires follow in `up`, so a large
+            // mux/splitter fan-out does not re-route/reconnect at every step.
+            this.doc.moveComponents(this.circuitIdx(), this.selection.components, delta, {
+              moveWires: false,
+            });
             this.changed();
           }
           this.drag = { ...this.drag, applied: total };
@@ -1157,18 +1196,31 @@ export class ToolMachine {
         this.selection.set(found.components, found.wires);
       }
     }
-    const wasComponentDrag = this.drag.kind === "dragging";
+    const finishedDrag = this.drag;
+    const wasComponentDrag = finishedDrag.kind === "dragging";
     const movedComponent =
-      this.drag.kind === "dragging" && (this.drag.applied.x !== 0 || this.drag.applied.y !== 0);
+      finishedDrag.kind === "dragging" &&
+      (finishedDrag.applied.x !== 0 || finishedDrag.applied.y !== 0);
+    // The live drag moved only the parts. Now that the gesture is over, move
+    // the attached copper once, as part of the same undo step, and only then
+    // look for new pin/wire connections.
+    if (wasComponentDrag && movedComponent) {
+      this.doc.moveComponents(this.circuitIdx(), this.selection.components, finishedDrag.applied, {
+        moveParts: false,
+        moveWires: true,
+      });
+    }
     this.drag = { kind: "idle" };
     if (movedComponent || (dragged && wasComponentDrag)) {
+      const moveKey = `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`;
       this.attachMovedTunnels(world);
       // Any moved part that lands pin-on-pin (or pin-on-wire) connects, not
       // just tunnels. Same undo key as the move.
-      this.autoConnectIds(
-        this.selection.components,
-        `move:${this.circuitIdx()}:${[...this.selection.components].sort().join(",")}`,
-      );
+      this.autoConnectIds(this.selection.components, moveKey);
+      // A re-targeted tunnel lead / translated control wire can move a parent
+      // under branches that were not themselves moved; settle their junctions
+      // before the gesture ends.
+      this.doc.repairJunctions(this.circuitIdx(), moveKey);
     }
     // A wire grabbed and dragged (a bend moved) must not stay highlighted once
     // released — press the handle again to keep editing it (UI_OVERHAUL §55).
@@ -1281,6 +1333,11 @@ export class ToolMachine {
    */
   private autoConnectIds(ids: ReadonlySet<string>, key?: string): void {
     if (ids.size === 0) return;
+    // The part may have just been placed/moved and the surrounding copper re-
+    // generated (clock/reset tunnels, paste routing). Pick against the CURRENT
+    // document, or an old wire index can attach the new lead to whatever wire
+    // inherited that index.
+    this.scene.sync(this.doc, this.circuitIdx());
     const c = this.doc.circuit(this.circuitIdx());
     const planned = new Set<string>();
     const connections: { a: CsxEndpoint; b: CsxEndpoint; points: [number, number][] }[] = [];
@@ -1626,21 +1683,82 @@ export class ToolMachine {
     };
   }
 
+  /**
+   * Resolve the clipboard's outside junctions against the CURRENT destination
+   * circuit. The clipboard may have sat there through a cut, delete, or other
+   * edit that renumbered/replaced the parent wires; its saved indices are only
+   * hints. Match the parent by geometry, drop branches whose parent is gone,
+   * and cascade that drop through clipboard-internal junctions.
+   */
+  private preparePaste(
+    p: PasteBuffer & { offset: Vec2; center: Vec2 },
+    keepOutside: boolean,
+  ): { wires: CsxWire[]; externalJoins: Map<number, { a?: number; b?: number }> } {
+    if (!keepOutside) return { wires: p.wires, externalJoins: new Map() };
+    const c = this.doc.circuit(this.circuitIdx());
+    const copiedIds = new Set(p.components.map((x) => x.id));
+    const resolved = new Map<number, { a?: number; b?: number }>();
+    const missing = new Set<number>();
+    for (let i = 0; i < p.wires.length; i++) {
+      const wire = p.wires[i];
+      // A wire kept because it touches a copied control pin can also name an
+      // outside part that has since been deleted or changed type. Drop it here
+      // (with its clipboard-internal dependents) BEFORE the model paste, so a
+      // later skip cannot shift the clipboard indices that its joins use.
+      for (const end of ["a", "b"] as const) {
+        const ep = wire[end];
+        if (!isPinEndpoint(ep) || copiedIds.has(ep.comp)) continue;
+        const comp = c.components.find((x) => x.id === ep.comp);
+        if (
+          comp === undefined ||
+          (this.doc.pinResolver !== undefined && !this.doc.pinResolver(comp).includes(ep.pin))
+        ) {
+          missing.add(i);
+          break;
+        }
+      }
+      const sides = p.externalJoins.get(i);
+      if (sides === undefined) continue;
+      const keys = p.externalKeys.get(i);
+      const entry: { a?: number; b?: number } = {};
+      for (const side of ["a", "b"] as const) {
+        const saved = sides[side];
+        if (saved === undefined) continue;
+        const key = keys?.[side];
+        const found = key === undefined ? -1 : c.wires.findIndex((w) => externalWireKey(w) === key);
+        if (found < 0) missing.add(i);
+        else entry[side] = found;
+      }
+      if (entry.a !== undefined || entry.b !== undefined) resolved.set(i, entry);
+    }
+    if (missing.size === 0) return { wires: p.wires, externalJoins: resolved };
+
+    const clipRemap = wireRemovalRemap(p.wires, missing);
+    const wires = removeWiresCascade(p.wires, missing);
+    const externalJoins = new Map<number, { a?: number; b?: number }>();
+    for (const [i, sides] of resolved) {
+      const moved = clipRemap.get(i);
+      if (moved !== undefined) externalJoins.set(moved, sides);
+    }
+    return { wires, externalJoins };
+  }
+
   /** Drop the pending paste at its current translation (one undo step). */
   private commitPaste(): void {
     const p = this.pasting;
     if (p === null) return;
-    const { components, wires, defaults, externalJoins, sourceCircuit, offset } = p;
+    const { components, defaults, sourceCircuit, offset } = p;
     this.pasting = null;
     const key = `paste:${nextPlaceSeq()}`;
     const sameCircuit = this.circuitIdx() === sourceCircuit;
+    const prepared = this.preparePaste(p, sameCircuit);
     const pasted = this.doc.paste(
       this.circuitIdx(),
       components,
-      wires,
+      prepared.wires,
       offset,
       key,
-      externalJoins,
+      prepared.externalJoins,
       sameCircuit,
     );
     // A copied register's common clk/rst wire is normally carried and already
@@ -1661,6 +1779,7 @@ export class ToolMachine {
       pasted.filter((id) => circuit.components.find((c) => c.id === id)?.type !== "wiring.tunnel"),
     );
     this.autoConnectIds(connectable, key);
+    this.doc.repairJunctions(this.circuitIdx(), key);
     this.selection.set(pasted, []);
     this.changed();
   }
@@ -2087,6 +2206,23 @@ function isControlPin(comp: CsxComponent, pin: string, circuits?: readonly CsxCi
 }
 
 /**
+ * Stable identity for a wire that a copied branch joins from OUTSIDE the
+ * clipboard. Paste must find the same parent after cut/delete renumbered the
+ * wire array, and must not join whichever wire later inherited its old index.
+ * Geometry + the two non-join endpoints is unique enough in a real sheet; a
+ * parent that was moved/reshaped while the clipboard sat is treated as gone
+ * (drop the branch) rather than guessed at.
+ */
+function externalWireKey(w: CsxWire): string {
+  const end = (e: CsxEndpoint): string => {
+    if (isPinEndpoint(e)) return `p:${e.comp}:${e.pin}`;
+    if (isJoinEndpoint(e)) return `j:${e.join.segment}`;
+    return `f:${e.free[0]},${e.free[1]}`;
+  };
+  return `${JSON.stringify(w.points)}|${end(w.a)}|${end(w.b)}`;
+}
+
+/**
  * Copy a component selection: the selected components plus every wire
  * whose BOTH endpoints resolve inside the copy (pin → copied component;
  * junction → copied parent wire, recursively). Junction indices are
@@ -2117,6 +2253,8 @@ export function copySelection(
   defaults: ClipboardDefault[];
   /** Join targets outside the clipboard, per copied-wire index and side. */
   externalJoins: Map<number, { a?: number; b?: number }>;
+  /** Geometry keys for those parents, so paste can re-find them after renumbering. */
+  externalKeys: Map<number, { a?: string; b?: string }>;
 } {
   const components = c.components.filter((x) => compSet.has(x.id)).map((x) => structuredClone(x));
   const copiedOld = new Set<number>();
@@ -2173,6 +2311,7 @@ export function copySelection(
   });
   const wires: CsxWire[] = [];
   const externalJoins = new Map<number, { a?: number; b?: number }>();
+  const externalKeys = new Map<number, { a?: string; b?: string }>();
   c.wires.forEach((w, i) => {
     if (!copiedOld.has(i)) return;
     const clone = structuredClone(w);
@@ -2189,11 +2328,23 @@ export function copySelection(
         const entry = externalJoins.get(index) ?? {};
         entry[side] = e.join.wire;
         externalJoins.set(index, entry);
+        const parent = c.wires[e.join.wire];
+        if (parent !== undefined) {
+          const keyEntry = externalKeys.get(index) ?? {};
+          keyEntry[side] = externalWireKey(parent);
+          externalKeys.set(index, keyEntry);
+        }
       }
     }
     wires.push(clone);
   });
-  return { components, wires, defaults: copyDefaults(c, components, circuits), externalJoins };
+  return {
+    components,
+    wires,
+    defaults: copyDefaults(c, components, circuits),
+    externalJoins,
+    externalKeys,
+  };
 }
 
 /** Clocked pins of the copied components whose original source is a default clock/reset. */

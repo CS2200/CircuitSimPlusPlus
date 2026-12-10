@@ -34,11 +34,12 @@
   --text: #e6e6f0;
   --text-dim: #9a9ab0;
 
-  /* Wire states (per-bit) */
-  --wire-low: #5a85b3;
+  /* Wire states (per-bit), old-CircuitSim order: low grey, high green,
+     X/contention red, Z/floating blue. */
+  --wire-low: #8a8a8a;
   --wire-high: #40dc82;
   --wire-x: #e5534b;
-  --wire-z: #8a8a8a;
+  --wire-z: #5a85b3;
   --wire-disconnected: #808092; /* default wire (no signal yet) */
 
   /* Per-bus hues (multi-bit "rainbow buses", DLS-style) */
@@ -48,8 +49,10 @@
   --bus-d: #f368a0;
   --bus-e: #b8e34d;
 
-  /* Amber severity: error/contention markers, waveform cursors, the warn chip */
+  /* Amber severity: timing/setup-hold violations and waveform cursors */
   --violation: #ff9e3d;
+  /* Yellow: non-fatal wiring warnings (dangling input, open end, tunnel context) */
+  --warning: #f5c542;
 
   --accent: #5b8def;
 }
@@ -64,10 +67,10 @@
   --text: #1c1c26;
   --text-dim: #5a5a6e;
 
-  --wire-low: #6a9ecf;
+  --wire-low: #909090;
   --wire-high: #1faa53;
   --wire-x: #d43a32;
-  --wire-z: #909090;
+  --wire-z: #6a9ecf;
   --wire-disconnected: #9a9aa8; /* default wire (no signal yet) */
 
   --bus-a: #c88f1e;
@@ -77,6 +80,7 @@
   --bus-e: #6a9a2a;
 
   --violation: #c86a1e;
+  --warning: #a67c00;
 
   --accent: #3b6fd4;
 }
@@ -93,10 +97,10 @@
   --text: #f2f2f7;
   --text-dim: #9c9cad;
 
-  --wire-low: #4a8fd8;
+  --wire-low: #7d7d88;
   --wire-high: #2ee87a;
   --wire-x: #ff5c52;
-  --wire-z: #7d7d88;
+  --wire-z: #4a8fd8;
   --wire-disconnected: #767680; /* default wire (no signal yet) */
 
   --bus-a: #ffc94d;
@@ -106,6 +110,7 @@
   --bus-e: #c9f75a;
 
   --violation: #ffab3d;
+  --warning: #ffd23f;
 
   --accent: #7aa2ff;
 }
@@ -121,10 +126,10 @@
   --text: #e8ecf7;
   --text-dim: #8f9cb8;
 
-  --wire-low: #4f8fe0;
+  --wire-low: #707f94;
   --wire-high: #34d399;
   --wire-x: #f87171;
-  --wire-z: #707f94;
+  --wire-z: #4f8fe0;
   --wire-disconnected: #717d9a; /* default wire (no signal yet) */
 
   --bus-a: #fbbf24;
@@ -134,6 +139,7 @@
   --bus-e: #a3e635;
 
   --violation: #fb923c;
+  --warning: #facc15;
 
   --accent: #6d9eff;
 }
@@ -150,10 +156,10 @@
   --text: #ffffff;
   --text-dim: #d0d0d0;
 
-  --wire-low: #5aa7ff;
-  --wire-high: #ffd400;
+  --wire-low: #b8b8b8;
+  --wire-high: #57e389;
   --wire-x: #ff4d4d;
-  --wire-z: #b8b8b8;
+  --wire-z: #5aa7ff;
   --wire-disconnected: #8a8a8a; /* default wire (no signal yet) */
 
   --bus-a: #ffd400;
@@ -163,6 +169,7 @@
   --bus-e: #b2ff59;
 
   --violation: #ff9e40;
+  --warning: #ffd400;
 
   --accent: #ffd400;
 }
@@ -178,10 +185,10 @@
   --text: #2a2620;
   --text-dim: #6b6353;
 
-  --wire-low: #6f9bd1;
+  --wire-low: #9a9288;
   --wire-high: #2f9e44;
   --wire-x: #d64541;
-  --wire-z: #9a9288;
+  --wire-z: #6f9bd1;
   --wire-disconnected: #a89f8c; /* default wire (no signal yet) */
 
   --bus-a: #c08a1e;
@@ -191,6 +198,7 @@
   --bus-e: #6f9a33;
 
   --violation: #c86a1e;
+  --warning: #a67c00;
 
   --accent: #b25a2a;
 }
@@ -206,10 +214,10 @@
   --text: #eceff4;
   --text-dim: #a7b1c2;
 
-  --wire-low: #859fc0;
+  --wire-low: #919dad;
   --wire-high: #a3be8c;
   --wire-x: #d08a91;
-  --wire-z: #919dad;
+  --wire-z: #859fc0;
   --wire-disconnected: #949dac;
 
   --bus-a: #ebcb8b;
@@ -219,6 +227,7 @@
   --bus-e: #a3be8c;
 
   --violation: #d08770;
+  --warning: #ebcb8b;
 
   --accent: #88c0d0;
 }
@@ -234,10 +243,10 @@
   --text: #f8f8f2;
   --text-dim: #9ba0b8;
 
-  --wire-low: #8591b8;
+  --wire-low: #8d91aa;
   --wire-high: #50fa7b;
   --wire-x: #ff5555;
-  --wire-z: #8d91aa;
+  --wire-z: #8591b8;
   --wire-disconnected: #8d90aa;
 
   --bus-a: #f1fa8c;
@@ -247,6 +256,7 @@
   --bus-e: #50fa7b;
 
   --violation: #ffb86c;
+  --warning: #f1fa8c;
 
   --accent: #bd93f9;
 }
@@ -262,10 +272,10 @@
   --text: #ebdbb2;
   --text-dim: #a89984;
 
-  --wire-low: #83a598;
+  --wire-low: #928374;
   --wire-high: #b8bb26;
   --wire-x: #fb4934;
-  --wire-z: #928374;
+  --wire-z: #83a598;
   --wire-disconnected: #998f86;
 
   --bus-a: #fabd2f;
@@ -275,6 +285,7 @@
   --bus-e: #b8bb26;
 
   --violation: #fe8019;
+  --warning: #fabd2f;
 
   --accent: #d79921;
 }
@@ -290,10 +301,10 @@
   --text: #eee8d5;
   --text-dim: #93a1a1;
 
-  --wire-low: #268bd2;
+  --wire-low: #839496;
   --wire-high: #859900;
   --wire-x: #e56765;
-  --wire-z: #839496;
+  --wire-z: #268bd2;
   --wire-disconnected: #779299;
 
   --bus-a: #b58900;
@@ -303,6 +314,7 @@
   --bus-e: #859900;
 
   --violation: #cb4b16;
+  --warning: #b58900;
 
   --accent: #268bd2;
 }
@@ -318,10 +330,10 @@
   --text: #073642;
   --text-dim: #657b83;
 
-  --wire-low: #6aa6d8;
+  --wire-low: #93a1a1;
   --wire-high: #7a9a00;
   --wire-x: #d3302f;
-  --wire-z: #93a1a1;
+  --wire-z: #6aa6d8;
   --wire-disconnected: #b0a58c;
 
   --bus-a: #a07d00;
@@ -331,6 +343,7 @@
   --bus-e: #7a9a00;
 
   --violation: #cb4b16;
+  --warning: #a07d00;
 
   --accent: #268bd2;
 }
@@ -441,7 +454,7 @@
 
   /* Semantic */
   --ok: var(--wire-high);
-  --warn: var(--violation);
+  --warn: var(--warning);
   --danger: var(--wire-x);
 
   /* Elevation (dark default; the light themes override below). */
@@ -3511,6 +3524,13 @@ body.resizing-panel * {
   white-space: nowrap;
 }
 
+.app-statusbar > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 .app-statusbar > span + span:not(.statusbar-hint)::before {
   content: "";
   width: 1px;
@@ -3522,6 +3542,21 @@ body.resizing-panel * {
 .statusbar-coords {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* A quiet, always-visible warning summary; click opens the full list. */
+.statusbar-warnings {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--warning);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.statusbar-warnings:hover {
+  text-decoration: underline;
 }
 
 .statusbar-hint {
@@ -4157,6 +4192,30 @@ body.resizing-panel * {
   gap: 6px;
 }
 
+/* Problems panel: live warnings above the engine's blocking errors. */
+.problems-subhead {
+  margin: 12px 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.problems-subhead:first-child {
+  margin-top: 0;
+}
+
+.problem-warning {
+  border-left: 3px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 7%, var(--surface-2));
+}
+
+.problem-warning .recovery-meta strong {
+  overflow: visible;
+  white-space: normal;
+}
+
 /* ---- memory contents dialog (UI_OVERHAUL §11) ---- */
 
 /* Wider than the generic help card (`.help-card` caps at 480px): the memory
@@ -4175,6 +4234,16 @@ body.resizing-panel * {
 
 .help-card.mem-dialog .settings-hint {
   margin: 0;
+}
+
+/* Autoload wins on Reset: make that explicit before the student edits a
+ * fallback image that will not be what the RAM runs. */
+.mem-autoload-note {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-left: 3px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--text);
 }
 
 .prop-type {
@@ -4265,6 +4334,24 @@ body.resizing-panel * {
 
 .mem-dialog-spacer {
   flex: 1;
+}
+
+.mem-goto {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mem-goto-input {
+  width: 14ch;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
 }
 
 .mem-error {
@@ -5045,7 +5132,7 @@ body.resizing-panel * {
 }
 
 .mem-running {
-  color: var(--wire-z);
+  color: var(--wire-low);
   font-size: var(--fs-xs);
 }
 

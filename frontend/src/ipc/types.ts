@@ -244,6 +244,8 @@ export interface CoreApi {
    */
   stepTick(): Promise<void>;
   stepCycles(n: number): Promise<void>;
+  /** Rewind one full cycle to the previous checkpoint (no-op at cycle 0). */
+  stepBack(): Promise<void>;
   /**
    * Pause on the first read of a value the model had to call unknown (§4.1). Off: the run
    * carries on and the `X` shows up wherever it is used. It is a *pause* — the next

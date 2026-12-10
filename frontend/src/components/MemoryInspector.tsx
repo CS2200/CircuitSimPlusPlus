@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SimController } from "../sim/controller";
 import type { WireValue } from "../ipc/types";
 
@@ -38,14 +38,23 @@ export default function MemoryInspector({
   const [editText, setEditText] = useState("");
 
   const version = ctl.store.getVersion();
+  const request = useRef(0);
   const refresh = useCallback(() => {
+    const seq = ++request.current;
     ctl
       .memRead(name, base, PAGE_WORDS)
       .then((w) => {
+        // A reset can bump the store while this read is in flight; only the
+        // newest response may paint, or an older image overwrites the loaded
+        // autoload one.
+        if (seq !== request.current) return;
         setWords(w);
         setError(null);
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => {
+        if (seq !== request.current) return;
+        setError(String(e));
+      });
   }, [ctl, name, base]);
 
   // Refresh on page change and on any paused-state sim change (§7.2:

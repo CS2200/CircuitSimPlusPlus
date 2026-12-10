@@ -20,6 +20,8 @@ export interface Theme {
   readonly bus: readonly string[];
   /** Setup/hold violation markers (U7) — distinct from halt red and accent. */
   readonly violation: string;
+  /** Non-fatal wiring warnings (dangling input, open end, tunnel context). */
+  readonly warning: string;
 }
 
 /**
@@ -66,16 +68,19 @@ export const FALLBACK_THEME: Theme = {
   textDim: "#9a9ab0",
   accent: "#5b8def",
   wire: {
-    low: "#5a85b3",
+    // Old-CircuitSim-compatible state colours: 0/low is grey, 1/high green,
+    // X/contention red, and Z/floating blue.
+    low: "#8a8a8a",
     high: "#40dc82",
     x: "#e5534b",
-    z: "#8a8a8a",
+    z: "#5a85b3",
     // Neutral for junction dots and other off/undriven marks. Idle WIRES no
     // longer use it — they show a dull tint of their identity colour (§35).
     disconnected: "#808092",
   },
   bus: ["#f0b43c", "#b478e6", "#4dd0e1", "#f368a0", "#b8e34d"],
   violation: "#ff9e3d",
+  warning: "#f5c542",
 };
 
 export function resolveTheme(el: Element): Theme {
@@ -105,5 +110,6 @@ export function resolveTheme(el: Element): Theme {
       v("--bus-e", FALLBACK_THEME.bus[4]),
     ],
     violation: v("--violation", FALLBACK_THEME.violation),
+    warning: v("--warning", FALLBACK_THEME.warning),
   };
 }

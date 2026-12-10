@@ -5,6 +5,7 @@ import {
   check,
   errors,
   fuzzHistory,
+  fuzzScene,
   lcg,
   randomGesture,
   report,
@@ -470,6 +471,47 @@ describe("gesture zoo — undo/redo round-trips", () => {
     }
     expect(bad.slice(0, 5).join("\n")).toBe("");
   });
+});
+
+describe("gesture zoo — clipboard survives renumbering", () => {
+  it("keeps cut/paste junctions and outside references valid", () => {
+    // These seeds found real release-blocking bugs: cut left external junction
+    // indices pointing at whichever wire inherited the old index, paste
+    // re-routed a copied parent but left its joined children at the old
+    // geometry, and an Inspector type change mid-wire finished a route from a
+    // pin that had moved away. Keep them as named regressions.
+    const seeds = [60, 218, 250, 557, 656, 734, 1009, 1117, 1471, 1978, 3896];
+    const bad: string[] = [];
+    for (const seed of seeds) {
+      const rnd = lcg(seed);
+      const h = buildHarness(fuzzScene(rnd));
+      let flat = 0;
+      for (let i = 0; i < 80; i++) {
+        for (const s of randomGesture(h, rnd)) {
+          try {
+            applyStep(h, s);
+          } catch (e) {
+            bad.push(`seed ${seed} step ${flat} ${JSON.stringify(s)}: ${String(e)}`);
+            break;
+          }
+          const errs = errors(h).filter(
+            (e) => !(e.kind === "endpoint-mismatch" && (s.kind === "move" || s.kind === "down")),
+          );
+          if (errs.length > 0) {
+            bad.push(
+              `seed ${seed} step ${flat} ${JSON.stringify(s)}\n` +
+                errs.map((e) => `${e.kind}: ${e.message}`).join("\n"),
+            );
+            break;
+          }
+          flat++;
+        }
+        if (bad.length > 0) break;
+      }
+      if (bad.length > 0) break;
+    }
+    expect(bad.slice(0, 3).join("\n\n")).toBe("");
+  }, 30_000);
 });
 
 describe("gesture zoo — fuzz smoke (never throws)", () => {

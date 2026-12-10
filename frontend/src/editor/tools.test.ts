@@ -749,6 +749,41 @@ describe("selection + drag", () => {
     expect(doc.circuit(0).components[0].pos).toEqual(before);
   });
 
+  it("drag moves the part immediately but settles its wires only on release", () => {
+    const { doc, tool, sync, and, not } = setup();
+    doc.addWire(0, {
+      a: { comp: and, pin: "out" },
+      b: { comp: not, pin: "in" },
+      points: [
+        [15, 12],
+        [15, 11],
+        [20, 11],
+      ],
+    });
+    sync();
+    const before = doc.circuit(0).wires[0].points.map((p) => [...p]);
+
+    tool.down({ x: 12, y: 11 }, PI()); // select the AND
+    tool.up(PI());
+    tool.down({ x: 12, y: 11 }, PI());
+    tool.move({ x: 15.5, y: 11 }); // crosses the drag threshold
+    tool.move({ x: 15.5, y: 11 }); // snaps +3 x and moves the part
+
+    // The part follows the pointer, but its copper does not re-route yet — a
+    // splitter/mux with a large fan-out should not reconnect mid-drag.
+    expect(doc.circuit(0).components.find((c) => c.id === and)?.pos).toEqual([14, 10]);
+    expect(doc.circuit(0).wires[0].points).toEqual(before);
+
+    tool.up(PI());
+    expect(doc.circuit(0).components.find((c) => c.id === and)?.pos).toEqual([14, 10]);
+    expect(doc.circuit(0).wires[0].points[0]).toEqual([19, 12]);
+    expect(doc.circuit(0).wires[0].points).not.toEqual(before);
+
+    doc.undo();
+    expect(doc.circuit(0).components.find((c) => c.id === and)?.pos).toEqual([10, 10]);
+    expect(doc.circuit(0).wires[0].points).toEqual(before);
+  });
+
   it("box select grabs components and wires in the rect", () => {
     const { sel, tool } = setup();
     tool.down({ x: 8, y: 9 }, PI());
@@ -841,6 +876,25 @@ describe("delete / copy / paste / rotate", () => {
     expect(doc.circuit(0).components).toHaveLength(2);
     expect(doc.circuit(0).wires).toHaveLength(2);
     expect(doc.circuit(0).wires[1].b).toEqual({ join: { wire: 0, segment: 0 } });
+  });
+
+  it("deleting a part leaves its wire floating at the old pin", () => {
+    const { doc, tool, and, not } = setup();
+    doc.addWire(0, {
+      a: { comp: and, pin: "out" },
+      b: { comp: not, pin: "in" },
+      points: [
+        [15, 12],
+        [20, 11],
+      ],
+    });
+    tool.down({ x: 22, y: 11 }, PI()); // select the NOT body
+    tool.up(PI());
+    tool.deleteSelection();
+    const wire = doc.circuit(0).wires[0];
+    expect(wire.a).toEqual({ comp: and, pin: "out" });
+    expect(wire.b).toEqual({ free: [20, 11] });
+    expect(doc.circuit(0).components.some((c) => c.id === not)).toBe(false);
   });
 
   it("copy/paste duplicates with new ids, offset, and remapped endpoints", () => {

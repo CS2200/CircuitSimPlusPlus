@@ -155,6 +155,29 @@ test("Settings: the canvas grid overlay toggles and persists", async ({ page }) 
   await expect.poll(distinctColors).toBe(1); // grid off → background only
 });
 
+test("Settings: colorblind wire patterns toggle persists", async ({ page }) => {
+  await page.goto("/");
+  expect(await page.evaluate(() => localStorage.getItem("csx.wirePatterns"))).toBe("0");
+
+  const toggle = () =>
+    page
+      .getByRole("dialog", { name: "Settings" })
+      .locator(".settings-toggle", { hasText: "Colorblind wire patterns" })
+      .locator("input");
+
+  await openSettings(page);
+  await openSection(page, "Canvas");
+  await expect(toggle()).not.toBeChecked();
+  await toggle().check();
+  expect(await page.evaluate(() => localStorage.getItem("csx.wirePatterns"))).toBe("1");
+
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await openSettings(page);
+  await openSection(page, "Canvas");
+  await expect(toggle()).toBeChecked();
+});
+
 test("Settings: classic controls are on by default and persist", async ({ page }) => {
   await page.goto("/");
   expect(await page.evaluate(() => localStorage.getItem("csx.classicNav"))).toBe("1");

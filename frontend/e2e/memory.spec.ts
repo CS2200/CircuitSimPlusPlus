@@ -250,3 +250,23 @@ test("Inspector memory: a 64K-word grid renders only the visible rows", async ({
   await dialog.getByRole("button", { name: "Apply" }).click();
   await expect(dialog).not.toBeVisible();
 });
+
+test("Inspector memory: Go to address jumps to a distant word", async ({ page }) => {
+  await page.goto("/?simdemo=1");
+  await selectImem(page);
+  await page.getByRole("radio", { name: "Address Bits 16", exact: true }).click();
+  await page.getByRole("button", { name: "Edit hex…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Memory contents" });
+  const target = dialog.getByLabel("Go to address (hex)");
+  // 65,536 words: 0xbb80 = 48000, far outside the first rendered window.
+  await target.fill("bb80");
+  await target.press("Enter");
+  const cell = dialog.locator('input[data-addr="48000"]');
+  await expect(cell).toBeVisible();
+  await expect(cell).toBeFocused();
+
+  await target.fill("10000");
+  await target.press("Enter");
+  await expect(dialog.locator(".mem-error")).toContainText("0 to ffff");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+});

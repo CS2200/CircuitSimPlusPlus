@@ -1,6 +1,16 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import type { CircuitDocument } from "../model/document";
 import type { CsxCircuit, CsxComponent, Rotation } from "../model/csx";
+import type { SimController } from "../sim/controller";
+import type { WireValue } from "../ipc/types";
 import {
   editableAttrs,
   compPins,
@@ -33,6 +43,8 @@ import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
 import { safeTunnelWidthTarget, tunnelLabel, tunnelProblems } from "../editor/tunnels";
+import { WIRE_COLOR_PRESETS, isReservedWireColor } from "../render/wireColors";
+import { wireValueWord } from "../lib/value";
 
 /**
  * Inspector panel (frontend/UI_OVERHAUL.md §3): the component editor,
@@ -52,23 +64,23 @@ import { safeTunnelWidthTarget, tunnelLabel, tunnelProblems } from "../editor/tu
 /** Component kinds the autograder addresses by name (docs/autograder.md §7). */
 const ADDRESSABLE = new Set(["mem.ram", "mem.rom", "mem.register", "wiring.probe"]);
 
+/** Stable no-op subscription for the optional sim prop. */
+const NEVER_SUBSCRIBE = (): (() => void) => () => {};
+
+/**
+ * Loading a memory's whole image just to show its Inspector word count is
+ * fine at course sizes; a million-word memory would move megabytes through
+ * the IPC bridge on every reset, so its status stays a label (the hex editor
+ * still loads the full image when the user explicitly opens it).
+ */
+const ENGINE_MEMORY_PREVIEW_WORDS = 65_536;
+
 type Patch = {
   rot?: CsxComponent["rot"];
   name?: string;
   namePos?: CsxComponent["namePos"] | null;
   attrs?: Record<string, unknown>;
 };
-
-/** Preset wire colors (UI_OVERHAUL §12); theme-independent by design. */
-const WIRE_COLORS = [
-  "#e5534b",
-  "#f0b43c",
-  "#4dd0e1",
-  "#40dc82",
-  "#b478e6",
-  "#f368a0",
-  "#8a8a8a",
-] as const;
 
 /**
  * Drawn length of a wire's polyline in grid units (wire delay is per-path,
@@ -95,6 +107,8 @@ export default function InspectorPanel({
   wireIdx = null,
   criticalPathNs = null,
   filePath = null,
+  sim,
+  instancePath = "",
   onEdit,
   onNotify,
   onOpenCircuit,
@@ -121,6 +135,10 @@ export default function InspectorPanel({
   criticalPathNs?: number | null;
   /** Current circuit file path (autoload paths resolve next to it). */
   filePath?: string | null;
+  /** Live sim session: a memory with an autoload file previews the loaded image. */
+  sim?: SimController;
+  /** Instance path of the open subcircuit sheet ("" for the root/definition). */
+  instancePath?: string;
   /** Called after any document mutation (canvas repaint + status refresh). */
   onEdit: () => void;
   /** User-facing messages (toasts). */
@@ -169,6 +187,63 @@ export default function InspectorPanel({
   // Per-selection state (this draft, memOpen) resets because App remounts the
   // panel with a selection-scoped `key` — no reset effect/state needed.
 
+  // ---- memory images (UI_OVERHAUL §11): two loading methods ----
+  // Declared above the wire/multi/empty early returns because the engine
+  // preview hooks below must run on every render (Rules of Hooks).
+  const isMemory = comp?.type === "mem.ram" || comp?.type === "mem.rom";
+  const memBits = typeof comp?.attrs?.bitsize === "number" ? comp.attrs.bitsize : 1;
+  const memDepth = typeof comp?.attrs?.depth === "number" ? comp.attrs.depth : 256;
+  const autoload = typeof comp?.attrs?.autoload === "string" ? comp.attrs.autoload : "";
+  /** Engine-side memory name (hierarchical inside an instance view). */
+  const memoryName =
+    isMemory && (comp?.name ?? "") !== ""
+      ? instancePath === ""
+        ? comp!.name!
+        : `${instancePath}/${comp!.name!}`
+      : "";
+  const docRevision = doc.revision;
+
+  // The engine's memory epoch changes on load/reset/mem_write — not on every
+  // tick, so previewing an autoloaded image does not make playback expensive.
+  const memoryEpoch = useSyncExternalStore(
+    sim?.store.subscribe ?? NEVER_SUBSCRIBE,
+    () => sim?.store.getMemoryEpoch() ?? 0,
+  );
+  /** The image is keyed to the memory it came from, so stale words never paint. */
+  const memoryKey = `${memoryName}|${autoload}|${memDepth}|${memoryEpoch}`;
+  const [engineImage, setEngineImage] = useState<{ key: string; words: WireValue[] } | null>(null);
+  const engineWords = engineImage?.key === memoryKey ? engineImage.words : null;
+  useEffect(() => {
+    if (
+      !isMemory ||
+      sim === undefined ||
+      !sim.store.loaded ||
+      sim.isStale(doc) ||
+      autoload === "" ||
+      memoryName === "" ||
+      memDepth > ENGINE_MEMORY_PREVIEW_WORDS
+    ) {
+      return;
+    }
+    const key = memoryKey;
+    let cancelled = false;
+    sim
+      .memRead(memoryName, 0, memDepth)
+      .then((words) => {
+        if (!cancelled) setEngineImage({ key, words });
+      })
+      .catch(() => {
+        // The document image remains the fallback; nothing to show.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMemory, sim, memoryKey, autoload, memoryName, memDepth, doc, docRevision]);
+  const engineWordsSet =
+    engineWords === null
+      ? null
+      : engineWords.reduce((n, word) => n + (wireValueWord(word) === undefined ? 0 : 1), 0);
+
   // Memory-image summary (words set in `attrs.contents`) — parsed only for
   // reasonably sized images; the Inspector re-renders on hover.
   const contentsImage =
@@ -190,6 +265,23 @@ export default function InspectorPanel({
     // the cost this memo exists to avoid.
     // eslint-disable-next-line react-hooks/preserve-manual-memoization
   }, [contentsImage]);
+
+  /**
+   * The Contents row tells the truth about what the memory currently HOLDS:
+   * the engine's loaded autoload image once it applies, else the embedded
+   * document image, else a plain "loads on Reset" note.
+   */
+  const memoryContentsText =
+    autoload !== "" && engineWordsSet !== null
+      ? `${engineWordsSet} word${engineWordsSet === 1 ? "" : "s"} loaded`
+      : autoload !== "" && memDepth > ENGINE_MEMORY_PREVIEW_WORDS
+        ? "large image (loads on Reset)"
+        : autoload !== "" && contentsWords === 0
+          ? "loads on Reset"
+          : contentsWords < 0
+            ? "large image"
+            : `${contentsWords} word${contentsWords === 1 ? "" : "s"}` +
+              (autoload !== "" ? " + autoload" : "");
 
   const wire =
     comp === undefined && wireIdx !== null && circuit !== undefined
@@ -242,7 +334,7 @@ export default function InspectorPanel({
               title="Default (state colors)"
               onClick={() => setColor(null)}
             />
-            {WIRE_COLORS.map((c) => (
+            {WIRE_COLOR_PRESETS.map((c) => (
               <button
                 key={c}
                 className={`wire-swatch${wireColor === c ? " active" : ""}`}
@@ -254,6 +346,12 @@ export default function InspectorPanel({
             ))}
           </div>
         </div>
+        {wireColor !== null && isReservedWireColor(wireColor) && (
+          <p className="inspector-note" data-note="wire-color-reserved">
+            ⚠ This colour is reserved for wire states and diagnostics, so it flashes. Pick an
+            identity colour above to keep this wire’s own colour steady.
+          </p>
+        )}
       </div>
     );
   }
@@ -534,10 +632,6 @@ export default function InspectorPanel({
       : null;
 
   // ---- memory images (UI_OVERHAUL §11): two loading methods ----
-  const isMemory = comp.type === "mem.ram" || comp.type === "mem.rom";
-  const memBits = typeof comp.attrs?.bitsize === "number" ? comp.attrs.bitsize : 1;
-  const memDepth = typeof comp.attrs?.depth === "number" ? comp.attrs.depth : 256;
-  const autoload = typeof comp.attrs?.autoload === "string" ? comp.attrs.autoload : "";
 
   /** Embed an image (browser mode / file outside the circuit folder). */
   const applyImage = (text: string, why: string) => {
@@ -569,6 +663,34 @@ export default function InspectorPanel({
     // No usable path (browser mode, unsaved file, or outside the circuit
     // folder): embed the image in the file so it works everywhere.
     applyImage(picked.text, `${picked.name} (embedded)`);
+  };
+
+  /**
+   * Open the hex editor. An autoload file is engine-only, so the document's
+   * `contents` can be blank while the running memory is fully loaded (the
+   * "autoload works, but the UI shows zeros" report). When the engine is
+   * current, read its image and show that; otherwise the embedded image is
+   * still the right fallback.
+   */
+  const openMemoryEditor = async () => {
+    if (
+      isMemory &&
+      sim !== undefined &&
+      sim.store.loaded &&
+      !sim.isStale(doc) &&
+      autoload !== "" &&
+      memoryName !== ""
+    ) {
+      try {
+        setEngineImage({
+          key: memoryKey,
+          words: await sim.memRead(memoryName, 0, memDepth),
+        });
+      } catch {
+        // Keep the document image as the fallback.
+      }
+    }
+    setMemOpen(true);
   };
 
   return (
@@ -794,11 +916,7 @@ export default function InspectorPanel({
           </div>
           <div className="inspector-row">
             <span>Contents</span>
-            <span className="inspector-file inspector-mem-contents">
-              {contentsWords < 0
-                ? "large image"
-                : `${contentsWords} word${contentsWords === 1 ? "" : "s"}`}
-            </span>
+            <span className="inspector-file inspector-mem-contents">{memoryContentsText}</span>
           </div>
           {/* One compact action line (UI_OVERHAUL §58). */}
           <div className="inspector-buttons">
@@ -807,7 +925,7 @@ export default function InspectorPanel({
             </button>
             {/* Clearing lives inside the editor (`Clear all`), so there is one
                 clear control, not two that look alike but do different things. */}
-            <button className="secondary" onClick={() => setMemOpen(true)}>
+            <button className="secondary" onClick={() => void openMemoryEditor()}>
               Edit hex…
             </button>
           </div>
@@ -838,6 +956,7 @@ export default function InspectorPanel({
           bitsize={memBits}
           autoload={autoload}
           initial={contentsImage ?? null}
+          initialWords={engineWords}
           onApply={(image, clearAutoload) => {
             commitAttrs(clearAutoload ? { contents: image, autoload: null } : { contents: image });
             onEdit();

@@ -259,6 +259,14 @@ fn sim_step_cycles(state: State<SimState>, n: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Rewind one full cycle from the session's recent checkpoint ring.
+#[tauri::command]
+fn sim_step_back(state: State<SimState>) -> Result<(), String> {
+    let mut guard = lock(&state)?;
+    session(&mut guard)?.step_back();
+    Ok(())
+}
+
 #[tauri::command]
 fn sim_run_until(state: State<SimState>, cycle: u64) -> Result<(), String> {
     let mut guard = lock(&state)?;
@@ -670,6 +678,7 @@ pub fn run() {
             sim_set_watch,
             sim_step_tick,
             sim_step_cycles,
+            sim_step_back,
             sim_run_until,
             sim_reset,
             autosave_recover_write,

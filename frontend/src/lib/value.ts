@@ -40,3 +40,13 @@ export function wireValueState(val: WireValue): WireState {
   if (maskNonzero(val.z) && !maskNonzero(val.v)) return "z";
   return maskNonzero(val.v) ? "high" : "low";
 }
+
+/**
+ * A memory word's numeric value, or undefined when any bit is X/Z (an
+ * uninitialised/unknown word). Used when previewing an engine-loaded memory
+ * image in the editor, where `MemoryImage` stores `number | undefined`.
+ */
+export function wireValueWord(val: WireValue): number | undefined {
+  if (maskNonzero(val.x) || maskNonzero(val.z)) return undefined;
+  return Number(BigInt(`0x${val.v || "0"}`) & 0xffffffffn) >>> 0;
+}

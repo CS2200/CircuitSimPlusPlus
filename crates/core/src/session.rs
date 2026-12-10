@@ -34,7 +34,7 @@
 //!   runs the engine again continues from exactly where it stopped — no
 //!   reload, no lost state. It is the only reason that is not sticky.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,6 +67,14 @@ const TICK_EMIT_MAX_HZ: u64 = 120;
 /// sleep, a long GC pause in the webview): at most ~2 s of a 1 kHz clock.
 const MAX_TICKS_PER_FRAME: u64 = 4096;
 
+/// Interactive step-back history: how many recent cycle boundaries to keep.
+const STEP_BACK_CYCLES: usize = 32;
+/// Total approximate state bytes held by the checkpoints.
+const STEP_BACK_BYTES: usize = 32 * 1024 * 1024;
+/// Never clone one engine whose own state exceeds this (a huge memory image);
+/// the cost would dwarf the debugging convenience.
+const STEP_BACK_STATE_BYTES: usize = 2 * 1024 * 1024;
+
 /// The session API over one open circuit. Construct with an
 /// [`EventSink`] (the Tauri shell's event emitter; the tests' recorder).
 pub struct Session {
@@ -91,6 +99,16 @@ struct Inner {
     state: Option<SimState>,
 }
 
+/// One restorable cycle boundary. The engine clone is exact (unlike the JSON
+/// savestate, which also re-encodes every memory word) and private to the
+/// session; `report` keeps the DTA table in step after a rewind.
+struct Checkpoint {
+    cycle: u64,
+    engine: Engine,
+    report: Option<RunReport>,
+    bytes: usize,
+}
+
 struct SimState {
     engine: Engine,
     netlist: Netlist,
@@ -107,10 +125,14 @@ struct SimState {
     running: bool,
     play_hz: u64,
     eff_hz: u64,
+    /// Recent cycle-boundary snapshots, oldest first. `step_back` pops one.
+    checkpoints: VecDeque<Checkpoint>,
+    checkpoint_bytes: usize,
 }
 
 /// The one simulation engine: delay-aware (DESIGN.md §4.3). The wrapper
 /// keeps the session plumbing engine-shaped; there is no second mode.
+#[derive(Clone)]
 struct Engine(DelayEngine);
 
 impl Engine {
@@ -120,6 +142,10 @@ impl Engine {
 
     fn net_count(&self) -> usize {
         self.0.netlist().nets.len()
+    }
+
+    fn state_bytes(&self) -> usize {
+        self.0.state_bytes()
     }
 
     fn net_value(&self, net: usize) -> Value {
@@ -208,6 +234,68 @@ impl SimState {
         (0..self.engine.net_count())
             .map(|i| self.engine.net_value(i).has_x() && self.engine.net_contended(i))
             .collect()
+    }
+
+    fn clear_checkpoints(&mut self) {
+        self.checkpoints.clear();
+        self.checkpoint_bytes = 0;
+    }
+
+    /// Record the CURRENT engine state as this cycle's restore point. Called at
+    /// every cycle close and after an interactive poke, so a rewind lands on
+    /// the state the user actually saw.
+    fn push_checkpoint(&mut self) {
+        let bytes = self.engine.state_bytes();
+        if bytes > STEP_BACK_STATE_BYTES {
+            // A design with a very large memory: cloning it every cycle would
+            // cost more than the feature is worth. No step-back history.
+            self.clear_checkpoints();
+            return;
+        }
+        let cycle = self.engine.cycle();
+        while let Some(back) = self.checkpoints.back() {
+            if back.cycle < cycle {
+                break;
+            }
+            if let Some(back) = self.checkpoints.pop_back() {
+                self.checkpoint_bytes = self.checkpoint_bytes.saturating_sub(back.bytes);
+            }
+        }
+        self.checkpoints.push_back(Checkpoint {
+            cycle,
+            engine: self.engine.clone(),
+            report: self.last_report.clone(),
+            bytes,
+        });
+        self.checkpoint_bytes = self.checkpoint_bytes.saturating_add(bytes);
+        while self.checkpoints.len() > STEP_BACK_CYCLES || self.checkpoint_bytes > STEP_BACK_BYTES {
+            let Some(front) = self.checkpoints.pop_front() else {
+                break;
+            };
+            self.checkpoint_bytes = self.checkpoint_bytes.saturating_sub(front.bytes);
+        }
+    }
+
+    /// Restore the newest checkpoint before the current cycle. Returns false at
+    /// the beginning of the run / when history is unavailable.
+    fn step_back(&mut self) -> bool {
+        let current = self.engine.cycle();
+        while let Some(back) = self.checkpoints.back() {
+            if back.cycle < current {
+                break;
+            }
+            if let Some(back) = self.checkpoints.pop_back() {
+                self.checkpoint_bytes = self.checkpoint_bytes.saturating_sub(back.bytes);
+            }
+        }
+        let Some(checkpoint) = self.checkpoints.pop_back() else {
+            return false;
+        };
+        self.checkpoint_bytes = self.checkpoint_bytes.saturating_sub(checkpoint.bytes);
+        self.engine = checkpoint.engine;
+        self.last_report = checkpoint.report;
+        self.running = false;
+        true
     }
 
     /// Emit the one initial full batch (contract v1.1).
@@ -323,6 +411,7 @@ impl SimState {
     /// state once so a long Play session stays cheap.
     fn run_ticks(&mut self, n: u64, sink: &mut dyn EventSink) {
         for _ in 0..n {
+            let before = self.engine.cycle();
             match self.engine.tick() {
                 Ok(_) => {}
                 Err(h) => {
@@ -337,29 +426,37 @@ impl SimState {
                     return;
                 }
             }
+            if self.engine.cycle() > before {
+                self.push_checkpoint();
+            }
             self.emit_diffs(sink);
         }
     }
 
     /// Run `n` cycles, emitting diffs and, on a halt, `sim_halted`.
     fn run_cycles(&mut self, n: u64, sink: &mut dyn EventSink) {
-        match self.engine.run(n) {
-            Ok(rep) => {
-                if rep.is_some() {
-                    self.last_report = rep;
+        // One cycle at a time so each boundary gets a step-back checkpoint; a
+        // halt still ends the run immediately and reports the same way.
+        for _ in 0..n {
+            match self.engine.run(1) {
+                Ok(rep) => {
+                    if rep.is_some() {
+                        self.last_report = rep;
+                    }
+                }
+                Err(h) => {
+                    self.running = false;
+                    // The halted final cycle still observed paths: snapshot them
+                    // before reporting the halt.
+                    self.last_report = Some(self.engine.report());
+                    self.emit_diffs(sink);
+                    self.emit_halted(sink, &h);
+                    self.emit_status(sink);
+                    self.emit_timing(sink);
+                    return;
                 }
             }
-            Err(h) => {
-                self.running = false;
-                // The halted final cycle still observed paths: snapshot them
-                // before reporting the halt.
-                self.last_report = Some(self.engine.report());
-                self.emit_diffs(sink);
-                self.emit_halted(sink, &h);
-                self.emit_status(sink);
-                self.emit_timing(sink);
-                return;
-            }
+            self.push_checkpoint();
         }
         self.emit_diffs(sink);
     }
@@ -461,6 +558,8 @@ impl Session {
                     running: false,
                     play_hz: 0,
                     eff_hz: 0,
+                    checkpoints: VecDeque::new(),
+                    checkpoint_bytes: 0,
                 };
                 inner.state = Some(st);
                 inner.doc = Some(doc);
@@ -474,6 +573,7 @@ impl Session {
                 let Inner { state, sink, .. } = &mut *inner;
                 let st = state.as_mut().expect("just stored");
                 let initial_halt = st.engine.settle_initial().err();
+                st.push_checkpoint(); // power-on state: the first step-back point
                 st.emit_full_batch(&mut **sink);
                 if let Some(h) = initial_halt {
                     st.emit_halted(&mut **sink, &h);
@@ -525,6 +625,8 @@ impl Session {
             running: false,
             play_hz: 0,
             eff_hz: 0,
+            checkpoints: VecDeque::new(),
+            checkpoint_bytes: 0,
         });
         Ok(())
     }
@@ -763,6 +865,7 @@ impl Sim for Session {
         let closed_cycle = st.engine.cycle() > before;
         if closed_cycle {
             st.last_report = Some(st.engine.report());
+            st.push_checkpoint();
         }
         st.emit_diffs(&mut **sink);
         st.emit_status(&mut **sink);
@@ -780,10 +883,28 @@ impl Sim for Session {
         st.emit_timing(&mut **sink);
     }
 
+    fn step_back(&mut self) {
+        self.stop_play();
+        let mut g = self.inner.lock().expect("session mutex poisoned");
+        let Inner { state, sink, .. } = &mut *g;
+        let Some(st) = state.as_mut() else { return };
+        if !st.step_back() {
+            st.emit_status(&mut **sink);
+            return;
+        }
+        // Restoring is a load-like boundary: repaint every net from the restored
+        // engine, then report the cycle/status and that cycle's timing.
+        st.last_report = Some(st.engine.report());
+        st.emit_full_batch(&mut **sink);
+        st.emit_status(&mut **sink);
+        st.emit_timing(&mut **sink);
+    }
+
     fn set_pause_on_unknown(&mut self, pause: bool) {
         let mut g = self.inner.lock().expect("session mutex poisoned");
         if let Some(st) = g.state.as_mut() {
             st.engine.0.pause_on_unknown = pause;
+            st.push_checkpoint();
         }
     }
 
@@ -801,6 +922,8 @@ impl Sim for Session {
                 details: msg,
             };
             st.emit_halted(&mut **sink, &h);
+        } else {
+            st.push_checkpoint();
         }
     }
 
@@ -872,6 +995,7 @@ impl Sim for Session {
                     return;
                 }
                 st.emit_diffs(&mut **sink);
+                st.push_checkpoint(); // step back should see this poke
             }
             Err(h) => {
                 st.emit_diffs(&mut **sink);
@@ -899,6 +1023,7 @@ impl Sim for Session {
         let mut g = self.inner.lock().expect("session mutex poisoned");
         let Inner { state, sink, .. } = &mut *g;
         let Some(st) = state.as_mut() else { return };
+        let mut changed = false;
         for (i, wv) in values.iter().enumerate() {
             let a = addr.saturating_add(i as u64);
             let Some(width) = st.engine.memory_word(name, a).map(|v| v.width()) else {
@@ -906,12 +1031,15 @@ impl Sim for Session {
             };
             match Value::from_wire_value(wv, width) {
                 Ok(v) => {
-                    st.engine.set_memory_word(name, a, v);
+                    changed |= st.engine.set_memory_word(name, a, v);
                 }
                 Err(e) => {
                     st.emit_error(&mut **sink, format!("mem_write: {e}"));
                 }
             }
+        }
+        if changed {
+            st.push_checkpoint();
         }
     }
 
@@ -935,6 +1063,9 @@ impl Sim for Session {
             .and_then(|json| st.engine.restore(&json))
         {
             Ok(()) => {
+                // A restored savestate starts a new step-back history.
+                st.clear_checkpoints();
+                st.push_checkpoint();
                 // Contract: resume re-emits a full batch.
                 st.emit_full_batch(&mut **sink);
                 st.emit_status(&mut **sink);
@@ -966,6 +1097,7 @@ impl Sim for Session {
         let Inner { state, sink, .. } = &mut *g;
         let st = state.as_mut().expect("rebuilt");
         let halt = st.engine.settle_initial().err();
+        st.push_checkpoint();
         st.emit_full_batch(&mut **sink);
         if let Some(h) = halt {
             st.emit_halted(&mut **sink, &h);
@@ -1402,6 +1534,29 @@ mod tests {
         // `delay::tests::a_floating_gate_input_is_read_as_x_and_pausing_is_opt_in`) cannot
         // fire here, and the session's `set_pause_on_unknown` is what the next `step_*`
         // would honour. A power-on read should not hold a design before it can start.
+    }
+
+    #[test]
+    fn step_back_rewinds_one_cycle_and_replays_forward() {
+        let (mut s, rec) = session(&counter_doc(None));
+        s.step_cycles(4);
+        assert_eq!(last_cycle(&rec), 4);
+        s.step_back();
+        assert_eq!(last_cycle(&rec), 3, "one full cycle rewound");
+        {
+            let r = rec.lock().unwrap();
+            assert!(
+                r.diffs.last().expect("repaint").full,
+                "step_back repaints every net"
+            );
+        }
+        // Running forward from the restored boundary lands on the same cycle.
+        s.step_cycles(1);
+        assert_eq!(last_cycle(&rec), 4);
+        // At cycle 0 there is no earlier checkpoint: a harmless no-op.
+        let (mut zero, rec0) = session(&counter_doc(None));
+        zero.step_back();
+        assert_eq!(last_cycle(&rec0), 0);
     }
 
     fn last_cycle(rec: &Arc<StdMutex<Rec>>) -> u64 {

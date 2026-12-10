@@ -15,7 +15,7 @@ test("?: the shortcuts panel fits the viewport and lists the sections", async ({
   const card = page.locator(".help-shortcuts");
   await expect(card).toBeVisible();
   await expect(card).toContainText("Keyboard & mouse");
-  await expect(page.locator(".help-section")).toHaveCount(6);
+  await expect(page.locator(".help-section")).toHaveCount(7);
 
   const box = await card.boundingBox();
   const vp = page.viewportSize();

@@ -112,6 +112,21 @@ test("U5: a floating bus is X — consuming it is not itself a halt", async ({ p
   expect((await simState(page)).halted ?? null).not.toBe("floating-read");
 });
 
+test("step back rewinds exactly one cycle, then stepping forward resumes", async ({ page }) => {
+  await page.goto("/?simdemo=1");
+  const tick = page.getByRole("button", { name: "tick", exact: true });
+  for (let i = 0; i < 4; i++) await tick.click();
+  await expect.poll(() => simState(page)).toMatchObject({ loaded: true, cycle: 2 });
+
+  await page.getByRole("button", { name: "step back" }).click();
+  await expect.poll(() => simState(page)).toMatchObject({ loaded: true, cycle: 1 });
+  await expect(page.locator(".sim-status")).toContainText("cycle 1");
+
+  await tick.click();
+  await tick.click();
+  await expect.poll(() => simState(page)).toMatchObject({ loaded: true, cycle: 2 });
+});
+
 test("sim shortcuts: Ctrl+J tick, Ctrl+K run/pause, Ctrl+R reset", async ({ page }) => {
   await page.goto("/?simdemo=1");
   // wait for effects (the DEV hook proves the key listeners are attached)

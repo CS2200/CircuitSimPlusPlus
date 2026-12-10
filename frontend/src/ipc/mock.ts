@@ -196,6 +196,21 @@ interface MockWatchState {
   changed: number;
 }
 
+/** One cycle-boundary state for the mock's step-back ring. */
+interface MockCheckpoint {
+  cycle: number;
+  tick: number;
+  pc: number;
+  clk: boolean;
+  busForced: WireValue | null;
+  imem: Uint32Array;
+  imemUndef: Set<number>;
+  mems: Map<string, Uint32Array>;
+  memUndef: Map<string, Set<number>>;
+  genericForced: Map<number, WireValue>;
+  watches: MockWatchState[];
+}
+
 export class MockCore implements CoreApi {
   /** The editor's "stop when a part reads an unknown value" (§4.1), mock-side. */
   private pauseOnUnknown = false;
@@ -239,6 +254,8 @@ export class MockCore implements CoreApi {
   private named: NamedComponent[] = [];
   /** The caller's stop conditions (contract v1.6), each with its counters. */
   private watches: MockWatchState[] = [];
+  /** Recent cycle boundaries (dev/e2e parity with the real engine's step-back). */
+  private checkpoints: MockCheckpoint[] = [];
 
   private get cycle(): number {
     return this.tick >> 1;
@@ -255,6 +272,7 @@ export class MockCore implements CoreApi {
       throw new Error("mock load_circuit: a path or bytes is required");
     }
     this.stopTimer();
+    this.checkpoints = [];
     this.tick = 0;
     this.pc = 0;
     this.clk = false;
@@ -466,6 +484,22 @@ export class MockCore implements CoreApi {
     this.emitTimingUpdate();
   }
 
+  async stepBack(): Promise<void> {
+    this.stopTimer();
+    while (
+      this.checkpoints.length > 0 &&
+      this.checkpoints[this.checkpoints.length - 1]!.cycle >= this.cycle
+    ) {
+      this.checkpoints.pop();
+    }
+    const cp = this.checkpoints.pop();
+    if (cp === undefined) {
+      this.emitStatus();
+      return;
+    }
+    this.restoreCheckpoint(cp);
+  }
+
   async setPauseOnUnknown(pause: boolean): Promise<void> {
     this.pauseOnUnknown = pause;
   }
@@ -605,6 +639,8 @@ export class MockCore implements CoreApi {
     this.clk = s.clk;
     this.imem.set(s.imem);
     this.imemUndef.clear(); // a snapshot's words are values, not unknowns
+    this.checkpoints = [];
+    this.pushCheckpoint();
     this.emitFullState(); // repaint the restored state
     this.emitStatus();
   }
@@ -612,6 +648,7 @@ export class MockCore implements CoreApi {
   /** Fresh power-on state; every autoload image re-applies (§5.2 / G6). */
   async reset(): Promise<void> {
     this.stopTimer();
+    this.checkpoints = [];
     this.tick = 0;
     this.pc = 0;
     this.clk = false;
@@ -623,6 +660,7 @@ export class MockCore implements CoreApi {
       this.mems.set(name, new Uint32Array(seeded.image));
       this.memUndef.set(name, undefinedFrom(seeded.defined, seeded.image.length));
     }
+    this.pushCheckpoint();
     this.emitFullState(); // reset repaints: fresh full batch
     this.emitStatus();
   }
@@ -698,7 +736,49 @@ export class MockCore implements CoreApi {
     }
   }
 
+  /** Mirror the real session's bounded cycle-boundary checkpoint ring. */
+  private pushCheckpoint(): void {
+    const cycle = this.cycle;
+    while (
+      this.checkpoints.length > 0 &&
+      this.checkpoints[this.checkpoints.length - 1]!.cycle >= cycle
+    ) {
+      this.checkpoints.pop();
+    }
+    this.checkpoints.push({
+      cycle,
+      tick: this.tick,
+      pc: this.pc,
+      clk: this.clk,
+      busForced: this.busForced === null ? null : { ...this.busForced },
+      imem: new Uint32Array(this.imem),
+      imemUndef: new Set(this.imemUndef),
+      mems: new Map([...this.mems].map(([k, v]) => [k, new Uint32Array(v)])),
+      memUndef: new Map([...this.memUndef].map(([k, v]) => [k, new Set(v)])),
+      genericForced: new Map([...this.genericForced].map(([k, v]) => [k, { ...v }])),
+      watches: structuredClone(this.watches),
+    });
+    if (this.checkpoints.length > 32) this.checkpoints.shift();
+  }
+
+  private restoreCheckpoint(cp: MockCheckpoint): void {
+    this.tick = cp.tick;
+    this.pc = cp.pc;
+    this.clk = cp.clk;
+    this.busForced = cp.busForced === null ? null : { ...cp.busForced };
+    this.imem.set(cp.imem);
+    this.imemUndef = new Set(cp.imemUndef);
+    this.mems = new Map([...cp.mems].map(([k, v]) => [k, new Uint32Array(v)]));
+    this.memUndef = new Map([...cp.memUndef].map(([k, v]) => [k, new Set(v)]));
+    this.genericForced = new Map([...cp.genericForced].map(([k, v]) => [k, { ...v }]));
+    this.watches = structuredClone(cp.watches);
+    this.emitFullState();
+    this.emitStatus();
+    this.emitTimingUpdate();
+  }
+
   private advanceTick(reportTiming = false): boolean {
+    if (this.checkpoints.length === 0) this.pushCheckpoint();
     this.tick++;
     if (this.tick % 2 === 1) {
       // posedge: clk rises, pc latches the adder's output (pc + 1)
@@ -713,6 +793,8 @@ export class MockCore implements CoreApi {
     if (this.tick % 2 === 1) {
       if (reportTiming) this.emitTimingUpdate();
       if (this.checkWatches()) return false;
+    } else {
+      this.pushCheckpoint();
     }
     return true;
   }

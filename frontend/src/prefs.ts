@@ -23,6 +23,8 @@ export const PREF_CLASSIC_NAV = "csx.classicNav";
 export const PREF_INVERT_TOUCHPAD = "csx.invertTouchpad";
 /** Flip the zoom direction for pinch / Ctrl+scroll. */
 export const PREF_INVERT_ZOOM = "csx.invertZoom";
+/** Colorblind-friendly dashed/dotted patterns for wire states. */
+export const PREF_WIRE_PATTERNS = "csx.wirePatterns";
 /** Signal-pulse animation speed, as a percentage (100 = normal). */
 export const PREF_PULSE_SPEED = "csx.pulseSpeed";
 

@@ -1309,6 +1309,18 @@ impl Behavior {
         }
     }
 
+    /// Approximate heap bytes a clone of this behavior's state will copy. Used
+    /// only to keep the interactive step-back ring from cloning a huge memory
+    /// image dozens of times; exact accounting is unnecessary.
+    pub fn state_bytes(&self) -> usize {
+        match &self.kind {
+            BehaviorKind::Ram { words, .. } | BehaviorKind::Rom { words, .. } => {
+                words.len() * std::mem::size_of::<Value>()
+            }
+            _ => 0,
+        }
+    }
+
     /// Snapshot of internal state (task B5 savestates). JSON-encoded via
     /// the IPC `WireValue` hex masks — deterministic by construction.
     pub fn save_state(&self) -> Json {

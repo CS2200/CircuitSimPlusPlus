@@ -12,7 +12,7 @@ import CanvasHost, { type CanvasHostProps } from "./CanvasHost";
 import { simulationRoot, type CircuitDocument } from "../model/document";
 import { SelectionModel } from "../model/selection";
 import type { Rect, Vec2 } from "../render/geom";
-import { DocScene, type SimOverlay } from "../editor/docScene";
+import { DocScene, type SimOverlay, type SceneWarning } from "../editor/docScene";
 import { applyClockDefaults, nextPlaceSeq } from "../editor/clockDefaults";
 import { ToolMachine, type CanvasMenuState } from "../editor/tools";
 import { compSize } from "../editor/catalog";
@@ -50,6 +50,8 @@ export interface EditorStatus {
   pasting: number | null;
   /** True while a wire is being drawn (UI: the status bar says how to finish). */
   wiring: boolean;
+  /** Diagnostics on this sheet (status-bar summary + hover explanations). */
+  warnings: readonly SceneWarning[];
   busy: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -122,6 +124,8 @@ export default forwardRef<
     pulseMs?: number;
     /** Coarse canvas grid (Settings → Canvas, UI_OVERHAUL §15); default off. */
     gridOn?: boolean;
+    /** Colorblind-friendly dash patterns for wire states (Settings → Canvas). */
+    wirePatterns?: boolean;
     /** Live value readouts on parts (Settings → Canvas, §25); default on. */
     showValues?: boolean;
     /** Frame-rate overlay in the canvas corner (Settings → Canvas); default off. */
@@ -152,6 +156,7 @@ export default forwardRef<
     pulsesOn = true,
     pulseMs = PULSE_MS,
     gridOn = false,
+    wirePatterns = false,
     showValues = true,
     showPerf = false,
     revealTunnelWiring = false,
@@ -511,6 +516,7 @@ export default forwardRef<
           spotlightWire: spotlight,
           revealGeneratedWires: revealTunnelWiring,
           pinSpotlight,
+          wirePatterns,
         },
         simOverlay,
         gridOn,
@@ -530,6 +536,7 @@ export default forwardRef<
       pulsesLive,
       pulsesOn,
       gridOn,
+      wirePatterns,
       showValues,
       instancePath,
       spotlight,
@@ -539,6 +546,10 @@ export default forwardRef<
   );
 
   const report = useCallback(() => {
+    // Reading the warning list must not depend on the next paint: the status
+    // bar can report a freshly edited circuit immediately (sync is revision-
+    // gated, so this is cheap during a drag).
+    scene.sync(doc, sheetRef.current);
     onStatus?.({
       cursor: cursorRef.current,
       selection: sel.size,
@@ -550,13 +561,14 @@ export default forwardRef<
       placingKey: tool.placingKey,
       pasting: tool.pastingCount,
       wiring: tool.isWiring,
+      warnings: scene.warningsOnSheet(),
       busy: tool.isBusy,
       canUndo: doc.canUndo,
       canRedo: doc.canRedo,
       undoLabel: doc.peekUndoLabel(),
       redoLabel: doc.peekRedoLabel(),
     });
-  }, [doc, sel, tool, onStatus]);
+  }, [doc, sel, tool, scene, onStatus]);
 
   // report status on every tool/doc change
   useEffect(() => {
@@ -622,7 +634,9 @@ export default forwardRef<
       refresh: () => {
         // Repaint AND re-report synchronously: out-of-band doc mutations
         // (inspector commits) must land in the SAME batch they were made in,
-        // so the Inspector reflects them without a one-frame flicker.
+        // so the Inspector reflects them without a one-frame flicker. A routing
+        // gesture captured the old pin geometry, so abandon it.
+        tool.documentEdited();
         bump();
         report();
       },
@@ -647,10 +661,12 @@ export default forwardRef<
       },
       undo: () => {
         doc.undo();
+        tool.documentEdited();
         bump();
       },
       redo: () => {
         doc.redo();
+        tool.documentEdited();
         bump();
       },
       rotate: (ccw = false) => {

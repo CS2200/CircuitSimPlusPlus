@@ -68,6 +68,7 @@ import { compLayout } from "./editor/layout";
 import { mergeTunnelLoadErrors } from "./lib/tunnelDiagnostics";
 import { safeTunnelWidthTarget, tunnelProblems } from "./editor/tunnels";
 import { rerouteWire } from "./editor/reroute";
+import { safeWidthFix, type SceneWarning } from "./editor/docScene";
 import { buildDemoDoc } from "./editor/demoCircuit";
 import { buildMockDemoDoc } from "./editor/mockDemoCircuit";
 import { getCore } from "./ipc";
@@ -112,6 +113,7 @@ import {
   PREF_TUNNEL_WIRING,
   PREF_TIME_24H,
   PREF_UPDATE_CHECK,
+  PREF_WIRE_PATTERNS,
   saveBoolPref,
   saveNumPref,
 } from "./prefs";
@@ -218,6 +220,20 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     ],
   },
   {
+    title: "Wire colors & warnings",
+    rows: [
+      ["Gray", "0 / low"],
+      ["Green", "1 / high"],
+      ["Blue", "Z / floating (nothing driving the net)"],
+      ["Red", "X / contention (two drivers fighting), or a blocking error"],
+      ["Yellow", "warning — dangling input, open wire end, tunnel context"],
+      ["Cyan / purple / pink", "your own wire colour (Inspector → Color)"],
+      ["Thick wire", "multi-bit bus; thickness follows the pin width"],
+      ["Pulsing halo + badge", "width mismatch — the circuit cannot load until fixed"],
+      ["Colorblind patterns", "Settings → Canvas: low dotted, Z dashed, X dash-dot"],
+    ],
+  },
+  {
     title: "Selecting & editing",
     rows: [
       ["Click component / wire", "select (Shift toggles)"],
@@ -258,6 +274,7 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     title: "Simulation",
     rows: [
       ["Ctrl+J", "step one tick"],
+      ["Ctrl+Shift+J", "step back one cycle (rewind the engine)"],
       ["Ctrl+K", "run (until halt) / pause"],
       ["Ctrl+Shift+K", "run until a condition holds"],
       ["Ctrl+R", "reset (autoload re-applies)"],
@@ -288,6 +305,8 @@ export default function App() {
   const [pulsesOn, setPulsesOn] = useState(() => loadBoolPref(PREF_PULSES, true));
   const [pulseSpeed, setPulseSpeed] = useState(() => loadNumPref(PREF_PULSE_SPEED, 100));
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
+  /** Colorblind-friendly dash patterns for wire states (off by default). */
+  const [wirePatterns, setWirePatterns] = useState(() => loadBoolPref(PREF_WIRE_PATTERNS, false));
   /** Reveal the generated net-side wiring of every tunnel group (normally hidden). */
   const [showTunnelWiring, setShowTunnelWiring] = useState(() =>
     loadBoolPref(PREF_TUNNEL_WIRING, false),
@@ -620,6 +639,9 @@ export default function App() {
   useEffect(() => {
     saveBoolPref(PREF_GRID, gridOn);
   }, [gridOn]);
+  useEffect(() => {
+    saveBoolPref(PREF_WIRE_PATTERNS, wirePatterns);
+  }, [wirePatterns]);
   useEffect(() => {
     saveBoolPref(PREF_CLASSIC_NAV, classicNav);
   }, [classicNav]);
@@ -2165,6 +2187,59 @@ export default function App() {
     }
   }, [doc, checkCircuit]);
 
+  /** Focus the part/pin/wire a live warning names (current sheet). */
+  const locateWarning = useCallback((warning: SceneWarning) => {
+    setProblemsOpen(false);
+    if (
+      warning.kind === "dangling-pin" &&
+      warning.compId !== undefined &&
+      warning.pin !== undefined
+    ) {
+      editorRef.current?.highlightPin(warning.compId, warning.pin);
+      return;
+    }
+    if (warning.wireIdx !== undefined) {
+      editorRef.current?.selectWire(warning.wireIdx);
+      return;
+    }
+    if (warning.compId !== undefined) editorRef.current?.select([warning.compId]);
+  }, []);
+
+  /**
+   * Safe width fix: only when the warning names an unambiguous width (the
+   * sole driver's width, or a strict majority) and the offending pins sit on
+   * parts whose Inspector can actually resize. Everything coalesces into one
+   * undo step; unsupported targets are left alone rather than guessed at.
+   */
+  const fixWidthWarning = useCallback(
+    (warning: SceneWarning) => {
+      const fix = safeWidthFix(warning);
+      if (fix === null) return;
+      const circuit = doc.circuit(sheet);
+      const key = `width-fix:${sheet}:${warning.netId ?? warning.wireIdx ?? warning.compId ?? ""}`;
+      let changed = false;
+      for (const target of fix.pins) {
+        const comp = circuit.components.find((c) => c.id === target.compId);
+        if (comp === undefined) continue;
+        if (!editableAttrs(comp.type).some((f) => f.key === "bitsize")) continue;
+        doc.updateComponent(
+          sheet,
+          comp.id,
+          { attrs: { ...(comp.attrs ?? {}), bitsize: fix.width } },
+          key,
+        );
+        changed = true;
+      }
+      if (!changed) {
+        toast("No automatic width fix for this net — resize one of the pins by hand");
+        return;
+      }
+      editorRef.current?.refresh();
+      void checkCircuit();
+    },
+    [doc, sheet, checkCircuit, toast],
+  );
+
   // Whatever brings a closed circuit to the canvas — the hierarchy tree, the
   // tab strip, a double-click into an instance, the scope bar's way back —
   // reopens its tab.
@@ -2303,6 +2378,11 @@ export default function App() {
             onSelect: () => setGridOn(!gridOn),
           },
           {
+            label: "Colorblind wire patterns",
+            checked: wirePatterns,
+            onSelect: () => setWirePatterns(!wirePatterns),
+          },
+          {
             label: "Show live values",
             checked: showValues,
             onSelect: () => setShowValues(!showValues),
@@ -2364,6 +2444,7 @@ export default function App() {
     openHistory,
     reloadFromDisk,
     gridOn,
+    wirePatterns,
     showValues,
     showTunnelWiring,
     pulsesOn,
@@ -2942,6 +3023,7 @@ export default function App() {
                   pathPlayKey={pathPlayKey}
                   pulsesOn={pulsesOn}
                   gridOn={gridOn}
+                  wirePatterns={wirePatterns}
                   classicNav={classicNav}
                   invertTouchpad={invertTouchpad}
                   invertZoom={invertZoom}
@@ -3092,6 +3174,8 @@ export default function App() {
                     sheetCircuits={doc.circuits}
                     wireIdx={inspectorWireIdx}
                     filePath={filePath}
+                    sim={sim}
+                    instancePath={instancePath}
                     onEdit={() => editorRef.current?.refresh()}
                     onOpenCircuit={onOpenSubcircuit}
                     onLocatePin={(compId, pin) => editorRef.current?.highlightPin(compId, pin)}
@@ -3201,6 +3285,25 @@ export default function App() {
           <span>wiring — click a pin to finish, click to plant a bend, Esc cancel</span>
         )}
         {status !== null && status.selection > 0 && <span>{status.selection} selected</span>}
+        {status !== null && status.warnings.length > 0 && (
+          <button
+            type="button"
+            className="statusbar-warnings"
+            aria-label={`Review ${status.warnings.length} warning${
+              status.warnings.length === 1 ? "" : "s"
+            }`}
+            title={
+              status.warnings
+                .slice(0, 6)
+                .map((w) => `• ${w.message}`)
+                .join("\n") +
+              (status.warnings.length > 6 ? `\n… and ${status.warnings.length - 6} more` : "")
+            }
+            onClick={() => void checkCircuit()}
+          >
+            ⚠ {status.warnings.length} warning{status.warnings.length === 1 ? "" : "s"}
+          </button>
+        )}
         {status?.cursor && (
           <span className="statusbar-coords" title="Pointer position, in grid units">
             {status.cursor.x.toFixed(1)}, {status.cursor.y.toFixed(1)}
@@ -3241,6 +3344,7 @@ export default function App() {
           autosaveFileOn={autosaveFileOn}
           showValues={showValues}
           showPerf={showPerf}
+          wirePatterns={wirePatterns}
           defaultBits={defaultBits}
           defaultInputs={defaultInputs}
           pauseOnUnknown={pauseOnUnknown}
@@ -3259,6 +3363,7 @@ export default function App() {
           onAutosaveFile={setAutosaveFileOn}
           onShowValues={setShowValues}
           onShowPerf={setShowPerf}
+          onWirePatterns={setWirePatterns}
           onDefaultBits={setDefaultBits}
           onDefaultInputs={setDefaultInputs}
           onDefaultHz={setHzExp}
@@ -3295,10 +3400,14 @@ export default function App() {
         open={problemsOpen}
         doc={doc}
         errors={problems}
+        warnings={status?.warnings ?? []}
+        sheetName={sheetName}
         checking={problemsChecking}
         onClose={() => setProblemsOpen(false)}
         onRecheck={() => void checkCircuit()}
         onFixSafeTunnels={fixSafeTunnelWidths}
+        onLocateWarning={locateWarning}
+        onFixWidthWarning={fixWidthWarning}
         onLocate={(err) => {
           setProblemsOpen(false);
           locateLoadError(err);

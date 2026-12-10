@@ -11,6 +11,7 @@ import {
   PlayIcon,
   ResetIcon,
   StepIcon,
+  UndoIcon,
   WaveIcon,
 } from "./icons";
 
@@ -129,6 +130,12 @@ export default function SimBar({
     await withLoadedDoc(() => ctl.stepTick());
   };
 
+  /** Rewind one cycle; pauses first, like a step, so undo is deterministic. */
+  const stepBackCycle = async () => {
+    if (ctl.store.status?.running ?? false) await guard(ctl.pause());
+    await withLoadedDoc(() => ctl.stepBack());
+  };
+
   // Sim keyboard map (UX decision): Ctrl+J step one tick, Ctrl+R reset,
   // Ctrl+K run (until halt) / pause. Handled here so they work regardless
   // of canvas focus; text fields are left alone.
@@ -145,7 +152,8 @@ export default function SimBar({
       const key = e.key.toLowerCase();
       if (key === "j") {
         e.preventDefault();
-        void stepOneTick();
+        if (e.shiftKey) void stepBackCycle();
+        else void stepOneTick();
       } else if (key === "r") {
         e.preventDefault(); // not the browser reload
         void onReset();
@@ -211,6 +219,15 @@ export default function SimBar({
           >
             <StepIcon />
             <span className="sim-btn-label">Tick</span>
+          </button>
+          <button
+            className="sim-btn"
+            aria-label="step back"
+            title="Step back one cycle — inspect the state just before a fault (Ctrl+Shift+J)"
+            onClick={() => void stepBackCycle()}
+          >
+            <UndoIcon />
+            <span className="sim-btn-label">Back</span>
           </button>
           <button
             className="sim-btn"

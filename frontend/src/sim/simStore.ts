@@ -70,6 +70,12 @@ export class SimStore {
   private _loaded = false;
   private _version = 0;
   private _cycle = 0;
+  /**
+   * Bumps only when ENGINE MEMORY contents may have changed (a load, reset,
+   * or `mem_write`) — not on every diff/tick. Inspector memory previews read
+   * this so a running clock does not pull a whole image over IPC each frame.
+   */
+  private _memoryEpoch = 0;
   private readonly listeners = new Set<() => void>();
 
   /** Latest cycle known — from diff batches (steps) or status (play/pause). */
@@ -88,6 +94,11 @@ export class SimStore {
 
   getVersion(): number {
     return this._version;
+  }
+
+  /** Changes only on load/reset/mem_write (see `_memoryEpoch`). */
+  getMemoryEpoch(): number {
+    return this._memoryEpoch;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -125,6 +136,7 @@ export class SimStore {
     this.halted = null;
     this.timing = null;
     this._loaded = true;
+    this._memoryEpoch++;
     this.bump();
   }
 
@@ -155,6 +167,7 @@ export class SimStore {
 
   /** Memory contents changed out-of-band (mem_write has no event). */
   touch(): void {
+    this._memoryEpoch++;
     this.bump();
   }
 
@@ -195,6 +208,7 @@ export class SimStore {
     this.halted = null;
     this.timing = null;
     this._cycle = 0;
+    this._memoryEpoch++;
     this.bump();
   }
 
@@ -218,6 +232,7 @@ export class SimStore {
     if (!keepLastTiming) this.lastTiming = null;
     this._loaded = false;
     this._cycle = 0;
+    this._memoryEpoch++;
     this.bump();
   }
 }

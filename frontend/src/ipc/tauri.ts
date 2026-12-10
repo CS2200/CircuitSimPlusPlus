@@ -87,6 +87,10 @@ class TauriCore implements CoreApi {
     return invoke("sim_step_cycles", { n });
   }
 
+  stepBack(): Promise<void> {
+    return invoke("sim_step_back");
+  }
+
   runUntil(cycle: number): Promise<void> {
     return invoke("sim_run_until", { cycle });
   }

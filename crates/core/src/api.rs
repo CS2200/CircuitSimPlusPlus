@@ -511,6 +511,13 @@ pub trait Sim {
     fn step_cycles(&mut self, n: u64) {
         unimplemented!("csim-core engine — BACKEND.md task B5/B6")
     }
+    /// Rewind one full cycle, restoring the engine's state at the previous
+    /// cycle boundary (including memories, register contents, and pending
+    /// propagation). No-op at cycle 0 or when no checkpoint is available.
+    /// Emits a full `NetDiffs` batch and a fresh status.
+    fn step_back(&mut self) {
+        // Implementations without a checkpoint ring simply do nothing.
+    }
     /// Run until `cycle`, then emit DTA results (§4.4).
     fn run_until(&mut self, cycle: u64) {
         unimplemented!("csim-core engine — BACKEND.md task B5/B6")

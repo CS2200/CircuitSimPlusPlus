@@ -3,6 +3,7 @@ import type { LoadError } from "../ipc/types";
 import type { CircuitDocument } from "../model/document";
 import { loadErrorWhere } from "../lib/loadErrorWhere";
 import { safeTunnelWidthTarget, tunnelProblems } from "../editor/tunnels";
+import { safeWidthFix, type SceneWarning } from "../editor/docScene";
 
 /**
  * “Check circuit” results (the editor's Problems panel). The load banner shows
@@ -14,19 +15,30 @@ export default function ProblemsPanel({
   open,
   doc,
   errors,
+  warnings = [],
+  sheetName,
   checking,
   onClose,
   onRecheck,
   onLocate,
+  onLocateWarning,
+  onFixWidthWarning,
   onFixSafeTunnels,
 }: {
   open: boolean;
   doc: CircuitDocument;
   errors: readonly LoadError[];
+  /** Live canvas diagnostics (only the open sheet; no load needed). */
+  warnings?: readonly SceneWarning[];
+  /** Human sheet name for the warning rows. */
+  sheetName?: string;
   checking: boolean;
   onClose: () => void;
   onRecheck: () => void;
   onLocate: (err: LoadError) => void;
+  onLocateWarning?: (warning: SceneWarning) => void;
+  /** Repair a width mismatch whose intended width is unambiguous. */
+  onFixWidthWarning?: (warning: SceneWarning) => void;
   /** Apply the unanimous local width to every safe tunnel group. */
   onFixSafeTunnels?: () => void;
 }) {
@@ -43,6 +55,8 @@ export default function ProblemsPanel({
   }, [open, onClose]);
 
   if (!open) return null;
+  const warningCount = warnings.length;
+  const total = errors.length + warningCount;
   const safeTunnelFixes = doc.circuits.reduce(
     (n, circuit) =>
       n +
@@ -65,38 +79,80 @@ export default function ProblemsPanel({
           <span className="settings-hint">
             {checking
               ? "Checking…"
-              : errors.length === 0
+              : total === 0
                 ? "No problems found."
-                : `${errors.length} problem${errors.length === 1 ? "" : "s"} — Go opens the sheet and highlights the part or wire.`}
+                : `${total} item${total === 1 ? "" : "s"} — Go opens the sheet and highlights the part or wire.`}
           </span>
         </div>
         <section className="settings-section">
+          {warningCount > 0 && (
+            <>
+              <h3 className="problems-subhead">Warnings</h3>
+              <ul className="recovery-list">
+                {warnings.map((warning, i) => {
+                  const fix = onFixWidthWarning === undefined ? null : safeWidthFix(warning);
+                  return (
+                    <li key={`w${i}`} className="recovery-row problem-warning">
+                      <span className="recovery-meta">
+                        <strong>⚠ {warning.message}</strong>
+                        <span className="settings-hint">
+                          warning
+                          {sheetName !== undefined ? ` · on “${sheetName}”` : ""}
+                        </span>
+                      </span>
+                      <span className="recovery-actions">
+                        {fix !== null && (
+                          <button
+                            className="secondary"
+                            title={`Set ${fix.pins
+                              .map((p) => `${p.compId}.${p.pin}`)
+                              .join(", ")} to ${fix.width} bits`}
+                            onClick={() => onFixWidthWarning?.(warning)}
+                          >
+                            Fix to {fix.width}-bit
+                          </button>
+                        )}
+                        {onLocateWarning !== undefined && (
+                          <button onClick={() => onLocateWarning(warning)}>Go</button>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
           {checking ? (
             <p className="settings-hint">Validating the current document…</p>
           ) : errors.length === 0 ? (
             <p className="settings-hint">
-              The engine accepts this document. Save or run it whenever you are ready.
+              {warningCount > 0
+                ? "The engine accepts this document; the warnings above are still worth fixing."
+                : "The engine accepts this document. Save or run it whenever you are ready."}
             </p>
           ) : (
-            <ul className="recovery-list">
-              {errors.map((err, i) => {
-                const where = loadErrorWhere(doc, err);
-                return (
-                  <li key={i} className="recovery-row">
-                    <span className="recovery-meta">
-                      <strong>{err.message}</strong>
-                      <span className="settings-hint">
-                        {err.circuit !== "" ? `on “${err.circuit}”` : "document"}
-                        {where !== null ? ` · ${where}` : ""}
+            <>
+              <h3 className="problems-subhead">Blocking problems</h3>
+              <ul className="recovery-list">
+                {errors.map((err, i) => {
+                  const where = loadErrorWhere(doc, err);
+                  return (
+                    <li key={i} className="recovery-row">
+                      <span className="recovery-meta">
+                        <strong>{err.message}</strong>
+                        <span className="settings-hint">
+                          {err.circuit !== "" ? `on “${err.circuit}”` : "document"}
+                          {where !== null ? ` · ${where}` : ""}
+                        </span>
                       </span>
-                    </span>
-                    <span className="recovery-actions">
-                      <button onClick={() => onLocate(err)}>Go</button>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
+                      <span className="recovery-actions">
+                        <button onClick={() => onLocate(err)}>Go</button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           )}
         </section>
         <div className="settings-foot">

@@ -10,6 +10,72 @@ install footer); `node scripts/changelog.mjs` extracts it and
 section. Write entries by hand when the work lands — do not let the git log
 stand in for a changelog.
 
+## [Unreleased]
+
+### Added
+
+- **Step the simulator back one cycle.** The transport now has a **Back** button
+  (`Ctrl+Shift+J`) that rewinds the engine to the previous cycle boundary and
+  repaints every net, so you can find a fault, step back, and inspect the state
+  just before it instead of restarting the run. A rewind restores memories,
+  register contents, in-flight propagation, and the installed stop conditions,
+  then resuming continues from exactly that boundary. The session keeps the last
+  32 cycle boundaries (about 32 MB); designs whose state is larger than ~2 MB at
+  clone time deliberately get no history rather than copying a huge memory image
+  every cycle. Back pauses first, like a single step.
+
+- **The warning and wire-colour story is visible in the app.** The `?` panel
+  now has a Wire colors & warnings section (low/high/Z/X, yellow warnings,
+  identity colours, bus weight, and the width-mismatch halo), and the status
+  bar carries a yellow warning count. Clicking it opens the full warnings list
+  with Go actions and a safe width fix when the intended bus width is
+  unambiguous. A colorblind pattern mode (View or Settings → Canvas) makes low
+  dotted, Z dashed, and X dash-dot. The memory editor also says when an autoload
+  file will override the fallback image on Reset, and has a Go-to-address jump
+  for large memories.
+
+### Fixed
+
+- **A memory autoload file now shows up in the Inspector.** After a reset (or a
+  load), the Contents row and hex editor read the engine's restored image
+  instead of the document's usually-empty `contents`; the editor keeps waiting
+  for the reset to finish so it cannot show a stale/blank image. This also
+  covers memories whose autoload lives inside a subcircuit instance.
+- **Dragging a part settles its wires on release, not on every step.** A live
+  drag moves only the part; the attached copper follows once when the gesture
+  ends, and only then do coincident pins/wires auto-connect. Dragging a
+  splitter or mux no longer re-routes/reconnects its whole fan-out mid-drag.
+- **Deleting a component leaves its wires floating.** The pins turn into free
+  ends at the same coordinates instead of taking their copper with them, so a
+  piece can be removed and rewired without redrawing the routes around it. A
+  wire the user explicitly selected is still deleted normally, and the old
+  zero-length pin-to-pin shorts disappear once one of their pins is gone.
+- **Cut/paste survives renumbering and re-routes.** External junction targets
+  are re-found by geometry instead of trusting a wire index that a cut/delete
+  may have shifted; copied branches are re-seated after a pasted parent is
+  re-routed (for example a register's clock lead); and references to parts
+  deleted while the clipboard sat are dropped safely. Editing a part in the
+  Inspector mid-wire now re-anchors (or cancels) the route instead of finishing
+  it at a pin that moved away.
+- **Placement and auto-connect use the current copper, not a stale wire index.**
+  Creating a clocked part regenerates clock/reset tunnel wiring; the follow-up
+  auto-connect now re-reads the scene first, so a new RAM/register cannot join
+  whichever wire inherited the old index. Drag-release and paste also re-seat
+  junction dependents after a tunnel lead or parent wire moves.
+- **Warnings are yellow; blocking faults stay red.** Dangling inputs, open
+  wire ends, and the non-offending context around a tunnel width mismatch now
+  use a dedicated warning yellow (UI banners too). A wire-width mismatch is a
+  blocking netlist error, so its badge/flash stays red, as do contention/X,
+  invalid tunnels, and load failures. Timing setup/hold markers keep their
+  distinct amber.
+- **Wire overrides cannot impersonate states or diagnostics.** The Inspector
+  now offers only identity hues (cyan/purple/pink); red, amber/yellow, blue,
+  green, and grey are reserved for X/contention, warnings, Z, high, and low
+  (plus the violation marker). Wire state colours keep old CircuitSim's order:
+  low is grey, high green, contention/X red, and Z blue. A file that already
+  carries a reserved custom colour still draws it, but the wire flashes (and
+  the Inspector says why) so it reads as a warning rather than a normal colour.
+
 ## [0.6.0] - 2026-12-08
 
 A recoverability and teaching release: damaged files open instead of locking
@@ -402,7 +468,7 @@ width, and the macOS build now carries a stable signing identity.
 - CI builds macOS + Windows + Linux bundles on a public github.com mirror and
   publishes one GitHub Release, which the in-app update nudge reads.
 
-[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.6.0...HEAD
 [0.5.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.0...v0.4.1

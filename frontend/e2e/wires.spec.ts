@@ -104,8 +104,9 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   await expect(delayRow).toContainText(/[0-9]/);
 
   // Color: a swatch sets the wire's own color (format-v2 §2 `color`).
-  await page.getByRole("button", { name: "Wire color #40dc82" }).click();
-  expect((await doc(page)).circuits[0].wires[0].color).toBe("#40dc82");
+  // State/error hues are reserved, so the presets are identity colours only.
+  await page.getByRole("button", { name: "Wire color #b478e6" }).click();
+  expect((await doc(page)).circuits[0].wires[0].color).toBe("#b478e6");
   // …and "Default" clears it again.
   await page.getByRole("button", { name: "Default color" }).click();
   expect((await doc(page)).circuits[0].wires[0].color).toBeUndefined();

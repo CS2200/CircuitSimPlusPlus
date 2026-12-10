@@ -6,6 +6,16 @@ Normative. Mirrors `docs/tasks/README.md` §3; implemented in Rust by `crates/co
 and in TypeScript by `frontend/src/ipc/types.ts`. Changes require human sign-off and a
 DESIGN.md note.
 
+**Changelog v1.8 → v1.9 (proposed 2026-12-09, needs sign-off):** `sim_step_back` rewinds the
+interactive engine by one full cycle to a recent cycle boundary. It is additive: no fields,
+events, or semantics change. The session keeps at most 32 recent cycle-boundary checkpoints
+(engine clones, ~32 MB total); history is skipped entirely when one engine state would clone more
+than ~2 MB (a very large memory image), so a design at that scale simply has no step-back. A
+successful rewind emits a `full: true` `net_diffs` batch, a `status`, and a `timing_update`; at
+cycle 0, or when history is unavailable, it is a harmless no-op that still reports status. The
+rewound state includes memory contents, register/queue state, in-flight propagation, and installed
+watches. Humane default: `Back` / `Ctrl+Shift+J`, pausing first. Rust: `Sim::step_back`.
+
 **Changelog v1.7 → v1.8 (proposed 2026-12-07, needs sign-off):** `timing_update.paths` replaces `timing_update.top_paths`. Each entry
 is one whole observed critical path `{ delay_ns, segments: TimingPath[] }`, longest settle first.
 `TimingPath` is unchanged, but it is now a per-circuit **run** inside a path: a path that crosses
@@ -78,6 +88,7 @@ A bus value is `{ "v": "1fa3", "x": "0000", "z": "0000" }` — hex masks, MSB-fi
 | `sim_pause`                | `{}`                                                   | —                                                                                                                                                                                                                                                                                                                                    |
 | `sim_step_tick`            | `{}`                                                   | — one **tick**: one clock phase, posedge or negedge (`docs/derived-clock.md` §2)                                                                                                                                                                                                                                                     |
 | `sim_step_cycles`          | `{ n: number }`                                        | —                                                                                                                                                                                                                                                                                                                                    |
+| `sim_step_back`            | `{}`                                                   | — **v1.9:** rewind one full cycle to the previous checkpoint (memories, registers, pending propagation, watches included); `full: true` `net_diffs` + `status` + `timing_update`; no-op at cycle 0 / when history is unavailable                                                                                                                                                        |
 | `sim_run_until`            | `{ cycle: number }`                                    | —                                                                                                                                                                                                                                                                                                                                    |
 | `sim_reset`                | `{}`                                                   | — fresh power-on state; every memory's autoload image re-applies (DESIGN.md §5.2 / G6); answered with a `full: true` `net_diffs` batch                                                                                                                                                                                               |
 | `poke`                     | `{ comp_id: CompId, pin: string, value: WireValue }`   | — (a `mem.register` sets its stored value, a `wiring.pin` drives an input, an `io.button` presses/releases; anything else is a no-op). An interactive poke **settles the current cycle** — its effect propagates to the output cone before the next clock edge — rather than waiting for the next tick.                              |

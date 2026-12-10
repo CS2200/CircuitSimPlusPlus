@@ -10,6 +10,8 @@ import {
 } from "react";
 import { hexWidthFor } from "../lib/rleHex";
 import { MemoryImage } from "../lib/memoryImage";
+import { wireValueWord } from "../lib/value";
+import type { WireValue } from "../ipc/types";
 
 /**
  * Memory contents editor (UI_OVERHAUL §11/§14): a hex GRID over the whole
@@ -59,6 +61,7 @@ export default function MemContentsDialog({
   bitsize,
   autoload,
   initial,
+  initialWords = null,
   onApply,
   onClose,
 }: {
@@ -70,6 +73,12 @@ export default function MemContentsDialog({
   autoload: string;
   /** Current `attrs.contents` (rle-hex) or null. */
   initial: string | null;
+  /**
+   * The engine's CURRENT image (a file autoload applies at load/reset and only
+   * the engine can read it). When supplied it is the truth shown here; absent
+   * or null falls back to the document's embedded `contents`.
+   */
+  initialWords?: readonly WireValue[] | null;
   /**
    * Apply the canonical image (null = no contents). `clearAutoload` asks to
    * drop the autoload reference as well — this dialog is the *only* place a
@@ -86,6 +95,15 @@ export default function MemContentsDialog({
    * in-place edit; the typed arrays themselves are the state.
    */
   const [image] = useState<MemoryImage>(() => {
+    // An engine-loaded autoload image wins: it is what Reset actually put in
+    // the RAM, and the document may legitimately carry no embedded contents.
+    if (initialWords !== null && initialWords !== undefined && initialWords.length > 0) {
+      const loaded = MemoryImage.empty(Math.max(depth, 1), bitsize);
+      for (let addr = 0; addr < initialWords.length; addr++) {
+        loaded.set(addr, wireValueWord(initialWords[addr]!));
+      }
+      return loaded;
+    }
     try {
       return MemoryImage.parse(initial, Math.max(depth, 1), bitsize);
     } catch {
@@ -93,7 +111,26 @@ export default function MemContentsDialog({
     }
   });
   const [, setImageVersion] = useState(0);
+  /** The words already copied in; avoids re-applying the same engine image. */
+  const adoptedWords = useRef<readonly WireValue[] | null>(initialWords ?? null);
+  /** Once the user edits, a later engine refresh must not clobber their work. */
+  const edited = useRef(false);
+
+  // A reset can finish while this dialog is open. Adopt the freshly restored
+  // autoload image as long as the user has not started editing; the Inspector
+  // keeps `initialWords` current from the engine's memory epoch.
+  useEffect(() => {
+    if (initialWords === null || initialWords === undefined) return;
+    if (initialWords === adoptedWords.current || edited.current) return;
+    adoptedWords.current = initialWords;
+    image.clear();
+    for (let addr = 0; addr < initialWords.length; addr++) {
+      image.set(addr, wireValueWord(initialWords[addr]!));
+    }
+    setImageVersion((v) => v + 1);
+  }, [initialWords, image]);
   const [sel, setSel] = useState(0);
+  const [gotoText, setGotoText] = useState("");
   const [error, setError] = useState<string | null>(null);
   /** Set by `Clear all`: Apply drops the autoload file too. */
   const [clearAutoload, setClearAutoload] = useState(false);
@@ -195,6 +232,7 @@ export default function MemContentsDialog({
 
   /** Type into one cell: hex only, kept to the memory's width, empty clears. */
   const setCell = (addr: number, raw: string): void => {
+    edited.current = true;
     const digits = raw.replace(/[^0-9a-fA-F]/g, "").slice(-width);
     setError(null);
     image.set(addr, digits === "" ? undefined : Number.parseInt(digits, 16));
@@ -211,6 +249,7 @@ export default function MemContentsDialog({
       return;
     }
     if (total === 0) return;
+    edited.current = true;
     setImageVersion((v) => v + 1);
     setError(
       take < total
@@ -239,6 +278,23 @@ export default function MemContentsDialog({
     onClose();
   };
 
+  /** Jump the grid/caret to a hex address (the gutter and cells read in hex). */
+  const goToAddress = (): void => {
+    const text = gotoText.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-f]{1,6}$/i.test(text)) {
+      setError("Go to address: enter a hex address, for example 1f0");
+      return;
+    }
+    const addr = Number.parseInt(text, 16);
+    if (!Number.isFinite(addr) || addr < 0 || addr >= depth) {
+      setError(`Go to address: enter a value from 0 to ${(depth - 1).toString(16)} (hex)`);
+      return;
+    }
+    setError(null);
+    setSel(addr);
+    focusCell(addr);
+  };
+
   const selLabel = `0x${sel.toString(16).toUpperCase().padStart(width, "0")}`;
 
   return (
@@ -263,6 +319,12 @@ export default function MemContentsDialog({
           {selLabel}
           {clearAutoload && autoload !== "" ? ` · Apply also clears ${autoload}` : ""}
         </p>
+        {autoload !== "" && !clearAutoload && (
+          <p className="settings-hint mem-autoload-note">
+            ⚠ This memory also autoloads <code>{autoload}</code> on Reset. The grid above is the
+            fallback image; <strong>Clear all</strong> replaces the autoload too.
+          </p>
+        )}
 
         <div
           className="mem-table-wrap"
@@ -311,6 +373,7 @@ export default function MemContentsDialog({
           <button
             className="secondary"
             onClick={() => {
+              edited.current = true;
               image.clear();
               setImageVersion((v) => v + 1);
               setError(null);
@@ -319,6 +382,26 @@ export default function MemContentsDialog({
           >
             Clear all
           </button>
+          <form
+            className="mem-goto"
+            onSubmit={(e) => {
+              e.preventDefault();
+              goToAddress();
+            }}
+          >
+            <input
+              className="mem-goto-input"
+              aria-label="Go to address (hex)"
+              placeholder="Go to address (hex)"
+              value={gotoText}
+              onChange={(e) => setGotoText(e.target.value)}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button className="secondary" type="submit">
+              Go
+            </button>
+          </form>
           <span className="mem-dialog-spacer" />
           <button className="secondary" onClick={onClose}>
             Cancel
