@@ -6,11 +6,15 @@
  * structurally: anything touching a `net` pin, or connected to that subgraph,
  * is generated. There is no wire marker.
  */
-import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire } from "../model/csx";
+import type { CsxCircuit, CsxComponent, CsxEndpoint, CsxWire, Rotation } from "../model/csx";
 import { isFreeEndpoint, isJoinEndpoint, isPinEndpoint } from "../model/csx";
+import { deriveNets } from "../model/nets";
 import { compLayout } from "./layout";
 
-export type PinPos = (comp: CsxComponent, pin: string) => { pos: [number, number] } | null;
+export type PinPos = (
+  comp: CsxComponent,
+  pin: string,
+) => { pos: [number, number]; facing?: Rotation } | null;
 
 export interface TunnelProblem {
   label: string;
@@ -668,4 +672,162 @@ export function turnTunnelGroupPlain(
     });
   }
   return { ...circuit, components, wires };
+}
+
+/** Outward step for a port placed beside a pin or free end (grid units). */
+const PORT_GAP = 2;
+
+/** Which way a compass direction points, in screen coordinates (y-down). */
+const FACING_STEP: Record<Rotation, [number, number]> = {
+  E: [1, 0],
+  S: [0, 1],
+  W: [-1, 0],
+  N: [0, -1],
+};
+
+/** The tag direction that points back at a pin facing `dir` (body outside). */
+const OPPOSITE: Record<Rotation, Rotation> = { E: "W", S: "N", W: "E", N: "S" };
+
+/** Where a tunnel's `pos` must sit so its rotated `local` pin lands on `at`. */
+function portPosForLocal(at: [number, number], rot: Rotation): [number, number] {
+  const probe: CsxComponent = { id: "$tunnel", type: "wiring.tunnel", pos: [0, 0], rot };
+  const local = compLayout(probe).pins.find((p) => p.name === "local");
+  if (local === undefined) return [at[0] - 3, at[1] - 1];
+  return [at[0] - local.x, at[1] - local.y];
+}
+
+/** Allocate a tunnel-port id that cannot collide with an existing component. */
+function freeTunnelId(used: Set<string>): string {
+  let n = 0;
+  while (used.has(`tn${n}`)) n++;
+  const id = `tn${n}`;
+  used.add(id);
+  return id;
+}
+
+export interface WireToTunnelResult {
+  circuit: CsxCircuit;
+  /** The new ports, in connection order (for selecting them after the edit). */
+  portIds: string[];
+}
+
+/**
+ * **Convert to Tunnels**: replace the electrical net containing `wireIdx` with
+ * one named tunnel group. Every pin/free end on the net gets a port (with a
+ * short local lead), the net's plain copper is removed, and the group's
+ * generated net side is rebuilt. All of the selected wire's connections
+ * therefore survive as tunnel connections.
+ *
+ * Returns `null` when the wire has no net, its net already contains a tunnel,
+ * it has fewer than two terminals, the label is empty, or that label is
+ * already in use in this circuit (joining two unrelated nets by accident is
+ * not something a conversion should do silently).
+ */
+export function wireNetToTunnel(
+  circuit: CsxCircuit,
+  wireIdx: number,
+  rawLabel: string,
+  bits: number,
+  geom: PinPos | undefined,
+): WireToTunnelResult | null {
+  const label = normalizeTunnelLabel(rawLabel);
+  if (label === "") return null;
+  if (tunnelPorts(circuit, label).length > 0) return null;
+  const selected = circuit.wires[wireIdx];
+  if (selected === undefined) return null;
+
+  const nets = deriveNets(circuit);
+  const netId = nets.wireToNet.get(wireIdx);
+  if (netId === undefined) return null;
+  const net = nets.nets[netId];
+  if (net === undefined) return null;
+
+  // A net that already has a tunnel is not a plain wire: converting it would
+  // wrap (or merge) tunnel groups, which is a different edit.
+  const hasTunnel = net.pins.some((key) => {
+    const sep = key.lastIndexOf(":");
+    const compId = key.slice(0, sep);
+    return circuit.components.some((c) => c.id === compId && c.type === "wiring.tunnel");
+  });
+  if (hasTunnel) return null;
+
+  type Terminal =
+    | { kind: "pin"; compId: string; pin: string; at: [number, number]; facing?: Rotation }
+    | { kind: "free"; at: [number, number] };
+  const terminals: Terminal[] = [];
+  const seen = new Set<string>();
+
+  for (const key of net.pins) {
+    const sep = key.lastIndexOf(":");
+    const compId = key.slice(0, sep);
+    const pin = key.slice(sep + 1);
+    const comp = circuit.components.find((c) => c.id === compId);
+    if (comp === undefined) continue;
+    const k = `p:${compId}:${pin}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const at = geom?.(comp, pin);
+    terminals.push({
+      kind: "pin",
+      compId,
+      pin,
+      at: at?.pos ?? comp.pos,
+      facing: at?.facing,
+    });
+  }
+  for (const wi of net.wires) {
+    const w = circuit.wires[wi];
+    if (w === undefined) continue;
+    for (const ep of [w.a, w.b]) {
+      if (!isFreeEndpoint(ep)) continue;
+      const k = `f:${Math.round(ep.free[0] * 1000)}:${Math.round(ep.free[1] * 1000)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      terminals.push({ kind: "free", at: [ep.free[0], ep.free[1]] });
+    }
+  }
+  // A group of one port is unpaired, and there is nothing to connect: this is
+  // not a useful tunnel conversion.
+  if (terminals.length < 2) return null;
+
+  const color =
+    selected.color ??
+    net.wires.map((i) => circuit.wires[i]?.color).find((c): c is string => c !== undefined);
+  const width = Math.max(1, Math.round(bits));
+  const used = new Set(circuit.components.map((c) => c.id));
+  const ports: CsxComponent[] = [];
+  const leads: CsxWire[] = [];
+  const portIds: string[] = [];
+
+  for (const terminal of terminals) {
+    const facing: Rotation = terminal.kind === "pin" ? (terminal.facing ?? "E") : "E";
+    const [dx, dy] = FACING_STEP[facing];
+    const local: [number, number] = [
+      terminal.at[0] + dx * PORT_GAP,
+      terminal.at[1] + dy * PORT_GAP,
+    ];
+    const rot = OPPOSITE[facing];
+    const id = freeTunnelId(used);
+    const attrs: Record<string, unknown> = { label, bitsize: width };
+    if (color !== undefined) attrs.color = color;
+    ports.push({ id, type: "wiring.tunnel", pos: portPosForLocal(local, rot), rot, attrs });
+    portIds.push(id);
+    leads.push({
+      a: { comp: id, pin: "local" },
+      b:
+        terminal.kind === "pin"
+          ? { comp: terminal.compId, pin: terminal.pin }
+          : { free: terminal.at },
+      points: [local, [terminal.at[0], terminal.at[1]]],
+      ...(color !== undefined && { color }),
+    });
+  }
+
+  const wires = [...removeWiresAndCascade(circuit.wires, new Set(net.wires)), ...leads];
+  const next = regenerateTunnelGroup(
+    { ...circuit, components: [...circuit.components, ...ports], wires },
+    label,
+    geom,
+  );
+  return { circuit: next, portIds };
 }

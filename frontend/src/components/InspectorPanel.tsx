@@ -42,7 +42,13 @@ import Select from "./Select";
 import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
-import { safeTunnelWidthTarget, tunnelLabel, tunnelProblems } from "../editor/tunnels";
+import {
+  normalizeTunnelLabel,
+  safeTunnelWidthTarget,
+  tunnelLabel,
+  tunnelPorts,
+  tunnelProblems,
+} from "../editor/tunnels";
 import { WIRE_COLOR_PRESETS, isReservedWireColor } from "../render/wireColors";
 import { wireValueWord } from "../lib/value";
 
@@ -113,6 +119,7 @@ export default function InspectorPanel({
   onNotify,
   onOpenCircuit,
   onLocatePin,
+  onSelectComponents,
   focusField = null,
   onFocusHandled,
 }: {
@@ -147,6 +154,8 @@ export default function InspectorPanel({
   onOpenCircuit?: (name: string) => void;
   /** Flash the pin at the other end of a tunnel connection. */
   onLocatePin?: (compId: string, pin: string) => void;
+  /** Select components after a structural edit (e.g. new tunnel ports). */
+  onSelectComponents?: (ids: readonly string[]) => void;
   /** Attr key to focus on the next render (double-click a constant, §53). */
   focusField?: string | null;
   onFocusHandled?: () => void;
@@ -298,6 +307,30 @@ export default function InspectorPanel({
       doc.setWireColor(circuitIdx, wire.idx, color);
       onEdit();
     };
+    const convertToTunnels = () => {
+      if (circuit === undefined) return;
+      const current = circuit.wires[wire.idx]?.name ?? "";
+      const raw = window.prompt("Name this net's tunnel group", current);
+      if (raw === null) return;
+      const label = normalizeTunnelLabel(raw);
+      if (label === "") {
+        onNotify?.("A tunnel group needs a non-empty name.");
+        return;
+      }
+      if (tunnelPorts(circuit, label).length > 0) {
+        onNotify?.(`A tunnel group named ${label} already exists — choose another name.`);
+        return;
+      }
+      const ids = doc.convertWireToTunnel(circuitIdx, wire.idx, label, wire.info.bitsize);
+      if (ids.length === 0) {
+        onNotify?.("This wire's net already contains a tunnel, or has nothing to convert.");
+        return;
+      }
+      onEdit();
+      // Select one port, not the whole group: the single-port Inspector is where
+      // "Rename all in group" and "Turn group plain" live.
+      onSelectComponents?.(ids.slice(0, 1));
+    };
     // A wire has no width of its own: it is inferred from the parts it joins
     // (its thickness already shows that). We only flag a genuine disagreement.
     return (
@@ -352,6 +385,15 @@ export default function InspectorPanel({
             identity colour above to keep this wire’s own colour steady.
           </p>
         )}
+        <div className="inspector-buttons inspector-buttons-full">
+          <button
+            className="secondary"
+            title="Replace this net's copper with a named tunnel group — one port per connection"
+            onClick={convertToTunnels}
+          >
+            Convert to Tunnels
+          </button>
+        </div>
       </div>
     );
   }

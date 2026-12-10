@@ -14,6 +14,14 @@ stand in for a changelog.
 
 ### Added
 
+- **Convert a wire's net to a named tunnel group.** Select a wire, choose
+  **Convert to Tunnels**, and name the net. Every pin (and dangling end) on that
+  electrical net gets a tunnel port with a short local lead, the plain copper is
+  removed, and the group's hidden net side is rebuilt — so the connection
+  survives while the route becomes a label. The conversion is one undo step and
+  refuses a name that is already in use, so it cannot merge two unrelated nets by
+  accident.
+
 - **Step the simulator back one cycle.** The transport now has a **Back** button
   (`Ctrl+Shift+J`) that rewinds the engine to the previous cycle boundary and
   repaints every net, so you can find a fault, step back, and inspect the state

@@ -22,6 +22,7 @@ import {
   regenerateTunnelGroup,
   tunnelLabel,
   turnTunnelGroupPlain as plainTunnelGroup,
+  wireNetToTunnel,
   type PinPos,
 } from "../editor/tunnels";
 
@@ -995,6 +996,32 @@ export class CircuitDocument {
   }
 
   /**
+   * **Convert to Tunnels**: replace the selected wire's electrical net with a
+   * named tunnel group — one port per pin/free connection. One undo step.
+   *
+   * Returns the new port ids (so the caller can select them), or an empty array
+   * when the net cannot be converted (no net, an existing tunnel, fewer than
+   * two terminals, or a label already in use).
+   */
+  convertWireToTunnel(
+    circuitIdx: number,
+    wireIdx: number,
+    rawLabel: string,
+    bits: number,
+    coalesceKey?: string,
+  ): string[] {
+    const c = this.circuit(circuitIdx);
+    const result = wireNetToTunnel(c, wireIdx, rawLabel, bits, this.tunnelPinGeometry());
+    if (result === null) return [];
+    this.exec(
+      "convert wire to tunnels",
+      coalesceKey,
+      this.replaceCircuit(circuitIdx, result.circuit),
+    );
+    return result.portIds;
+  }
+
+  /**
    * Edit a component's type/rotation/name/attrs as one undoable command.
    * If the edit removes pins (e.g. fewer gate inputs, type swap), wires
    * referencing the vanished pins are removed too (with junction cascade)
@@ -1448,7 +1475,7 @@ export class CircuitDocument {
     if (geom === undefined) return undefined;
     return (comp, pin) => {
       const at = geom(comp, pin, this.data.circuits);
-      return at === null ? null : { pos: at.pos };
+      return at === null ? null : { pos: at.pos, facing: at.facing };
     };
   }
 

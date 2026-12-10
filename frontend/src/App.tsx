@@ -3179,6 +3179,7 @@ export default function App() {
                     onEdit={() => editorRef.current?.refresh()}
                     onOpenCircuit={onOpenSubcircuit}
                     onLocatePin={(compId, pin) => editorRef.current?.highlightPin(compId, pin)}
+                    onSelectComponents={(ids) => editorRef.current?.select(ids)}
                     onNotify={toast}
                     focusField={inspectorFocus}
                     onFocusHandled={() => setInspectorFocus(null)}

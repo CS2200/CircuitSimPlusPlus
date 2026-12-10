@@ -113,6 +113,29 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
 });
 
+test("Convert to Tunnels replaces a selected wire's net with a named group", async ({ page }) => {
+  await placeParts(page);
+
+  // Wire AND.out (5,1.5) → NOT.in (10,1), then select it on the segment.
+  await clickWorld(page, 5, 1.5);
+  await clickWorld(page, 10, 1);
+  await clickWorld(page, 7.5, 2);
+  await expect(page.locator(".inspector-id")).toHaveText("Wire");
+
+  page.once("dialog", (dialog) => void dialog.accept("bus"));
+  await page.getByRole("button", { name: "Convert to Tunnels" }).click();
+
+  const c = (await doc(page)).circuits[0];
+  const ports = c.components.filter((x) => x.type === "wiring.tunnel");
+  expect(ports).toHaveLength(2);
+  expect(ports.map((p) => p.attrs?.label)).toEqual(["BUS", "BUS"]);
+  // The old copper is gone; the leads and the generated net side remain.
+  expect(c.wires.length).toBeGreaterThan(1);
+  // One new port is selected, so the group actions are right there.
+  await expect(page.locator(".inspector-id")).toHaveText("Tunnel");
+  await expect(page.getByRole("button", { name: "Rename all in group…" })).toBeVisible();
+});
+
 test("dragging a tunnel onto a pin connects its local side", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "AND", exact: true }).click();

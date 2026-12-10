@@ -127,6 +127,141 @@ describe("Turn Tunnel Group Plain", () => {
   });
 });
 
+/** Give the model the editor's real pin geometry (position + outward facing). */
+function wireGeometry(doc: CircuitDocument): void {
+  doc.pinGeometry = (comp, pin) => {
+    const p = compLayout(comp).pins.find((x) => x.name === pin);
+    return p === undefined ? null : { pos: [p.x, p.y], facing: p.facing };
+  };
+}
+
+describe("Convert to Tunnels", () => {
+  it("replaces a two-pin wire with a named group and keeps the connection", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const load = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    doc.addWire(0, {
+      a: { comp: src, pin: "out" },
+      b: { comp: load, pin: "in" },
+      points: [
+        [5, 1],
+        [20, 1],
+      ],
+    });
+    wireGeometry(doc);
+
+    const ids = doc.convertWireToTunnel(0, 0, "bus", 1);
+    expect(ids).toHaveLength(2);
+    const c = doc.circuit(0);
+    const ports = c.components.filter((x) => x.type === "wiring.tunnel");
+    expect(ports.map((p) => p.attrs?.label)).toEqual(["BUS", "BUS"]);
+    expect(ports.map((p) => p.attrs?.bitsize)).toEqual([1, 1]);
+    expect(netOf(doc, src, "out")).toBe(netOf(doc, load, "in"));
+    // Each port has a local lead, and the group's net side links the two ports.
+    for (const port of ports) {
+      expect(
+        c.wires.some(
+          (w) =>
+            (isPinEndpoint(w.a) && w.a.comp === port.id && w.a.pin === "local") ||
+            (isPinEndpoint(w.b) && w.b.comp === port.id && w.b.pin === "local"),
+        ),
+      ).toBe(true);
+    }
+    expect(
+      c.wires.some(
+        (w) => isPinEndpoint(w.a) && w.a.pin === "net" && isPinEndpoint(w.b) && w.b.pin === "net",
+      ),
+    ).toBe(true);
+
+    doc.undo();
+    expect(doc.circuit(0).components.some((x) => x.type === "wiring.tunnel")).toBe(false);
+    expect(doc.circuit(0).wires).toHaveLength(1);
+  });
+
+  it("gives every pin on a branched net its own port", () => {
+    const doc = CircuitDocument.create();
+    const a = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const b = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    const c = doc.addComponent(0, { type: "wiring.constant", pos: [0, 10] });
+    doc.addWire(0, {
+      a: { comp: a, pin: "out" },
+      b: { comp: b, pin: "in" },
+      points: [
+        [5, 1],
+        [20, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: c, pin: "out" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [5, 11],
+        [12, 1],
+      ],
+    });
+    wireGeometry(doc);
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, c, "out"));
+
+    expect(doc.convertWireToTunnel(0, 0, "BUS", 1)).toHaveLength(3);
+    expect(doc.circuit(0).components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(3);
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, b, "in"));
+    expect(netOf(doc, a, "out")).toBe(netOf(doc, c, "out"));
+  });
+
+  it("turns a dangling end into a port too", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { comp: src, pin: "out" },
+      b: { free: [10, 1] },
+      points: [
+        [5, 1],
+        [10, 1],
+      ],
+    });
+    wireGeometry(doc);
+
+    expect(doc.convertWireToTunnel(0, 0, "SPUR", 1)).toHaveLength(2);
+    const c = doc.circuit(0);
+    expect(c.components.filter((x) => x.type === "wiring.tunnel")).toHaveLength(2);
+    expect(c.wires.some((w) => isPinEndpoint(w.a) === false && "free" in w.a)).toBe(false);
+    expect(c.wires.some((w) => isPinEndpoint(w.b) === false && "free" in w.b)).toBe(true);
+  });
+
+  it("refuses an empty, duplicate, or already-tunnelled net", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const load = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    doc.addWire(0, {
+      a: { comp: src, pin: "out" },
+      b: { comp: load, pin: "in" },
+      points: [
+        [5, 1],
+        [20, 1],
+      ],
+    });
+    wireGeometry(doc);
+    expect(doc.convertWireToTunnel(0, 0, "   ", 1)).toEqual([]);
+    expect(doc.circuit(0).components.some((x) => x.type === "wiring.tunnel")).toBe(false);
+
+    doc.addComponent(0, { type: "wiring.tunnel", pos: [0, 20], attrs: { label: "BUS" } });
+    expect(doc.convertWireToTunnel(0, 0, "bus", 1)).toEqual([]);
+    expect(doc.circuit(0).wires).toHaveLength(1);
+
+    // A wire already attached to a tunnel's local side is not a plain net.
+    const port = doc.circuit(0).components.find((x) => x.type === "wiring.tunnel")!;
+    doc.addWire(0, {
+      a: { comp: load, pin: "in" },
+      b: { comp: port.id, pin: "local" },
+      points: [
+        [20, 1],
+        [3, 21],
+      ],
+    });
+    expect(doc.convertWireToTunnel(0, 1, "OTHER", 1)).toEqual([]);
+  });
+});
+
 describe("tunnel group maintenance", () => {
   it("renames every port in a group and relinks it, one undo step", () => {
     const doc = CircuitDocument.create();
