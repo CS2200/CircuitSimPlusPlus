@@ -120,6 +120,7 @@ export default function InspectorPanel({
   onOpenCircuit,
   onLocatePin,
   onSelectComponents,
+  onPrompt,
   focusField = null,
   onFocusHandled,
 }: {
@@ -156,6 +157,13 @@ export default function InspectorPanel({
   onLocatePin?: (compId: string, pin: string) => void;
   /** Select components after a structural edit (e.g. new tunnel ports). */
   onSelectComponents?: (ids: readonly string[]) => void;
+  /** Ask for one line of text in the app's own dialog; null on cancel. */
+  onPrompt?: (
+    title: string,
+    label: string,
+    initial?: string,
+    confirmLabel?: string,
+  ) => Promise<string | null>;
   /** Attr key to focus on the next render (double-click a constant, §53). */
   focusField?: string | null;
   onFocusHandled?: () => void;
@@ -176,6 +184,17 @@ export default function InspectorPanel({
     selectedComponents.every((c) => c.type === selectedComponents[0].type)
       ? selectedComponents[0].type
       : null;
+
+  /** The app's own single-line prompt, with a browser fallback for standalone use. */
+  const promptText = async (
+    title: string,
+    label: string,
+    initial: string,
+    confirmLabel: string,
+  ): Promise<string | null> =>
+    onPrompt !== undefined
+      ? await onPrompt(title, label, initial, confirmLabel)
+      : window.prompt(label, initial);
 
   // Focused-field draft text; committed on blur/Enter, dropped on selection
   // change. The reset keeps drafts that belong to the CURRENT component: the
@@ -307,10 +326,10 @@ export default function InspectorPanel({
       doc.setWireColor(circuitIdx, wire.idx, color);
       onEdit();
     };
-    const convertToTunnels = () => {
+    const convertToTunnels = async () => {
       if (circuit === undefined) return;
       const current = circuit.wires[wire.idx]?.name ?? "";
-      const raw = window.prompt("Name this net's tunnel group", current);
+      const raw = await promptText("Convert to Tunnels", "Tunnel group name", current, "Convert");
       if (raw === null) return;
       const label = normalizeTunnelLabel(raw);
       if (label === "") {
@@ -389,7 +408,7 @@ export default function InspectorPanel({
           <button
             className="secondary"
             title="Replace this net's copper with a named tunnel group — one port per connection"
-            onClick={convertToTunnels}
+            onClick={() => void convertToTunnels()}
           >
             Convert to Tunnels
           </button>
@@ -922,10 +941,17 @@ export default function InspectorPanel({
             title="Rename every port in this tunnel group"
             onClick={() => {
               const current = tunnelLabel(comp);
-              const next = window.prompt("Rename all ports in this tunnel group", current);
-              if (next === null) return;
-              doc.renameTunnelGroup(circuitIdx, current, next);
-              onEdit();
+              void (async () => {
+                const next = await promptText(
+                  "Rename tunnel group",
+                  "Group name",
+                  current,
+                  "Rename",
+                );
+                if (next === null) return;
+                doc.renameTunnelGroup(circuitIdx, current, next);
+                onEdit();
+              })();
             }}
           >
             Rename all in group…

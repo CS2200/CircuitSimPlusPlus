@@ -82,8 +82,12 @@ export interface EditorHandle {
   selectAll(): void;
   /** Drop the selected wire's user midpoints and straighten it (format v10). */
   clearMidpoints(): void;
-  /** Select exactly these parts (the load-error banner's Fix, §100). */
-  select(components: readonly string[]): void;
+  /**
+   * Select exactly these parts (the load-error banner's Fix, §100). `focus`
+   * (default true) frames them; a structural edit that selects what it just
+   * created passes false so the camera does not jump into a tiny new part.
+   */
+  select(components: readonly string[], focus?: boolean): void;
   /** Select exactly this wire (a wire load error's Fix, §100). */
   selectWire(wireIdx: number): void;
   /** Select and flash a specific pin (“Show other end” on a tunnel warning). */
@@ -697,9 +701,9 @@ export default forwardRef<
         tool.clearMidpoints();
         bump();
       },
-      select: (components) => {
+      select: (components, focus = true) => {
         sel.set(components, []);
-        focusRectOn(rectOfComponents(components));
+        if (focus) focusRectOn(rectOfComponents(components));
         bump();
         report();
       },

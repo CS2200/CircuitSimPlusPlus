@@ -34,6 +34,7 @@ import WaveformView from "./components/WaveformView";
 import HistoryPreview from "./components/HistoryPreview";
 import ClosePrompt, { type CloseChoice } from "./components/ClosePrompt";
 import ConfirmDialog from "./components/ConfirmDialog";
+import TextPromptDialog from "./components/TextPromptDialog";
 import ProblemsPanel from "./components/ProblemsPanel";
 import RecoveryDialog from "./components/RecoveryDialog";
 import ResizeHandle from "./components/ResizeHandle";
@@ -588,6 +589,15 @@ export default function App() {
     onConfirm: () => void;
     onCancel?: () => void;
   } | null>(null);
+  /** A single-line text prompt waiting for input (§99). */
+  const [textAsk, setTextAsk] = useState<{
+    title: string;
+    label: string;
+    initial: string;
+    confirmLabel: string;
+    onConfirm: (value: string) => void;
+    onCancel?: () => void;
+  } | null>(null);
   /** Sheet index being renamed inline in its tab, or null (UI_OVERHAUL §60). */
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null);
   /** The sheet that just appeared — drives its slide-in animation (§60). */
@@ -1025,6 +1035,22 @@ export default function App() {
           confirmLabel,
           onConfirm: () => resolve(true),
           onCancel: () => resolve(false),
+        });
+      }),
+    [],
+  );
+
+  /** Ask for one line of text in the app's own dialog; resolves null on cancel. */
+  const askText = useCallback(
+    (title: string, label: string, initial = "", confirmLabel = "OK"): Promise<string | null> =>
+      new Promise((resolve) => {
+        setTextAsk({
+          title,
+          label,
+          initial,
+          confirmLabel,
+          onConfirm: (value) => resolve(value),
+          onCancel: () => resolve(null),
         });
       }),
     [],
@@ -3179,7 +3205,8 @@ export default function App() {
                     onEdit={() => editorRef.current?.refresh()}
                     onOpenCircuit={onOpenSubcircuit}
                     onLocatePin={(compId, pin) => editorRef.current?.highlightPin(compId, pin)}
-                    onSelectComponents={(ids) => editorRef.current?.select(ids)}
+                    onSelectComponents={(ids) => editorRef.current?.select(ids, false)}
+                    onPrompt={askText}
                     onNotify={toast}
                     focusField={inspectorFocus}
                     onFocusHandled={() => setInspectorFocus(null)}
@@ -3379,6 +3406,24 @@ export default function App() {
         />
       )}
       {closeAsk !== null && <ClosePrompt name={closeAsk.name} onChoose={closeAsk.resolve} />}
+      {textAsk !== null && (
+        <TextPromptDialog
+          title={textAsk.title}
+          label={textAsk.label}
+          initial={textAsk.initial}
+          confirmLabel={textAsk.confirmLabel}
+          onConfirm={(value) => {
+            const run = textAsk.onConfirm;
+            setTextAsk(null);
+            run(value);
+          }}
+          onCancel={() => {
+            const cancel = textAsk.onCancel;
+            setTextAsk(null);
+            cancel?.();
+          }}
+        />
+      )}
       {confirmAsk !== null && (
         <ConfirmDialog
           title={confirmAsk.title}

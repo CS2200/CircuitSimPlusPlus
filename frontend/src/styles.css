@@ -739,7 +739,8 @@ kbd {
 .inspector-textarea,
 .mem-paste textarea,
 .select-btn,
-.memory-inspector-head .mem-addr input {
+.memory-inspector-head .mem-addr input,
+.prompt-input {
   background: var(--field-bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -754,7 +755,8 @@ kbd {
 .split-total input:hover,
 .sim-runto input:hover,
 .inspector-textarea:hover,
-.select-btn:hover:not(:disabled) {
+.select-btn:hover:not(:disabled),
+.prompt-input:hover {
   border-color: var(--border-strong);
 }
 
@@ -769,7 +771,8 @@ kbd {
 .app-title-input:focus,
 .inspector-textarea:focus,
 .mem-paste textarea:focus,
-.select-btn[aria-expanded="true"] {
+.select-btn[aria-expanded="true"],
+.prompt-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
   outline: none;
@@ -4129,6 +4132,24 @@ body.resizing-panel * {
 
 .confirm-foot {
   justify-content: flex-end;
+}
+
+/* Single-line prompt (§99): the confirmation card with one labelled field. */
+.prompt-card {
+  width: min(28rem, calc(100vw - 2rem));
+}
+
+.prompt-field {
+  display: block;
+  margin: 4px 0 0;
+}
+
+.prompt-input {
+  width: 100%;
+  height: 34px;
+  margin-top: 7px;
+  padding: 0 10px;
+  font-size: var(--fs-md);
 }
 
 .settings-foot button.danger,

@@ -122,8 +122,15 @@ test("Convert to Tunnels replaces a selected wire's net with a named group", asy
   await clickWorld(page, 7.5, 2);
   await expect(page.locator(".inspector-id")).toHaveText("Wire");
 
-  page.once("dialog", (dialog) => void dialog.accept("bus"));
+  const beforeCamera = await page.evaluate(() =>
+    (window as unknown as { __circuitCamera: () => unknown }).__circuitCamera(),
+  );
   await page.getByRole("button", { name: "Convert to Tunnels" }).click();
+  const dialog = page.getByRole("dialog", { name: "Convert to Tunnels" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Tunnel group name").fill("bus");
+  await dialog.getByRole("button", { name: "Convert" }).click();
+  await expect(dialog).toBeHidden();
 
   const c = (await doc(page)).circuits[0];
   const ports = c.components.filter((x) => x.type === "wiring.tunnel");
@@ -134,6 +141,12 @@ test("Convert to Tunnels replaces a selected wire's net with a named group", asy
   // One new port is selected, so the group actions are right there.
   await expect(page.locator(".inspector-id")).toHaveText("Tunnel");
   await expect(page.getByRole("button", { name: "Rename all in group…" })).toBeVisible();
+  // Selecting the new port must not frame it: the camera stays put.
+  expect(
+    await page.evaluate(() =>
+      (window as unknown as { __circuitCamera: () => unknown }).__circuitCamera(),
+    ),
+  ).toEqual(beforeCamera);
 });
 
 test("dragging a tunnel onto a pin connects its local side", async ({ page }) => {
