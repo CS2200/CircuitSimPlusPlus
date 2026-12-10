@@ -263,6 +263,61 @@ describe("Convert to Tunnels", () => {
 });
 
 describe("tunnel group maintenance", () => {
+  it("colours the whole group from one control without rerouting it", () => {
+    const doc = CircuitDocument.create();
+    const src = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const load = doc.addComponent(0, { type: "wiring.probe", pos: [20, 0] });
+    const t1 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [6, 0],
+      attrs: { label: "BUS" },
+    });
+    const t2 = doc.addComponent(0, {
+      type: "wiring.tunnel",
+      pos: [14, 0],
+      attrs: { label: "BUS" },
+    });
+    doc.addWire(0, {
+      a: { comp: src, pin: "out" },
+      b: { comp: t1, pin: "local" },
+      points: [
+        [5, 1],
+        [6, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: t2, pin: "local" },
+      b: { comp: load, pin: "in" },
+      points: [
+        [14, 1],
+        [20, 1],
+      ],
+    });
+    const before = doc.circuit(0).wires.map((w) => JSON.stringify(w.points));
+
+    doc.setTunnelGroupColor(0, "bus", "#4dd0e1");
+    const c = doc.circuit(0);
+    expect(
+      c.components
+        .filter((x) => x.type === "wiring.tunnel")
+        .every((x) => x.attrs?.color === "#4dd0e1"),
+    ).toBe(true);
+    expect(c.wires.every((w) => w.color === "#4dd0e1")).toBe(true);
+    // Colour is presentation only: the group is not regenerated/renumbered.
+    expect(c.wires.map((w) => JSON.stringify(w.points))).toEqual(before);
+
+    doc.setTunnelGroupColor(0, "BUS", null);
+    expect(
+      doc
+        .circuit(0)
+        .components.every((x) => x.type !== "wiring.tunnel" || x.attrs?.color === undefined),
+    ).toBe(true);
+    expect(doc.circuit(0).wires.every((w) => w.color === undefined)).toBe(true);
+
+    doc.undo();
+    expect(doc.circuit(0).wires.every((w) => w.color === "#4dd0e1")).toBe(true);
+  });
+
   it("renames every port in a group and relinks it, one undo step", () => {
     const doc = CircuitDocument.create();
     const ids = ["A", "A", "A"].map((label, i) =>

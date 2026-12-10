@@ -141,6 +141,17 @@ test("Convert to Tunnels replaces a selected wire's net with a named group", asy
   // One new port is selected, so the group actions are right there.
   await expect(page.locator(".inspector-id")).toHaveText("Tunnel");
   await expect(page.getByRole("button", { name: "Rename all in group…" })).toBeVisible();
+
+  // Colour is a group property: one swatch paints every port, lead and link.
+  await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
+  const coloured = (await doc(page)).circuits[0];
+  expect(
+    coloured.components
+      .filter((x) => x.type === "wiring.tunnel")
+      .every((x) => x.attrs?.color === "#4dd0e1"),
+  ).toBe(true);
+  expect(coloured.wires.every((w) => w.color === "#4dd0e1")).toBe(true);
+
   // Selecting the new port must not frame it: the camera stays put.
   expect(
     await page.evaluate(() =>

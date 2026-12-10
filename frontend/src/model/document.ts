@@ -17,6 +17,7 @@ import { UndoHistory, type Command, type HistoryEvent } from "./history";
 import { canonicalJson } from "./historyFile";
 import { migrateNamedWiresToTunnels } from "./tunnelMigration";
 import {
+  generatedWireSet,
   normalizeTunnelLabel,
   regenerateAllTunnelGroups,
   regenerateTunnelGroup,
@@ -980,6 +981,58 @@ export class CircuitDocument {
       this.replaceCircuit(circuitIdx, next),
     );
     return true;
+  }
+
+  /**
+   * Set (or clear) one tunnel group's display colour. A group is one net, so
+   * its colour is a group property: every port carries it, and the group's
+   * local leads and generated net-side wires follow. Nothing is rerouted, so
+   * the current wire selection stays valid. One undo step.
+   */
+  setTunnelGroupColor(
+    circuitIdx: number,
+    rawLabel: string,
+    color: string | null,
+    coalesceKey?: string,
+  ): void {
+    const label = normalizeTunnelLabel(rawLabel);
+    if (label === "") return;
+    const c = this.circuit(circuitIdx);
+    const ports = new Set(
+      c.components.filter((comp) => tunnelLabel(comp) === label).map((comp) => comp.id),
+    );
+    if (ports.size === 0) return;
+    const generated = generatedWireSet(c, label);
+    let changed = false;
+    const components = c.components.map((comp) => {
+      if (!ports.has(comp.id)) return comp;
+      const current =
+        typeof comp.attrs?.color === "string" && comp.attrs.color !== "" ? comp.attrs.color : null;
+      if (current === color) return comp;
+      const attrs = { ...(comp.attrs ?? {}) };
+      if (color === null) delete attrs.color;
+      else attrs.color = color;
+      changed = true;
+      return { ...comp, attrs };
+    });
+    const wires = c.wires.map((wire, i) => {
+      const lead = [wire.a, wire.b].some(
+        (ep) => isPinEndpoint(ep) && ep.pin === "local" && ports.has(ep.comp),
+      );
+      if (!lead && !generated.has(i)) return wire;
+      if ((wire.color ?? null) === color) return wire;
+      const next: CsxWire = { ...wire };
+      if (color === null) delete next.color;
+      else next.color = color;
+      changed = true;
+      return next;
+    });
+    if (!changed) return;
+    this.exec(
+      color === null ? "clear tunnel group colour" : "tunnel group colour",
+      coalesceKey,
+      this.replaceCircuit(circuitIdx, { ...c, components, wires }),
+    );
   }
 
   /**

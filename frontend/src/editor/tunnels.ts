@@ -57,6 +57,27 @@ export function tunnelPorts(circuit: CsxCircuit, label: string): CsxComponent[] 
   return circuit.components.filter((c) => tunnelLabel(c) === label);
 }
 
+export interface TunnelLead {
+  /** The group label, or "" for an ungrouped port. */
+  label: string;
+  portId: string;
+}
+
+/**
+ * The tunnel port whose `local` pin `wireIdx` attaches to, if any. A tunnel's
+ * local lead is structural: its colour belongs to the group, not to one wire.
+ */
+export function tunnelLeadOf(circuit: CsxCircuit, wireIdx: number): TunnelLead | null {
+  const wire = circuit.wires[wireIdx];
+  if (wire === undefined) return null;
+  for (const ep of [wire.a, wire.b]) {
+    if (!isPinEndpoint(ep) || ep.pin !== "local") continue;
+    const comp = circuit.components.find((c) => c.id === ep.comp);
+    if (comp?.type === "wiring.tunnel") return { label: tunnelLabel(comp), portId: comp.id };
+  }
+  return null;
+}
+
 /** Every non-empty tunnel label in a circuit, in component order. */
 export function tunnelLabels(circuit: CsxCircuit): string[] {
   const out: string[] = [];

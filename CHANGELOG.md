@@ -44,6 +44,12 @@ stand in for a changelog.
 
 ### Fixed
 
+- **A tunnel group has one colour.** Colouring a tunnel's local lead now
+  applies to the whole group — every port, lead and generated link — and a
+  tunnel port offers the same swatches. The hidden net side is generated, not
+  user copper: drag a port (or **Select all ports**) to move the group, or use
+  **Turn group plain** to route the copper directly.
+
 - **A memory autoload file now shows up in the Inspector.** After a reset (or a
   load), the Contents row and hex editor read the engine's restored image
   instead of the document's usually-empty `contents`; the editor keeps waiting
