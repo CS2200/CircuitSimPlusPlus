@@ -12,6 +12,11 @@ stand in for a changelog.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-11
+
+A hardening and polish release: a full code-review pass over the engine, history
+container, editor and app shell, plus a small set of wiring and teaching additions.
+
 ### Added
 
 - **Comparator operands read A and B.** The two input pins are labelled beside
@@ -87,6 +92,13 @@ stand in for a changelog.
 
 ### Fixed
 
+- **Autosave no longer mistakes its own writes for an external edit.** The
+  external-change guard compared the file's size/mtime against the app's last
+  record, but that record was updated after the write without being awaited
+  (and manual saves, autosaves, and history rewrites could interleave). A save
+  could therefore look like a foreign change and pause autosave with the “file
+  changed on disk” warning even though nothing external touched it. All file
+  writes now share one serialized gate and the stat update is part of the write.
 - **A short through a pinless trunk is a short.** The engine now treats every
   wire as its own electrical node; a junction onto a floating trunk that has no
   pin of its own used to resolve to nothing, so two supply leads branching onto
@@ -616,7 +628,8 @@ width, and the macOS build now carries a stable signing identity.
 - CI builds macOS + Windows + Linux bundles on a public github.com mirror and
   publishes one GitHub Release, which the in-app update nudge reads.
 
-[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.1...v0.4.2
