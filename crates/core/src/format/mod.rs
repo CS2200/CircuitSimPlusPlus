@@ -771,7 +771,7 @@ fn migrate(v: &mut Json) {
 /// `attrs.color`. They are display-only and the editor no longer offers a
 /// choice, so a file that still carries one loads cleanly and saves without it.
 /// Other components (`misc.text`, `io.led`) keep their `attrs.color`.
-fn retire_wire_colors(v: &mut Json) {
+pub fn retire_wire_colors(v: &mut Json) {
     let Some(circuits) = v.get_mut("circuits").and_then(Json::as_array_mut) else {
         return;
     };

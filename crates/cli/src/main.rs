@@ -606,7 +606,11 @@ fn resume(snapshot_path: &Path, cycles: u64, json_out: Option<&Path>) -> ExitCod
         eprintln!("csim: not a csim-snapshot v3 file");
         return ExitCode::from(exit::MALFORMED_FILE);
     }
-    let doc: Document = match serde_json::from_value(file["circuit"].clone()) {
+    let mut circuit = file["circuit"].clone();
+    // Snapshots from before custom wire colours were retired may still embed
+    // the old field; drop it before the strict document decode.
+    csim_core::format::retire_wire_colors(&mut circuit);
+    let doc: Document = match serde_json::from_value(circuit) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("csim: bad embedded circuit: {e}");
@@ -1404,6 +1408,24 @@ mod tests {
         v["circuit"]["settings"]["delayTable"] = serde_json::json!("bogus-table");
         std::fs::write(&snap, serde_json::to_string(&v).unwrap()).unwrap();
         assert_eq!(resume(&snap, 1, None), ExitCode::from(exit::MALFORMED_FILE));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resume_accepts_a_retired_wire_colour() {
+        let dir = counter_dir("resume-color");
+        let snap = dir.join("state.json");
+        assert_eq!(
+            snapshot(&dir.join("counter.csx"), &snap, 1),
+            ExitCode::SUCCESS
+        );
+        // A snapshot written before colours were retired still carries the
+        // field; resume must drop it rather than reject the embedded circuit.
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&snap).unwrap()).unwrap();
+        v["circuit"]["circuits"][0]["wires"][0]["color"] = serde_json::json!("#ff0000");
+        std::fs::write(&snap, serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(resume(&snap, 1, None), ExitCode::SUCCESS);
         std::fs::remove_dir_all(&dir).ok();
     }
 
