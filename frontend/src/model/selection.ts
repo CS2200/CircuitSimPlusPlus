@@ -55,8 +55,9 @@ export class SelectionModel {
   /** Narrow to one segment of one wire (§65) — our wire stays selected. */
   narrowToSegment(wire: number, seg: number): void {
     this.set([], [wire]);
+    // `set` already bumped the version; assigning the piece here keeps the
+    // validated wire/seg pair in the same observable change.
     this.segment = { wire, seg };
-    this._version++;
   }
 
   toggleComponent(id: string): void {

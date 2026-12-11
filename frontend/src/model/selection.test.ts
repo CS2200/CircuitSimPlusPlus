@@ -42,4 +42,17 @@ describe("SelectionModel", () => {
     expect(s.isEmpty).toBe(true);
     expect(s.version).toBeGreaterThan(v0);
   });
+
+  it("narrowing to a segment is one observable change, not two", () => {
+    const s = new SelectionModel();
+    const v0 = s.version;
+    s.narrowToSegment(2, 1);
+    expect(s.version).toBe(v0 + 1);
+    expect(s.segment).toEqual({ wire: 2, seg: 1 });
+    // The parent wire stays selected alongside the narrowed piece.
+    expect(s.hasWire(2)).toBe(true);
+    // Any wider change drops the narrowing.
+    s.toggleComponent("c1");
+    expect(s.segment).toBeNull();
+  });
 });

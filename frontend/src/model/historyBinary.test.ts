@@ -66,6 +66,38 @@ describe("schema-specific history binary", () => {
     }
   });
 
+  it("round-trips id-like names, labels and leading-zero ids", () => {
+    const doc = CircuitDocument.fromJson(
+      JSON.stringify({
+        format: "circuitsim-plus-plus",
+        version: 13,
+        name: "c1",
+        settings: { clockHz: 1, delayTable: "mips-r2000-2um-v1" },
+        circuits: [
+          {
+            name: "c1",
+            components: [
+              // A component NAMED like an id, an explicit id with leading
+              // zeros, and a tunnel label that also looks like an id.
+              { id: "c007", type: "gate.and", pos: [0, 0], name: "c5" },
+              {
+                id: "c8",
+                type: "wiring.tunnel",
+                pos: [3, 0],
+                attrs: { label: "c12", bitsize: 1 },
+              },
+            ],
+            wires: [],
+          },
+        ],
+      }),
+    );
+    const recorder = new HistoryRecorder(doc.data);
+    recorder.commit(doc.data, "placed", 10);
+    const decoded = decodeHistoryBinary(encodeHistoryBinary(recorder.journal));
+    expect(canonicalJson(decoded)).toBe(canonicalJson(recorder.journal));
+  });
+
   it("round-trips a no-keyframe journal and preserves arbitrary attrs", () => {
     const doc = makeDoc();
     const recorder = new HistoryRecorder(doc.data);

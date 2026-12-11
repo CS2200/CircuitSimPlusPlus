@@ -366,10 +366,13 @@ export default function SimBar({
           </button>
         )}
       </div>
+      {/* Polite, not assertive: a short's message includes the cycle and can
+          change every tick, so an alert role would re-announce it continuously. */}
       {bannerUp && (
         <div
           className={`sim-banner${paused ? " breakpoint" : ""}${hasRepairs ? " repairs" : ""}`}
-          role="alert"
+          role="status"
+          aria-live="polite"
         >
           {/* A pending repair is a decision, not a notice: no dismiss button
               until the student saves the cleaned copy or keeps the original. */}

@@ -184,11 +184,16 @@ export class WaveformRecorder {
     // describe a different run, and keeping them would make x non-monotonic, so
     // the trace would overlap itself.  Start again instead.
     if (this._span !== null && cycle < this._span.lastCycle) this.clear();
+    // Decide the time base per BATCH, not per change: mixing timed and untimed
+    // changes in one batch would put the cycle start at 0 for the untimed one
+    // while a timed neighbour claims a timestamp, skewing every x position.
+    const timed =
+      diffs.changes.length > 0 &&
+      diffs.changes.every((change) => typeof change.at === "number" && Number.isFinite(change.at));
+    if (timed) this._hasTime = true;
     for (const change of diffs.changes) {
-      const hasAt = typeof change.at === "number" && Number.isFinite(change.at);
       // Without `at` the cycle number is the only clock we have.
-      const t = hasAt ? change.at! : cycle;
-      if (hasAt) this._hasTime = true;
+      const t = timed ? change.at! : cycle;
 
       const start = this.starts.get(cycle);
       if (start === undefined || t < start) this.starts.set(cycle, t);

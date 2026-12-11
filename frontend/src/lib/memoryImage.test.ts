@@ -115,6 +115,12 @@ describe("MemoryImage", () => {
     const tooLong = image.paste("5-01", 0);
     expect(tooLong.error).toMatch(/exceeds 4 words/);
     expect(image.encode(8)).toBe(before);
+
+    // A paste at the first address past the end writes nothing; it must not
+    // silently overwrite the last word.
+    const past = image.paste("ff", 4);
+    expect(past).toEqual({ total: 1, take: 0, error: null });
+    expect(image.encode(8)).toBe(before);
   });
 
   it("clear() empties the image", () => {

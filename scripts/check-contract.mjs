@@ -99,6 +99,10 @@ if (formatMatch === null) {
   if (!new RegExp(`\\bv${version}\\b`).test(doc) || !doc.includes(`"version": ${version}`)) {
     fail(`format: docs/format-v2.md does not state v${version}/"version": ${version}`);
   }
+  const csxVersion = /export const CSX_VERSION = (\d+)/.exec(read("frontend/src/model/csx.ts"))?.[1];
+  if (csxVersion !== version) {
+    fail(`format: frontend CSX_VERSION ${csxVersion ?? "(missing)"} != Rust FORMAT_VERSION ${version}`);
+  }
 }
 
 // --- Package versions --------------------------------------------------------
@@ -118,6 +122,22 @@ const changelog = read("CHANGELOG.md");
 const linkDefs = new Set([...changelog.matchAll(/^\[([^\]]+)\]:\s/gm)].map((m) => m[1]));
 for (const m of changelog.matchAll(/^##\s+\[([^\]]+)\]/gm)) {
   if (!linkDefs.has(m[1])) fail(`changelog: "## [${m[1]}]" has no link definition`);
+}
+
+// --- Rust toolchain ----------------------------------------------------------
+
+const channel = /^channel = "([^"]+)"/m.exec(read("rust-toolchain.toml"))?.[1];
+if (channel === undefined || channel === "stable") {
+  fail("toolchain: rust-toolchain.toml must pin a concrete channel, not stable");
+} else {
+  for (const file of ["backend.yml", "frontend.yml", "release.yml"]) {
+    const text = read(`.github/workflows/${file}`);
+    for (const m of text.matchAll(/dtolnay\/rust-toolchain@([\w.]+)/g)) {
+      if (m[1] !== channel) {
+        fail(`toolchain: ${file} uses Rust ${m[1]} but rust-toolchain.toml pins ${channel}`);
+      }
+    }
+  }
 }
 
 // --- Playwright image tag ----------------------------------------------------

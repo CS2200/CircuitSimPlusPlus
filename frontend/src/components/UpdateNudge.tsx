@@ -69,9 +69,17 @@ export function UpdateNudge({ enabled = true }: { enabled?: boolean }) {
 }
 
 export function AboutCard({ onClose }: { onClose: () => void }) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { onEscape: onClose });
   return (
-    <div className="help-overlay" onClick={onClose}>
-      <div className="help-card" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="help-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="About CircuitSim++"
+      onClick={onClose}
+    >
+      <div ref={cardRef} className="help-card" onClick={(e) => e.stopPropagation()}>
         <h2>CircuitSim++</h2>
         <p>
           Version <strong>{APP_VERSION}</strong> — the CS 2200 circuit simulator.

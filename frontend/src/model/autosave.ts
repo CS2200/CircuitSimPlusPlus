@@ -25,12 +25,20 @@ export interface AutosaveTiming {
   idleMs: number;
   /** Upper bound on how long a dirty document may go unflushed. */
   maxDirtyMs: number;
+  /** Retry delay after a failed write while the document is still dirty. */
+  retryMs?: number;
 }
 
-export const DEFAULT_AUTOSAVE_TIMING: AutosaveTiming = { idleMs: 1000, maxDirtyMs: 10_000 };
+export const DEFAULT_AUTOSAVE_TIMING: AutosaveTiming = {
+  idleMs: 1000,
+  maxDirtyMs: 10_000,
+  retryMs: 5_000,
+};
 
 export class AutosaveController {
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** A failed write retries even if the user makes no further edit. */
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private dirtySince: number | null = null;
   private lastRevision = -1;
   private flushing: Promise<void> = Promise.resolve();
@@ -57,6 +65,7 @@ export class AutosaveController {
     this.lastRevision = revision;
     if (!this.host.isDirty()) {
       this.cancelTimer();
+      this.cancelRetry();
       this.dirtySince = null;
       return;
     }
@@ -90,21 +99,50 @@ export class AutosaveController {
       .then(async () => {
         this.dirtySince = null;
         await this.host.flush(reason);
+        this.cancelRetry();
       })
       .catch(() => {
-        /* the host reports its own errors (toast + save state) */
+        /* the host reports its own errors (toast + save state); retry while the
+           document is still dirty, so a transient disk error cannot strand it. */
+        this.dirtySince = null;
+        this.scheduleRetry();
       });
     await this.flushing;
   }
 
   /** True while a debounce is pending or the document is dirty-flushed-later. */
   get pending(): boolean {
-    return this.timer !== null;
+    return this.timer !== null || this.retryTimer !== null;
   }
 
   dispose(): void {
     this.disposed = true;
     this.cancelTimer();
+    this.cancelRetry();
+  }
+
+  /** Stop scheduling and wait for any in-flight write to settle. Used when a
+   *  close decision discards the work: a late flush must not recreate the
+   *  recovery copy after it was cleared. */
+  async quiesce(): Promise<void> {
+    this.dispose();
+    await this.flushing;
+  }
+
+  private scheduleRetry(): void {
+    if (this.disposed || this.retryTimer !== null || !this.host.isDirty()) return;
+    const delay = this.timing.retryMs ?? DEFAULT_AUTOSAVE_TIMING.retryMs ?? 5_000;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flush("idle");
+    }, delay);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
   }
 
   private cancelTimer(): void {

@@ -8,6 +8,7 @@ function stubDocument(): { value: string; exec: ReturnType<typeof vi.fn> } {
     style: {} as Record<string, string>,
     setAttribute: vi.fn(),
     select: vi.fn(),
+    remove: vi.fn(),
   };
   const exec = vi.fn(() => true);
   vi.stubGlobal("document", {

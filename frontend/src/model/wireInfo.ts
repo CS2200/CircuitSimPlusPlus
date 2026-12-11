@@ -1,5 +1,5 @@
 import type { CsxCircuit, CsxComponent, CsxEndpoint } from "./csx";
-import { isPinEndpoint } from "./csx";
+import { isPinEndpoint, splitPinKey } from "./csx";
 import { deriveNets } from "./nets";
 
 /**
@@ -38,7 +38,7 @@ function netWidths(
   if (netId === undefined) return [];
   const sizes = new Set<number>();
   for (const key of nets.nets[netId]?.pins ?? []) {
-    const [compId, pinName] = key.split(":");
+    const [compId, pinName] = splitPinKey(key);
     const comp = circuit.components.find((c) => c.id === compId);
     if (comp === undefined) continue;
     const pin = pinsOf(comp).find((p) => p.name === pinName);

@@ -171,7 +171,10 @@ export class MemoryImage {
       return { total: 0, take: 0, error: err instanceof Error ? err.message : String(err) };
     }
 
-    const from = Math.min(Math.max(0, Math.floor(start)), this.depth - 1);
+    // A paste at (or past) the end has no writable word: report `take: 0`
+    // rather than silently overwriting the last word.
+    const from = Math.max(0, Math.floor(start));
+    if (from >= this.depth) return { total, take: 0, error: null };
     const limit = this.depth - from;
     const take = Math.min(total, limit);
 

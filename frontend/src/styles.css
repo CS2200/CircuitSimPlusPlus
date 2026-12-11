@@ -456,6 +456,9 @@
   --ok: var(--wire-high);
   --warn: var(--warning);
   --danger: var(--wire-x);
+  /* Text-safe variants: wire-state hues are tuned for strokes, not 11px type. */
+  --danger-text: color-mix(in srgb, var(--danger) 72%, var(--text) 28%);
+  --warning-text: color-mix(in srgb, var(--warning) 72%, var(--text) 28%);
 
   /* Elevation (dark default; the light themes override below). */
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.35);
@@ -739,7 +742,6 @@ kbd {
 .inspector-textarea,
 .mem-paste textarea,
 .select-btn,
-.memory-inspector-head .mem-addr input,
 .prompt-input {
   background: var(--field-bg);
   color: var(--text);
@@ -1643,7 +1645,8 @@ input[type="number"] {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 8px 16px;
+  /* Right padding leaves room for the dismiss button, so text never runs under it. */
+  padding: 8px 48px 8px 16px;
   background: color-mix(in srgb, var(--danger) 14%, var(--surface-1));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -1694,11 +1697,6 @@ input[type="number"] {
 
 .sim-repairs-actions .sim-err-fix {
   margin-left: 0;
-}
-
-/* Dismiss (§99): pinned to the banner's right edge, the text never runs under it. */
-.sim-banner {
-  padding-right: 48px;
 }
 
 .sim-banner-close {
@@ -3535,7 +3533,7 @@ body.resizing-panel * {
   white-space: nowrap;
 }
 
-.app-statusbar > span + span:not(.statusbar-hint)::before {
+.app-statusbar > * + *:not(.statusbar-hint)::before {
   content: "";
   width: 1px;
   height: 12px;
@@ -3560,11 +3558,11 @@ body.resizing-panel * {
 }
 
 .statusbar-warnings {
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
 .statusbar-errors {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .statusbar-warnings:hover,
@@ -5085,20 +5083,6 @@ body.resizing-panel * {
   color: var(--text-dim);
 }
 
-.watch-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.watch-empty {
-  padding: 24px 4px;
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  text-align: center;
-}
-
 .watch-row {
   display: flex;
   align-items: baseline;
@@ -5107,78 +5091,6 @@ body.resizing-panel * {
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--surface-2);
-}
-
-.watch-name {
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.watch-value {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-}
-
-.watch-unknown {
-  color: var(--text-dim);
-}
-
-.watch-mode {
-  width: 1.6rem;
-  height: 20px;
-  background: var(--field-bg);
-  color: var(--text-dim);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-
-.watch-mode:hover {
-  border-color: var(--accent);
-}
-
-.memory-inspector {
-  margin-top: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--field-bg);
-}
-
-.memory-inspector-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.memory-inspector-head .mem-addr {
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
-}
-
-.memory-inspector-head .mem-addr input {
-  width: 5rem;
-  height: 24px;
-  padding: 0 6px;
-  font-size: var(--fs-sm);
-}
-
-.memory-inspector-head button {
-  height: 24px;
-  padding: 0 8px;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: var(--fs-sm);
-  cursor: pointer;
 }
 
 .mem-running {

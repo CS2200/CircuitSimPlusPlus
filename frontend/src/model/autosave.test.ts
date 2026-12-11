@@ -51,6 +51,34 @@ describe("AutosaveController", () => {
     expect(h.flushes).toEqual(["change", "idle"]);
   });
 
+  it("retries a failed write while the document stays dirty", async () => {
+    const state = { revision: 0, dirty: false, attempts: 0 };
+    const host: AutosaveHost = {
+      isDirty: () => state.dirty,
+      revision: () => state.revision,
+      flush: () => {
+        state.attempts++;
+        if (state.attempts < 2) throw new Error("disk full");
+        state.dirty = false;
+      },
+    };
+    const ctrl = new AutosaveController(host, {
+      idleMs: 1000,
+      maxDirtyMs: 10_000,
+      retryMs: 500,
+    });
+    state.revision++;
+    state.dirty = true;
+    ctrl.notifyChanged(); // leading edge fails
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.attempts).toBe(1);
+    expect(state.dirty).toBe(true);
+    // No further edit: the scheduled retry writes it.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state.attempts).toBe(2);
+    expect(state.dirty).toBe(false);
+  });
+
   it("ignores status updates that did not change the revision", async () => {
     const h = makeHost();
     const ctrl = new AutosaveController(h.host);

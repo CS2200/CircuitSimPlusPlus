@@ -21,7 +21,8 @@ function endText(ep: CsxEndpoint, at: readonly [number, number] | undefined): st
     return where === null ? "a loose end" : `a loose end at ${where}`;
   }
   if (isJoinEndpoint(ep)) {
-    return where === null ? "a wire junction" : `a wire junction at ${where}`;
+    const onto = `onto wire ${ep.join.wire} segment ${ep.join.segment}`;
+    return where === null ? `a wire junction ${onto}` : `a wire junction ${onto} at ${where}`;
   }
   return null;
 }

@@ -186,6 +186,23 @@ stand in for a changelog.
   extensions and keyframes through compaction, and old containers with retired
   tunnel colours or lowercase labels open cleanly. A crafted history file
   returns an error instead of panicking.
+- **A failed autosave retries itself.** A transient write error no longer
+  leaves a dirty document parked until the next edit or blur: the scheduler
+  retries after a delay while the document is still dirty.
+- **Id-like names survive the history codec.** A component named `c5`, a circuit
+  named `c1`, a tunnel label `c12`, or an explicit `c007` no longer collides with
+  numeric component-id encoding; old frames still decode.
+- **Waveform batches use one time base.** A batch that mixes timed and untimed
+  changes is treated as whole-cycle timing, so one missing `at` can no longer
+  skew every x position in that cycle.
+- **Status text is readable and calmer.** Warning/error chips use text-tuned
+  colours, the problem banner announces politely (a short updates every tick),
+  long toasts stay up longer, and the duplicate banner rule is gone.
+- **Help and About are focus-trapped dialogs**, and the dead Watch/Memory
+  Inspector components and their CSS are removed.
+- **A self-joined undrawn wire no longer jumps to the origin**: the editor uses
+  the other endpoint (or the part's position) as the loose end's coordinate.
+
 - **Wire names are editor-read-only history.** The v13 model no longer creates
   names (tunnels are ports); an older file's names are migrated to tunnels, and
   a stray name in a v13 file is dropped on open exactly as the strict loader
@@ -200,10 +217,12 @@ stand in for a changelog.
   version, package versions, changelog links and the shared Playwright pin.
   Rust is pinned to 1.100.0 in `rust-toolchain.toml` and CI.
 - **The app shell is split into tested pieces.** `App.tsx` no longer owns
-  settings persistence, the problem list, version-history state or the menu
-  tree: `useSettings`, `useCircuitProblems`, `useVersionHistory`,
-  `buildMenus`, `StatusBar`, `TunnelDiagnostics`, and the grouped `SimBar` /
-  Settings props keep each concern (and its tests) in one place.
+  settings persistence, the problem list, version-history state, file
+  New/Open/Save/rename/close handling, or the menu tree: `useSettings`,
+  `useCircuitProblems`, `useVersionHistory`, `useDocumentFiles`,
+  `buildMenus`, `StatusBar`, `TunnelDiagnostics`, `HelpOverlay`, and the
+  grouped `SimBar` / Settings props keep each concern (and its tests) in one
+  place.
 
 ## [0.6.0] - 2026-12-08
 

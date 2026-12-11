@@ -79,7 +79,6 @@ export default function StatusBar({
         <button
           type="button"
           className="statusbar-errors"
-          data-error-count={errorMessages.length}
           aria-label={`Review ${errorMessages.length} error${errorMessages.length === 1 ? "" : "s"}`}
           title={summaryTitle(errorMessages)}
           onClick={onReview}

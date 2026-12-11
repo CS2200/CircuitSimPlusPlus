@@ -25,10 +25,12 @@ export async function copyText(text: string): Promise<boolean> {
     area.style.top = "-1000px";
     area.style.opacity = "0";
     document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(area);
-    return ok;
+    try {
+      area.select();
+      return document.execCommand("copy");
+    } finally {
+      area.remove();
+    }
   } catch {
     return false;
   }

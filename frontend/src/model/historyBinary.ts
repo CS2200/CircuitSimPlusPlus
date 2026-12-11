@@ -134,7 +134,10 @@ function isComponentId(value: string): boolean {
 
 function collectStrings(value: unknown, counts: Map<string, number>): void {
   if (typeof value === "string") {
-    if (!isComponentId(value)) counts.set(value, (counts.get(value) ?? 0) + 1);
+    // Every string may be used as a name/label somewhere (a component may be
+    // named "c5", a circuit "c1", a tunnel label "c12"). Numeric ids are encoded
+    // separately by `writeId`, so including them in the table is harmless.
+    counts.set(value, (counts.get(value) ?? 0) + 1);
     return;
   }
   if (Array.isArray(value)) {
@@ -184,10 +187,16 @@ function readRequiredString(r: Reader, table: readonly string[]): string {
 }
 
 function writeId(w: Writer, id: string, table: StringTable): void {
-  if (isComponentId(id)) {
+  const digits = isComponentId(id) ? id.slice(1) : null;
+  const numeric = digits === null ? Number.NaN : Number(digits);
+  // Only `cN` with a canonical (leading-zero-free) spelling uses the numeric
+  // form; `c007` is preserved exactly as a table string.
+  if (digits !== null && String(numeric) === digits && Number.isSafeInteger(numeric)) {
     w.u8(0);
-    w.vu(Number(id.slice(1)));
+    w.vu(numeric);
   } else {
+    // An id too large for a safe integer (or one that is not `cN`) is kept as a
+    // table string rather than silently rounded.
     w.u8(1);
     writeRequiredString(w, id, table);
   }

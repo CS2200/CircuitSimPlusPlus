@@ -517,3 +517,20 @@ describe("breakpointWatches (UI_OVERHAUL §90)", () => {
     expect(w.get(7)).toEqual(["= 5"]);
   });
 });
+
+describe("WaveformRecorder time base", () => {
+  it("treats a mixed at/no-at batch as untimed instead of skewing x", () => {
+    const r = new WaveformRecorder();
+    r.recordBatch({
+      cycle: 2,
+      full: false,
+      changes: [
+        { net: 1, val: hex(5), at: 100 },
+        { net: 2, val: hex(6) },
+      ],
+    });
+    expect(r.hasTime).toBe(false);
+    const tb = r.timebase();
+    expect(tb.x(2, 2)).toBe(2); // whole-cycle position, not a fractional 100ns one
+  });
+});

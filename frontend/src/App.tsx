@@ -36,6 +36,7 @@ import type { MenuDef } from "./components/MenuBar";
 
 import HistoryDrawer from "./components/HistoryDrawer";
 import WaveformView from "./components/WaveformView";
+import HelpOverlay from "./components/HelpOverlay";
 import HistoryPreview from "./components/HistoryPreview";
 import ClosePrompt, { type CloseChoice } from "./components/ClosePrompt";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -55,7 +56,6 @@ import { CircuitDocument, simulationRoot } from "./model/document";
 import { pathSegmentIds } from "./model/timing";
 import type { CsxCircuit, CsxComponent, CsxDocument } from "./model/csx";
 import { formatRadixValue, parseRadixValueMasked } from "./lib/radix";
-import { saveToastText } from "./lib/saveMessage";
 import { loadErrorWhere } from "./lib/loadErrorWhere";
 import { dedupeProblems } from "./lib/problems";
 import { runtimeProblems } from "./lib/runtimeProblems";
@@ -81,21 +81,7 @@ import { buildDemoDoc } from "./editor/demoCircuit";
 import { buildMockDemoDoc } from "./editor/mockDemoCircuit";
 import { getCore } from "./ipc";
 import { SimController } from "./sim/controller";
-import {
-  baseName,
-  forgetSavedFileHandle,
-  hasSavedFileHandle,
-  isRealFilePath,
-  isTauri,
-  openCircuitFile,
-  pickSavePath,
-  saveImageFile,
-  readCircuitText,
-  renameCircuitFile,
-  saveTextFile,
-  siblingPath,
-  statFile,
-} from "./files";
+import { baseName, isRealFilePath, isTauri, readCircuitText, statFile } from "./files";
 import { isMacOS } from "./lib/env";
 import { scopeHue } from "./lib/scope";
 import { instantiators, usedByText } from "./lib/subcircuit";
@@ -103,6 +89,7 @@ import { DEFAULT_PANEL_WIDTHS, loadPanelWidth, savePanelWidth, type PanelId } fr
 import { useSettings } from "./useSettings";
 import { useCircuitProblems } from "./useCircuitProblems";
 import { useVersionHistory } from "./useVersionHistory";
+import { useDocumentFiles } from "./useDocumentFiles";
 import type { CompId, TimingUpdate, WireValue } from "./ipc/types";
 
 /** Stable empty selection while no status report has arrived yet. */
@@ -181,97 +168,6 @@ function initDoc(d: CircuitDocument): CircuitDocument {
  * at ?stress=1, the U4 visual showcase at ?demo=1, and the U5 mock-core
  * demo circuit at ?simdemo=1.
  */
-/** Sections of the `?` shortcuts panel (UI_OVERHAUL §45). */
-const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][] }[] = [
-  {
-    title: "Wiring",
-    rows: [
-      ["Click a pin", "start a wire (each click plants a bend)"],
-      ["X (while wiring)", "flip the corner direction"],
-      ["Drag a wire bend", "move that corner point"],
-      ["Drag a wire segment", "slide it from its middle"],
-      ["Drop on a wire", "finish with a junction (dot)"],
-      ["Release in empty space", "hang the wire (free end)"],
-      ["Enter (while wiring)", "finish with a hanging end"],
-      ["Drag from a wire", "start a wire from a junction"],
-      ["Shift+click wire", "show the value on that wire"],
-    ],
-  },
-  {
-    title: "Wire states & warnings",
-    rows: [
-      ["Gray", "0 / low"],
-      ["Green", "1 / high"],
-      ["Blue", "Z / floating (nothing driving the net)"],
-      ["Red", "X / contention (two drivers fighting), or a blocking error"],
-      ["Yellow", "warning — dangling input or tunnel problem"],
-      ["Neutral grey", "an unused wire with no pin on its net"],
-      ["Thick wire", "multi-bit bus; thickness follows the pin width"],
-      ["Pulsing halo + badge", "width mismatch — the circuit cannot load until fixed"],
-      ["Colorblind patterns", "Settings → Canvas: low dotted, Z dashed, X dash-dot"],
-    ],
-  },
-  {
-    title: "Selecting & editing",
-    rows: [
-      ["Click component / wire", "select (Shift toggles)"],
-      ["Drag component", "move the selection (wires follow)"],
-      ["↻ above a selection", "rotate it (same as R)"],
-      ["Drag empty space", "box select (Ctrl/Shift adds)"],
-      ["Inspector (right dock)", "edit the selection — applies live"],
-      ["Right-click a subcircuit", "jump to its definition tab"],
-      ["Right-click the canvas", "act on the part / wire under the pointer"],
-      ["Del / Backspace", "delete the selection"],
-    ],
-  },
-  {
-    title: "Keyboard",
-    rows: [
-      ["R", "rotate selection / ghost (clockwise)"],
-      ["← ↑ → ↓", "point the selection / ghost (W / N / E / S)"],
-      ["Ctrl+C / Ctrl+X / Ctrl+V", "copy / cut / paste (follows the pointer)"],
-      ["Ctrl+A", "select all"],
-      ["Shift+click palette", "place many (Esc to stop)"],
-      ["Esc / right-click", "cancel wiring / placement"],
-      ["/", "search the palette"],
-      ["?", "this panel"],
-    ],
-  },
-  {
-    title: "Files",
-    rows: [
-      ["Ctrl+O", "open a .csx circuit"],
-      ["Ctrl+S / Ctrl+Shift+S", "save / save as"],
-      ["Ctrl+Z", "undo"],
-      ["Ctrl+Y / Ctrl+Shift+Z", "redo"],
-      ["Ctrl+Alt+H", "version history"],
-      ["Ctrl+Alt+W", "waveform viewer"],
-    ],
-  },
-  {
-    title: "Simulation",
-    rows: [
-      ["Ctrl+J", "step one tick"],
-      ["Ctrl+Shift+J", "step back one cycle (rewind the engine)"],
-      ["Ctrl+K", "run (until halt) / pause"],
-      ["Ctrl+Shift+K", "run until a condition holds"],
-      ["Ctrl+R", "reset (autoload re-applies)"],
-      ["Ctrl+Alt+W", "waveform viewer (trace the run)"],
-      ["Ctrl+Alt+P", "critical-path table (DTA)"],
-    ],
-  },
-  {
-    title: "Pan & zoom",
-    rows: [
-      ["Scroll / two-finger swipe", "pan with classic controls (zoom at cursor when off)"],
-      ["Ctrl+scroll / pinch", "zoom at cursor"],
-      ["Right-drag / Shift+drag", "pan (a click still cancels / selects)"],
-      ["Middle-drag / Space+drag", "pan"],
-      ["Panel edges", "drag to resize the palette / dock"],
-    ],
-  },
-];
-
 export default function App() {
   // Settings/appearance state and persistence live in one hook (useSettings),
   // so this file does not carry 20 useState calls plus 20 write effects.
@@ -818,7 +714,10 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (toasts.length === 0) return;
-    const timer = setTimeout(() => setToasts((t) => t.slice(1)), 2600);
+    // A long failure message needs longer than a "Saved" confirmation.
+    const newest = toasts[toasts.length - 1];
+    const ms = Math.min(8000, Math.max(3200, (newest?.text.length ?? 0) * 70));
+    const timer = setTimeout(() => setToasts((t) => t.slice(1)), ms);
     return () => clearTimeout(timer);
   }, [toasts]);
 
@@ -1048,355 +947,59 @@ export default function App() {
     );
   }, [askConfirm, filePath]);
 
-  const onNew = useCallback(async () => {
-    if (!(await confirmDiscard())) return;
-    void discardRecovery();
-    sim.unload();
-    setHistoryOpen(false);
-    setHistorySelectedId(null);
-    setWaveOpen(false);
-    adoptDoc(initDoc(CircuitDocument.create("untitled")), null);
-    // A fresh document is a fresh session: without a new key it would inherit
-    // the previous unnamed document's recovery copy and version history.
-    docKeyRef.current = newDocKey();
-    forgetSavedFileHandle(); // a new document must not overwrite the last file (§38)
-    diskConflictRef.current = false;
-    setSaveState({ kind: "new" });
-    toast("New circuit");
-  }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast, setHistoryOpen, setHistorySelectedId]);
+  /** Stop autosave and wait for any in-flight write (a resolved close must not
+   *  let a late flush recreate the recovery copy it just discarded). */
+  const stopAutosave = useCallback(async () => {
+    const ctl = autosaveRef.current;
+    autosaveRef.current = null;
+    await ctl?.quiesce();
+  }, []);
 
-  const onOpen = useCallback(async () => {
-    if (!(await confirmDiscard())) return;
-    let opened;
-    try {
-      opened = await openCircuitFile();
-    } catch (err) {
-      toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    if (opened === null) return; // cancelled
-    let d: CircuitDocument;
-    try {
-      d = initDoc(CircuitDocument.fromJson(opened.text));
-    } catch (err) {
-      toast(`Open failed: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    setHistoryOpen(false);
-    setHistorySelectedId(null);
-    setWaveOpen(false);
-    adoptDoc(d, opened.path ?? opened.name);
-    const repaired = opened.repaired || d.repairedOnLoad;
-    if (repaired) {
-      d.markDirty();
-      editorRef.current?.refresh();
-      setSaveState({ kind: "dirty" });
-      const messages =
-        opened.repairs.length > 0
-          ? opened.repairs
-          : d.repairedOnLoad
-            ? ["a wire was joined to itself; its loose end was left unconnected"]
-            : [];
-      // Do NOT autosave a destructive repair: the student chooses whether the
-      // cleaned copy replaces the file, or whether the original stays untouched.
-      setPendingRepairs({
-        messages,
-        originalText: opened.originalText,
-        path: opened.path ?? null,
-      });
-    } else {
-      setPendingRepairs(null);
-      setSaveState({ kind: "clean" });
-    }
-    await discardRecovery();
-    // A different file is a different session: reset the key so an opened
-    // (path-less) document does not share the previous document's history or
-    // recovery. Path-backed documents key by path anyway.
-    docKeyRef.current = newDocKey();
-    forgetSavedFileHandle(); // opened a different file (§38)
-    diskConflictRef.current = false;
-    // Engine side: send the TEXT the editor loader just sanitized, with the
-    // path only as the autoload base (contract v1.5, DESIGN.md §5.2). Reading
-    // the raw file again would hand the engine the invalid element the editor
-    // just repaired. Failures land in the sim banner via the store.
-    const load = opened.path !== null ? sim.loadEditedAt(d, opened.path) : sim.load(d);
-    if (opened.path !== null) void recordWriteStat(opened.path);
-    void load.then((ok) => {
-      if (ok) toast(`Opened ${opened.name}`);
-    });
-  }, [
-    confirmDiscard,
-    adoptDoc,
-    discardRecovery,
-    recordWriteStat,
+  // New/Open/Save/Save-As/rename/export/close-guard live in one hook: they all
+  // share the path/recovery/editor refs and are the only code that writes bytes.
+  const {
+    onNew,
+    onOpen,
+    saveNow,
+    onSaveAs,
+    onSave,
+    exportCanvasPng,
+    guardClose,
+    keepOriginalRepairs,
+    renameFile,
+  } = useDocumentFiles({
+    doc,
+    docRef,
     sim,
     toast,
+    filePathRef,
+    setFilePathNow,
+    adoptDoc,
+    confirmDiscard,
+    discardRecovery,
+    recordWriteStat,
+    takeVersion,
+    maybeWarnLargeHistory,
+    setPendingRepairs,
+    pendingRepairsRef,
+    setSaveState,
+    editorRef,
+    setCloseAsk,
     setHistoryOpen,
     setHistorySelectedId,
-  ]);
-
-  const doSave = useCallback(
-    async (path: string) => {
-      if (path.trim() === "") return; // no target (cancelled dialog) — never a "save"
-      try {
-        // The revision that this write will serialize. Edits can land while
-        // the command is in flight; only this revision is safe to mark clean.
-        const revision = doc.revision;
-        const res = await sim.save(doc, path, false, undoLabelRef.current ?? "Save");
-        if (!res.ok) {
-          toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
-          return;
-        }
-        // An explicit save accepts the repaired document.
-        setPendingRepairs(null);
-        pendingRepairsRef.current = null;
-        // The bytes on disk do not include anything newer than `revision`.
-        // Leave the document dirty (and keep its recovery copy) when an edit
-        // raced the write; a later save/autosave will persist the newer state.
-        const stillOpen = docRef.current === doc;
-        const current = stillOpen && doc.markCleanIfUnchanged(revision);
-        // A save may have repaired or dropped elements. Adopt the exact
-        // document that reached the disk, so the canvas and the file agree and
-        // the engine can clear the load-error banner. Only do this when the
-        // write is still current — a newer edit must keep the in-memory state.
-        if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
-          const adopted = doc.adoptSavedData(res.document as CsxDocument);
-          if (adopted) {
-            editorRef.current?.select([]); // wire indexes may have shifted
-            editorRef.current?.refresh();
-            void sim.resync(doc);
-          }
-        }
-        if (stillOpen) {
-          setFilePathNow(path);
-          editorRef.current?.refresh(); // re-report the dirty flag
-          setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
-          diskConflictRef.current = false;
-          if (current) {
-            await discardRecovery(); // the file on disk is now the truth
-            void takeVersion(0); // an explicit save is always its own version
-          }
-          // Record the write even if newer edits exist: the file's on-disk stat
-          // is ours, which is what the external-change guard must compare to.
-          void recordWriteStat(path);
-          maybeWarnLargeHistory(path);
-          // The engine writes even when the document fails validation — losing a
-          // draft is worse than saving one — and reports the problems as
-          // warnings, so this says "saved" and names them (the previous clean
-          // state is still in Version history).
-          toast(saveToastText(baseName(path), res.errors.length));
-        }
-      } catch (err) {
-        toast(`Save failed: ${String(err)}`);
-      }
-    },
-    [
-      doc,
-      sim,
-      toast,
-      discardRecovery,
-      maybeWarnLargeHistory,
-      recordWriteStat,
-      takeVersion,
-      setFilePathNow,
-    ],
-  );
-
-  /**
-   * The Repairs panel's “Keep original” action: put the pre-repair document
-   * back in the editor. The file on disk was never overwritten (autosave was
-   * paused while repairs were pending), so this restores exactly what the
-   * student opened and lets them fix it by hand. The engine will report the
-   * original errors again in the load banner, which is the point.
-   */
-  const keepOriginalRepairs = useCallback(async () => {
-    const pending = pendingRepairsRef.current;
-    if (pending === null) return;
-    let original: CircuitDocument;
-    try {
-      original = initDoc(CircuitDocument.fromJson(pending.originalText));
-    } catch (err) {
-      toast(`Could not restore the original: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
-    adoptDoc(original, pending.path);
-    setPendingRepairs(null);
-    setSaveState({ kind: "clean" });
-    void (pending.path !== null ? sim.loadEditedAt(original, pending.path) : sim.load(original));
-    await discardRecovery();
-  }, [adoptDoc, discardRecovery, sim, toast]);
-
-  /**
-   * Browser save (§38): with a file already chosen this writes straight to it,
-   * so Ctrl+S behaves like a real save instead of re-asking for a name. Only
-   * "Save As" (or the first save) opens the picker.
-   */
-  const saveInBrowser = useCallback(
-    async (suggested: string, forcePicker: boolean): Promise<boolean> => {
-      const revision = doc.revision;
-      const saved = await saveTextFile(suggested, doc.toJson(), { forcePicker });
-      if (!saved) return false; // cancelled — nothing was written
-      setPendingRepairs(null); // an explicit save accepts the cleaned document
-      pendingRepairsRef.current = null;
-      // Like a shell save, a write that finished after a newer edit must not
-      // clear the dirty flag or throw away the recovery copy.
-      const stillOpen = docRef.current === doc;
-      const current = stillOpen && doc.markCleanIfUnchanged(revision);
-      if (stillOpen) {
-        setFilePathNow(doc.name);
-        editorRef.current?.refresh();
-        setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
-        if (current) {
-          await discardRecovery();
-          void takeVersion(0);
-        }
-        toast(`Saved ${suggested}`);
-      }
-      return true;
-    },
-    [doc, discardRecovery, takeVersion, toast, setFilePathNow],
-  );
-
-  /**
-   * The one save entry point. The Tauri shell writes to the known path; the
-   * browser writes to the file it already has a handle for. Either way only the
-   * FIRST save (or `forcePicker`) asks where. Resolves true when bytes were
-   * written AND still describe the live document — a cancelled dialog, a failed
-   * write, or an edit that raced the write all resolve false, which is what the
-   * close guard needs to know before letting the window go.
-   */
-  const saveNow = useCallback(
-    async (forcePicker: boolean): Promise<boolean> => {
-      const target = doc;
-      const suggested = `${doc.name}.csx`;
-      try {
-        if (!isTauri()) {
-          const saved = await saveInBrowser(suggested, forcePicker || !hasSavedFileHandle());
-          return saved && docRef.current === target && !docRef.current.dirty;
-        }
-        const known = filePathRef.current;
-        let path = known;
-        if (forcePicker || !isRealFilePath(known)) {
-          path = await pickSavePath(suggested, isRealFilePath(known) ? known : null);
-          if (path === null) return false; // cancelled
-        }
-        if (path === null) return false;
-        await doSave(path);
-        return docRef.current === target && !docRef.current.dirty;
-      } catch (err) {
-        toast(`Save failed: ${String(err)}`);
-        return false;
-      }
-    },
-    [doc, doSave, saveInBrowser, toast],
-  );
-
-  const onSaveAs = useCallback(() => {
-    void saveNow(true);
-  }, [saveNow]);
-
-  const onSave = useCallback(() => {
-    void saveNow(false);
-  }, [saveNow]);
-
-  /**
-   * Export what the canvas is showing (UI_OVERHAUL §66). The renderer owns the
-   * pixels, so the canvas element is asked for a PNG and the file plumbing
-   * delivers it — a real file in the shell, a download in the browser. The name
-   * gets a `-view` suffix so it can sit beside the `.csx` it came from.
-   */
-  const exportCanvasPng = useCallback(async () => {
-    const canvas = document.querySelector<HTMLCanvasElement>("canvas.circuit-canvas");
-    if (canvas === null) return;
-    try {
-      const ok = await saveImageFile(`${doc.name}-view`, canvas.toDataURL("image/png"));
-      if (ok) toast(`Exported ${doc.name}-view.png`);
-    } catch (err) {
-      toast(`Export failed: ${String(err)}`);
-    }
-  }, [doc, toast]);
-
-  /**
-   * The close guard (2026-10-19). A *clean* close must never need recovery after
-   * the fact, so an unsaved document is resolved before the window goes: Save
-   * (a Save As when it has never been named), Don't save, or Cancel. Resolves
-   * true when the window may close.
-   */
-  const guardClose = useCallback(async (): Promise<boolean> => {
-    if (!docRef.current.dirty) return true; // nothing at risk
-    const choice = await new Promise<CloseChoice>((resolve) =>
-      setCloseAsk({ name: docRef.current.name, resolve }),
-    );
-    setCloseAsk(null);
-    if (choice === "cancel") return false;
-    // A save that was cancelled or failed leaves the document dirty: stay, and
-    // keep the recovery copy — the work is still at risk.
-    if (choice === "save" && !(await saveNow(false))) return false;
-    // Any resolved decision ends the recovery copy's purpose: it exists for
-    // sessions that ended without one (a crash).
-    await discardRecovery();
-    return true;
-  }, [saveNow, discardRecovery]);
+    setWaveOpen,
+    undoLabelRef,
+    diskConflictRef,
+    docKeyRef,
+    initDoc,
+    realPathOf,
+    stopAutosave,
+  });
 
   /** What the inline title editor starts from (no `.csx`, no path). */
   const renameValue = useMemo(
     () => (filePath === null ? doc.name : baseName(filePath)).replace(/\.csx$/i, ""),
     [doc, filePath],
-  );
-
-  /**
-   * Commit the inline title edit (§39). In the shell a file that already exists
-   * is renamed in place — its version history moves with it — and the new name
-   * is written into the document. A document with no file yet (or the browser,
-   * which cannot rename) names itself through a save instead.
-   */
-  const renameFile = useCallback(
-    (name: string) => {
-      const clean = name.trim();
-      if (clean === "") return;
-      const commitName = () => {
-        doc.rename(clean);
-        editorRef.current?.refresh();
-      };
-      const realPath = realPathOf(filePathRef.current);
-      if (isTauri()) {
-        if (realPath === null) {
-          void pickSavePath(`${clean}.csx`, null)
-            .then((path) => {
-              if (path === null) return; // cancelled: keep the old name
-              commitName();
-              void doSave(path);
-            })
-            .catch((err) =>
-              toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`),
-            );
-          return;
-        }
-        void renameCircuitFile(realPath, siblingPath(realPath, `${clean}.csx`))
-          .then((next) => {
-            // Only after the filesystem rename succeeds: a refused rename must
-            // leave the document name unchanged (no half-renamed state).
-            commitName();
-            setFilePathNow(next);
-            diskConflictRef.current = false;
-            void recordWriteStat(next);
-            void doSave(next); // the file's own `name` field follows
-            return next;
-          })
-          .then((next) => toast(`Renamed to ${baseName(next)}`))
-          .catch((err) =>
-            toast(`Rename failed: ${err instanceof Error ? err.message : String(err)}`),
-          );
-        return;
-      }
-      // A browser cannot rename a file, so the new name is written into the
-      // file it already holds a handle for; only a first save asks where.
-      commitName();
-      void saveInBrowser(`${clean}.csx`, false).catch((err) =>
-        toast(`Save failed: ${err instanceof Error ? err.message : String(err)}`),
-      );
-    },
-    [doc, doSave, recordWriteStat, saveInBrowser, toast, setFilePathNow],
   );
 
   // ---- autosave: crash recovery + optional atomic file rewrite -------------
@@ -1533,6 +1136,10 @@ export default function App() {
       revision: () => docRef.current.revision,
       flush: () => flushAutosave(),
     });
+    return () => {
+      autosaveRef.current?.dispose();
+      autosaveRef.current = null;
+    };
   }, [stress, flushAutosave]);
 
   // Flush on blur — losing focus is a natural "done for now" point.
@@ -3110,37 +2717,7 @@ export default function App() {
         />
       )}
       <UpdateNudge enabled={updateCheckOn} />
-      {showHelp && (
-        <div
-          className="help-overlay"
-          role="dialog"
-          aria-label="Keyboard & mouse"
-          onClick={() => setShowHelp(false)}
-        >
-          <div className="help-card help-shortcuts" onClick={(e) => e.stopPropagation()}>
-            <div className="help-head">
-              <h2>Keyboard &amp; mouse</h2>
-              <button className="help-close" aria-label="Close" onClick={() => setShowHelp(false)}>
-                ×
-              </button>
-            </div>
-            <div className="help-sections">
-              {HELP_SECTIONS.map((s) => (
-                <section className="help-section" key={s.title}>
-                  <h3>{s.title}</h3>
-                  {s.rows.map(([k, v]) => (
-                    <div className="help-row" key={k}>
-                      <span className="help-key">{k}</span>
-                      <span className="help-desc">{v}</span>
-                    </div>
-                  ))}
-                </section>
-              ))}
-            </div>
-            <p className="help-dismiss">Esc or click outside to dismiss</p>
-          </div>
-        </div>
-      )}
+      <HelpOverlay open={showHelp} onClose={() => setShowHelp(false)} />
     </div>
   );
 }

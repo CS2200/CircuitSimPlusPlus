@@ -1,6 +1,6 @@
 import type { CircuitDocument } from "../model/document";
 import type { CsxCircuit, CsxComponent, CsxWire, Rotation } from "../model/csx";
-import { isFreeEndpoint, isJoinEndpoint, isPinEndpoint } from "../model/csx";
+import { isFreeEndpoint, isJoinEndpoint, isPinEndpoint, splitPinKey } from "../model/csx";
 import { deriveNets, type NetDerivation, type NetInfo } from "../model/nets";
 import type { SelectionModel } from "../model/selection";
 import type { Camera, ViewSize } from "../render/camera";
@@ -1829,7 +1829,7 @@ export class DocScene {
     const net = this.nets.nets[netId];
     if (net === undefined) return null;
     for (const key of net.pins) {
-      const cid = key.slice(0, key.indexOf(":"));
+      const [cid] = splitPinKey(key);
       const other = this.components.find((c) => c.id === cid);
       if (other?.type === "wiring.constant") {
         const v = other.attrs?.value;
@@ -3448,7 +3448,7 @@ function drawCard(renderer: Renderer, theme: Theme, pos: Vec2, lines: string[]):
 function netPinWidths(net: NetInfo, layouts: ReadonlyMap<string, CompLayout>): WarningPin[] {
   const out: WarningPin[] = [];
   for (const key of net.pins) {
-    const [compId, pin] = key.split(":");
+    const [compId, pin] = splitPinKey(key);
     const layoutPin = layouts.get(compId)?.pins.find((p) => p.name === pin);
     if (layoutPin !== undefined) {
       out.push({ compId, pin, bits: layoutPin.bitsize, kind: layoutPin.kind });
@@ -3465,7 +3465,7 @@ function inferNetBits(
   if (net === undefined) return { bits: null, conflict: [] };
   const sizes = new Set<number>();
   for (const key of net.pins) {
-    const [compId, pinName] = key.split(":");
+    const [compId, pinName] = splitPinKey(key);
     const pin = layouts.get(compId)?.pins.find((p) => p.name === pinName);
     if (pin !== undefined) sizes.add(pin.bitsize);
   }

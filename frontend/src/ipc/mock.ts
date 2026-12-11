@@ -48,7 +48,13 @@ import type {
   Watch,
   WireValue,
 } from "./types";
-import { isPinEndpoint, pinKey, type CsxCircuit, type CsxDocument } from "../model/csx";
+import {
+  isPinEndpoint,
+  pinKey,
+  splitPinKey,
+  type CsxCircuit,
+  type CsxDocument,
+} from "../model/csx";
 import { simulationRoot } from "../model/document";
 import { deriveNets, type NetDerivation } from "../model/nets";
 import { MOCK_DEMO_CIRCUIT, MOCK_DEMO_COMPS, MOCK_DEMO_WIRES } from "./mockDemoSpec";
@@ -359,8 +365,8 @@ export class MockCore implements CoreApi {
       const compIndex = new Map(circuit.components.map((c, i) => [c.id, i]));
       const pin_map: PinMapEntry[] = derivation.nets.flatMap((n) =>
         n.pins.flatMap((key) => {
-          const sep = key.indexOf(":");
-          const index = compIndex.get(key.slice(0, sep));
+          const [compId, pin] = splitPinKey(key);
+          const index = compIndex.get(compId);
           return index === undefined
             ? []
             : [
@@ -369,7 +375,7 @@ export class MockCore implements CoreApi {
                   instance: "",
                   circuit: circuit.name,
                   comp_id: index,
-                  pin: key.slice(sep + 1),
+                  pin,
                 },
               ];
         }),

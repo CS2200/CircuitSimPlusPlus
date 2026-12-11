@@ -120,12 +120,21 @@ test("closing with unsaved changes asks to save first — no after-the-fact reco
   await expect(page.locator(INDICATOR)).toContainText("Autosaved locally", { timeout: 15000 });
 
   const prompt = page.getByRole("dialog", { name: "Save your work" });
+  // Start the close guard without blocking; the decision comes from the dialog.
   const requestClose = (): Promise<void> =>
+    page.evaluate(() => {
+      const w = window as unknown as {
+        __circuitRequestClose?: () => Promise<boolean>;
+        __closePending?: Promise<boolean>;
+      };
+      w.__closePending = w.__circuitRequestClose?.() ?? Promise.resolve(true);
+    });
+  /** Wait for the guard to finish its save/discard work, not just hide the dialog. */
+  const closeSettled = (): Promise<boolean> =>
     page.evaluate(
-      () =>
-        void (
-          window as unknown as { __circuitRequestClose?: () => Promise<boolean> }
-        ).__circuitRequestClose?.(),
+      async () =>
+        (await (window as unknown as { __closePending?: Promise<boolean> }).__closePending) ??
+        false,
     );
 
   // Cancel: the window stays, and so does the work.
@@ -133,6 +142,7 @@ test("closing with unsaved changes asks to save first — no after-the-fact reco
   await expect(prompt).toBeVisible();
   await prompt.getByRole("button", { name: "Cancel" }).click();
   await expect(prompt).toHaveCount(0);
+  expect(await closeSettled()).toBe(false);
   expect((await doc(page)).circuits[0].components).toHaveLength(1);
 
   // "Don't save" is a decision, so the recovery copy goes with it: relaunching
@@ -140,6 +150,7 @@ test("closing with unsaved changes asks to save first — no after-the-fact reco
   await requestClose();
   await prompt.getByRole("button", { name: "Don't save" }).click();
   await expect(prompt).toHaveCount(0);
+  expect(await closeSettled()).toBe(true);
   await page.reload();
   await expect(page.getByRole("dialog", { name: RECOVERY_DIALOG })).toHaveCount(0);
 
@@ -150,6 +161,7 @@ test("closing with unsaved changes asks to save first — no after-the-fact reco
   await requestClose();
   await prompt.getByRole("button", { name: "Save", exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/\.csx$/);
+  expect(await closeSettled()).toBe(true);
   await expect(page.locator(INDICATOR)).toHaveText(/^Saved/);
   await page.reload();
   await expect(page.getByRole("dialog", { name: RECOVERY_DIALOG })).toHaveCount(0);

@@ -159,3 +159,11 @@ export function isFreeEndpoint(e: CsxEndpoint): e is CsxFreeEndpoint {
 export function pinKey(comp: string, pin: string): string {
   return `${comp}:${pin}`;
 }
+
+/** Split a [`pinKey`] back into its component id and pin name. Uses the last
+ *  colon so a hand-authored component id containing `:` still resolves; pin
+ *  names are registry names and never contain one. */
+export function splitPinKey(key: string): [comp: string, pin: string] {
+  const sep = key.lastIndexOf(":");
+  return sep < 0 ? [key, ""] : [key.slice(0, sep), key.slice(sep + 1)];
+}
