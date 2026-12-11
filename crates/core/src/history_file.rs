@@ -1866,9 +1866,6 @@ fn find_footer(bytes: &[u8]) -> Option<(Footer, u64)> {
             i -= 1;
             if bytes.get(i..i + 8) == Some(&TRAILER_MAGIC[..]) {
                 positions.push(i);
-                if positions.len() >= 8 {
-                    break;
-                }
             }
         }
     }

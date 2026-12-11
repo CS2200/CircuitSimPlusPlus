@@ -672,6 +672,9 @@ fn repair_self_joins(doc: &mut Document) -> Vec<LoadError> {
     let mut notices = Vec::new();
     for circuit in &mut doc.circuits {
         let name = circuit.name.clone();
+        // Read component positions while the wires are borrowed mutably; the
+        // two fields are disjoint.
+        let components = &circuit.components;
         for (idx, wire) in circuit.wires.iter_mut().enumerate() {
             let mut repaired_here = false;
             for end in [0usize, 1usize] {
@@ -683,11 +686,25 @@ fn repair_self_joins(doc: &mut Document) -> Vec<LoadError> {
                 if !self_join {
                     continue;
                 }
+                // Prefer this end's drawn point; an undrawn wire falls back to
+                // the OTHER endpoint's coordinate (a free stop, or the part's
+                // position), rather than teleporting the loose end to (0, 0).
                 let point = if end == 0 {
                     wire.points.first().copied()
                 } else {
                     wire.points.last().copied()
                 }
+                .or_else(|| {
+                    let other = if end == 0 { &wire.b } else { &wire.a };
+                    match other {
+                        Endpoint::Free(free) => Some(free.free),
+                        Endpoint::Pin(pin) => components
+                            .iter()
+                            .find(|c| c.id == pin.comp)
+                            .map(|c| [c.pos[0] as f64, c.pos[1] as f64]),
+                        Endpoint::Join(_) => None,
+                    }
+                })
                 .unwrap_or([0.0, 0.0]);
                 let replacement = Endpoint::Free(FreeEndpoint { free: point });
                 if end == 0 {
@@ -1919,6 +1936,28 @@ mod tests {
         let wire = &doc.circuits[0].wires[0];
         assert_eq!(wire.b, Endpoint::Free(FreeEndpoint { free: [3.0, 3.0] }));
         assert!(crate::netlist::build(&doc).is_ok());
+    }
+
+    #[test]
+    fn a_self_join_on_an_undrawn_wire_uses_the_other_end_not_the_origin() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus",
+            "version": 13,
+            "name": "loop",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } }
+            ], "wires": [
+                { "a": { "join": { "wire": 0, "segment": 0 } },
+                  "b": { "free": [4, 5] },
+                  "points": [] }
+            ]}]
+        }"#;
+        let (doc, _original, notices) =
+            load_document_for_editor(json.as_bytes()).expect("the editor opens the file");
+        assert!(!notices.is_empty());
+        let wire = &doc.circuits[0].wires[0];
+        assert_eq!(wire.a, Endpoint::Free(FreeEndpoint { free: [4.0, 5.0] }));
     }
 
     /// v2 → v3 migration: a v2 file's `settings.delayModel` and any
