@@ -263,7 +263,24 @@ Expect a macOS **universal** `.dmg` (Apple Silicon + Intel), a Windows NSIS `.ex
 (+ portable zip), Linux `.deb` / `.rpm` / `.AppImage`, and the static `csim`
 autograder CLI.
 
-5. Verify the update channel (exactly what the app calls):
+5. Update the Arch package (AUR [`circuitsimplusplus-bin`](https://aur.archlinux.org/packages/circuitsimplusplus-bin)), which wraps the new
+   AppImage:
+
+```bash
+# in the AUR checkout (ssh://aur@aur.archlinux.org/circuitsimplusplus-bin.git)
+# bump pkgver + the AppImage sha256, regenerate metadata, commit, push:
+makepkg --printsrcinfo > .SRCINFO
+git commit -am "upgpkg: circuitsimplusplus-bin <version>-1"
+git push origin master
+```
+
+The source line points at
+`https://github.com/CS2200/CircuitSimPlusPlus/releases/download/v<version>/CircuitSim++_<version>_amd64.AppImage`;
+`sha256sum` that exact asset. AUR accepts only the packaging files
+(`PKGBUILD`, `.SRCINFO`, `.desktop`, `LICENSE`) — do not commit the AppImage or
+the built `.pkg.tar.zst`.
+
+6. Verify the update channel (exactly what the app calls):
 
 ```bash
 curl -s https://api.github.com/repos/CS2200/CircuitSimPlusPlus/releases/latest | grep tag_name

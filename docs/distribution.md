@@ -176,6 +176,7 @@ publishes. Confirm the release has:
 - macOS `.dmg`
 - Windows NSIS `.exe` (+ the zip)
 - Linux `.deb` / `.rpm` / `.AppImage`
+- the Arch **AUR** package [`circuitsimplusplus-bin`](https://aur.archlinux.org/packages/circuitsimplusplus-bin) (built from that AppImage; updated separately after each release)
 
 **Why it succeeds now:** all three OSes are real hosted machines, each building
 natively (Xcode on macOS, NSIS on Windows, webkit2gtk on Linux) — exactly what

@@ -48,6 +48,7 @@ No Rust or Node needed — grab the latest build from the
 | Windows | `CircuitSim++_<version>_x64-setup.exe` | run the NSIS installer (or unzip `circuitsimpp-windows.zip` for a portable copy) |
 | Debian / Ubuntu | `CircuitSim++_<version>_amd64.deb` | `sudo apt install ./CircuitSim++_<version>_amd64.deb` |
 | Fedora / RHEL | `CircuitSim++-<version>-1.x86_64.rpm` | `sudo dnf install ./CircuitSim++-<version>-1.x86_64.rpm` |
+| Arch Linux | [`circuitsimplusplus-bin`](https://aur.archlinux.org/packages/circuitsimplusplus-bin) (AUR) | `yay -S circuitsimplusplus-bin` (or `paru -S`; the package wraps the AppImage and pulls `fuse2`) |
 | Any Linux, no install | `CircuitSim++_<version>_amd64.AppImage` | `chmod +x` it, then run it |
 | Headless autograder CLI | `csim` | static x86_64-musl binary — `chmod +x csim`, then run it |
 
