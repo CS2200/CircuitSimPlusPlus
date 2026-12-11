@@ -45,6 +45,9 @@ export default function SimBar({
   onToggleWave,
   onLocateError,
   errorWhere,
+  onLocateHalt,
+  onLocateShort,
+  onCommandError,
   repairs = null,
   onSaveRepairs,
   onKeepOriginalRepairs,
@@ -67,6 +70,12 @@ export default function SimBar({
   onLocateError?: (err: LoadError) => void;
   /** Human “where” for an error (part/pin + grid position), from the document. */
   errorWhere?: (err: LoadError) => string | null;
+  /** Click a fatal halt: open the root sheet and select the part it names. */
+  onLocateHalt?: () => void;
+  /** Click a short: select a wire carrying one of the contended nets. */
+  onLocateShort?: () => void;
+  /** Mirror transport-command failures into the App's unified problem list. */
+  onCommandError?: (message: string | null) => void;
   /** Repairs/drops the editor loader had to make on open/reload. */
   repairs?: readonly string[] | null;
   /** Write the repaired document (the student chose the cleaned copy). */
@@ -95,10 +104,16 @@ export default function SimBar({
     s.halted?.reason === "floating-read" ||
     s.halted?.reason === "stop";
 
-  const guard = (p: Promise<void>) => p.catch((e: unknown) => setCmdError(String(e)));
+  const guard = (p: Promise<void>) =>
+    p.catch((e: unknown) => {
+      const message = String(e);
+      setCmdError(message);
+      onCommandError?.(message);
+    });
 
   const withLoadedDoc = async (cmd: () => Promise<void>) => {
     setCmdError(null);
+    onCommandError?.(null);
     // Reloads when nothing is loaded *or* the editor changed since the last
     // load, so edits are never simulated against a stale snapshot.
     const ok = await ctl.resync(doc);
@@ -359,6 +374,7 @@ export default function SimBar({
               onClick={() => {
                 setDismissedBanner(bannerKey);
                 setCmdError(null);
+                onCommandError?.(null);
               }}
             >
               <CloseIcon />
@@ -400,6 +416,15 @@ export default function SimBar({
                 ⏸ {pauseLabel(s.halted.reason)} at cycle {s.halted.cycle} —{" "}
                 {haltMessage(s.halted.details)}. Step or run to continue.
               </span>
+            ) : onLocateHalt !== undefined ? (
+              <button
+                type="button"
+                className="sim-banner-link"
+                onClick={onLocateHalt}
+                title="Go to the part this halt names"
+              >
+                ⛔ Halted at cycle {s.halted.cycle} — {s.halted.reason}: {s.halted.details}
+              </button>
             ) : (
               <span>
                 ⛔ Halted at cycle {s.halted.cycle} — {s.halted.reason}: {s.halted.details}
@@ -419,7 +444,18 @@ export default function SimBar({
                   const where = errorWhere?.(e) ?? null;
                   return (
                     <li key={i}>
-                      <span className="sim-err-msg">{e.message}</span>
+                      {onLocateError !== undefined && locatable(e) ? (
+                        <button
+                          type="button"
+                          className="sim-err-msg sim-err-link"
+                          onClick={() => onLocateError(e)}
+                          title="Go to the part or wire this is about"
+                        >
+                          {e.message}
+                        </button>
+                      ) : (
+                        <span className="sim-err-msg">{e.message}</span>
+                      )}
                       {e.circuit !== "" && <span className="sim-err-where"> on “{e.circuit}”</span>}
                       {where !== null && <span className="sim-err-where"> — {where}</span>}
                       {onLocateError !== undefined && locatable(e) && (
@@ -440,14 +476,28 @@ export default function SimBar({
             </div>
           )}
           {cmdError !== null && <span>⛔ {cmdError}</span>}
-          {s.contendedNets.size > 0 && (
-            <span className="sim-short" data-short-nets={s.contendedNets.size}>
-              ⚠ You&apos;ve got a short — {s.contendedNets.size} net
-              {s.contendedNets.size === 1 ? "" : "s"} driven both 1 (high) and 0 (low) at once, so
-              the value there is unknown (X). Two enabled drivers are fighting: the wire is
-              highlighted in red.
-            </span>
-          )}
+          {s.contendedNets.size > 0 &&
+            (onLocateShort !== undefined ? (
+              <button
+                type="button"
+                className="sim-short sim-banner-link"
+                data-short-nets={s.contendedNets.size}
+                onClick={onLocateShort}
+                title="Go to a wire on the shorted net"
+              >
+                ⚠ You&apos;ve got a short — {s.contendedNets.size} net
+                {s.contendedNets.size === 1 ? "" : "s"} driven both 1 (high) and 0 (low) at once, so
+                the value there is unknown (X). Two enabled drivers are fighting: the wire is
+                highlighted in red.
+              </button>
+            ) : (
+              <span className="sim-short" data-short-nets={s.contendedNets.size}>
+                ⚠ You&apos;ve got a short — {s.contendedNets.size} net
+                {s.contendedNets.size === 1 ? "" : "s"} driven both 1 (high) and 0 (low) at once, so
+                the value there is unknown (X). Two enabled drivers are fighting: the wire is
+                highlighted in red.
+              </span>
+            ))}
         </div>
       )}
       {watchOpen && (

@@ -94,7 +94,18 @@ export default function ProblemsPanel({
                   return (
                     <li key={`w${i}`} className="recovery-row problem-warning">
                       <span className="recovery-meta">
-                        <strong>⚠ {warning.message}</strong>
+                        {onLocateWarning !== undefined ? (
+                          <button
+                            type="button"
+                            className="problem-link"
+                            onClick={() => onLocateWarning(warning)}
+                            title="Go to this warning"
+                          >
+                            ⚠ {warning.message}
+                          </button>
+                        ) : (
+                          <strong>⚠ {warning.message}</strong>
+                        )}
                         <span className="settings-hint">
                           warning
                           {sheetName !== undefined ? ` · on “${sheetName}”` : ""}
@@ -136,18 +147,35 @@ export default function ProblemsPanel({
               <ul className="recovery-list">
                 {errors.map((err, i) => {
                   const where = loadErrorWhere(doc, err);
+                  const canLocate =
+                    err.wire_idx !== undefined ||
+                    err.comp_id !== undefined ||
+                    /component '[^']+'/.test(err.message);
                   return (
                     <li key={i} className="recovery-row">
                       <span className="recovery-meta">
-                        <strong>{err.message}</strong>
+                        {canLocate ? (
+                          <button
+                            type="button"
+                            className="problem-link"
+                            onClick={() => onLocate(err)}
+                            title="Go to this error"
+                          >
+                            {err.message}
+                          </button>
+                        ) : (
+                          <strong>{err.message}</strong>
+                        )}
                         <span className="settings-hint">
                           {err.circuit !== "" ? `on “${err.circuit}”` : "document"}
                           {where !== null ? ` · ${where}` : ""}
                         </span>
                       </span>
-                      <span className="recovery-actions">
-                        <button onClick={() => onLocate(err)}>Go</button>
-                      </span>
+                      {canLocate && (
+                        <span className="recovery-actions">
+                          <button onClick={() => onLocate(err)}>Go</button>
+                        </span>
+                      )}
                     </li>
                   );
                 })}

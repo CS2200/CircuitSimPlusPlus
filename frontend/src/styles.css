@@ -1733,6 +1733,33 @@ input[type="number"] {
   font-weight: 600;
 }
 
+/* Banner text that is itself a jump target: clicking the message goes there. */
+.sim-banner-link,
+.sim-err-link {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sim-banner-link:hover,
+.sim-err-link:hover {
+  text-decoration: underline;
+}
+
+.sim-err-link {
+  display: inline;
+  font-weight: 600;
+}
+
 /* Paused at a breakpoint (UI_OVERHAUL §90): the run stopped, but nothing is
  * wrong — amber like the contention markers rather than the halt red. */
 .sim-banner.breakpoint,
@@ -3517,18 +3544,27 @@ body.resizing-panel * {
   font-variant-numeric: tabular-nums;
 }
 
-/* A quiet, always-visible warning summary; click opens the full list. */
-.statusbar-warnings {
+/* Quiet, always-visible problem summaries; click opens the full list. */
+.statusbar-warnings,
+.statusbar-errors {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--warning);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.statusbar-warnings:hover {
+.statusbar-warnings {
+  color: var(--warning);
+}
+
+.statusbar-errors {
+  color: var(--danger);
+}
+
+.statusbar-warnings:hover,
+.statusbar-errors:hover {
   text-decoration: underline;
 }
 
@@ -4205,6 +4241,25 @@ body.resizing-panel * {
 .problem-warning .recovery-meta strong {
   overflow: visible;
   white-space: normal;
+}
+
+/* A problem's message is itself the "take me there" target. */
+.problem-link {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow: visible;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.problem-link:hover {
+  text-decoration: underline;
 }
 
 /* ---- memory contents dialog (UI_OVERHAUL §11) ---- */

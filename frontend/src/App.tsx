@@ -385,6 +385,8 @@ export default function App() {
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [problems, setProblems] = useState<LoadError[]>([]);
   const [problemsChecking, setProblemsChecking] = useState(false);
+  /** Last transport command error (Surfaced in SimBar and the unified list). */
+  const [commandError, setCommandError] = useState<string | null>(null);
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -604,6 +606,16 @@ export default function App() {
   /** The sheet that just appeared — drives its slide-in animation (§60). */
   const [enteringSheet, setEnteringSheet] = useState<number | null>(null);
   const simVersion = useSyncExternalStore(sim.store.subscribe, () => sim.store.getVersion());
+  /**
+   * Load/validation errors the engine currently reports. Same source the sim
+   * banner uses, so the status-bar error count cannot disagree with it. Wrapped
+   * in `simVersion` because the store mutates its state in place.
+   */
+  const liveLoadErrors = useMemo(() => {
+    const raw = sim.store.loadErrors;
+    return raw.length > 0 ? mergeTunnelLoadErrors(raw, doc) : raw;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the store
+  }, [doc, sim.store.loadErrors, simVersion]);
 
   // Current sheet name (safe while a doc/sheet swap is mid-render).
   const sheetName = doc.circuits[sheet]?.name;
@@ -620,6 +632,64 @@ export default function App() {
   // The simulation's top level (mirrors the engine): it can never be instantiated
   // as a subcircuit, so the palette and the Inspector's target picker exclude it.
   const rootCircuit = simulationRoot(doc.circuits);
+  const rootCircuitName = doc.circuit(rootCircuit).name;
+
+  /**
+   * Errors from the running engine that are not document-load errors: a fatal
+   * halt and every currently-contended net. They carry the cycle and (when the
+   * engine names one) the part/wire, so the unified Problems view can take the
+   * student straight there.
+   */
+  const runtimeErrors = useMemo(() => {
+    const out: LoadError[] = [];
+    const s = sim.store;
+    const h = s.halted;
+    const paused =
+      h !== null &&
+      (h.reason === "breakpoint" || h.reason === "floating-read" || h.reason === "stop");
+    if (h !== null && !paused) {
+      const comp = sim.haltHighlight();
+      const message = h.details.replace(/^comp \d+ pin "[^"]*":\s*/, "");
+      out.push({
+        kind: "other",
+        message: `Halted at cycle ${h.cycle} — ${h.reason}: ${message}`,
+        circuit: rootCircuitName,
+        ...(comp !== null && { comp_id: comp }),
+      });
+    }
+    const wires = s.netToWires;
+    for (const net of s.contendedNets) {
+      const wire = wires?.get(net)?.[0];
+      out.push({
+        kind: "other",
+        message: `Short circuit at cycle ${s.cycle} — a net is driven both 1 (high) and 0 (low)`,
+        circuit: rootCircuitName,
+        ...(wire !== undefined && { wire_idx: wire }),
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the store
+  }, [rootCircuitName, sim, simVersion]);
+
+  const commandErrors = useMemo<LoadError[]>(
+    () => (commandError === null ? [] : [{ kind: "other", message: commandError, circuit: "" }]),
+    [commandError],
+  );
+
+  /**
+   * One list for the status badge and the Problems panel: live load errors,
+   * runtime faults, command failures, and the last explicit Check Circuit
+   * result. Deduped because a load error can appear in both live engine state
+   * and a validation run.
+   */
+  const allErrors = useMemo(() => {
+    const byKey = new Map<string, LoadError>();
+    for (const e of [...liveLoadErrors, ...runtimeErrors, ...commandErrors, ...problems]) {
+      const key = `${e.circuit}|${e.kind}|${e.comp_id ?? ""}|${e.wire_idx ?? ""}|${e.message}`;
+      if (!byKey.has(key)) byKey.set(key, e);
+    }
+    return [...byKey.values()];
+  }, [liveLoadErrors, runtimeErrors, commandErrors, problems]);
 
   // Palette rail groups (UI_OVERHAUL §8): Subcircuits only exists while the
   // document has more than one circuit; if the active group disappears the
@@ -2170,6 +2240,28 @@ export default function App() {
   /** The banner's human “where”: sheet + part/pin + grid position. */
   const errorWhere = useCallback((err: LoadError) => loadErrorWhere(doc, err), [doc]);
 
+  /** Click a runtime halt banner: open the root sheet and select the culprit. */
+  const locateRuntimeHalt = useCallback(() => {
+    const comp = sim.haltHighlight();
+    if (comp === null) {
+      switchSheet(rootCircuit);
+      return;
+    }
+    locateLoadError({ kind: "other", message: "", circuit: rootCircuitName, comp_id: comp });
+  }, [locateLoadError, rootCircuit, rootCircuitName, sim, switchSheet]);
+
+  /** Click a short banner: at least land on a wire carrying the contended net. */
+  const locateRuntimeShort = useCallback(() => {
+    for (const net of sim.store.contendedNets) {
+      const wire = sim.store.netToWires?.get(net)?.[0];
+      if (wire !== undefined) {
+        locateLoadError({ kind: "other", message: "", circuit: rootCircuitName, wire_idx: wire });
+        return;
+      }
+    }
+    switchSheet(rootCircuit);
+  }, [locateLoadError, rootCircuit, rootCircuitName, sim, switchSheet]);
+
   /**
    * Check Circuit: validate the live document without loading it into the
    * engine, so a running simulation is never reset just to look for problems.
@@ -2842,6 +2934,9 @@ export default function App() {
               onToggleWave={() => (waveOpen ? setWaveOpen(false) : void openWaveform())}
               onLocateError={locateLoadError}
               errorWhere={errorWhere}
+              onLocateHalt={locateRuntimeHalt}
+              onLocateShort={locateRuntimeShort}
+              onCommandError={setCommandError}
               repairs={pendingRepairs?.messages ?? null}
               onSaveRepairs={() => void saveNow(false)}
               onKeepOriginalRepairs={() => void keepOriginalRepairs()}
@@ -3333,6 +3428,23 @@ export default function App() {
             ⚠ {status.warnings.length} warning{status.warnings.length === 1 ? "" : "s"}
           </button>
         )}
+        {allErrors.length > 0 && (
+          <button
+            type="button"
+            className="statusbar-errors"
+            data-error-count={allErrors.length}
+            aria-label={`Review ${allErrors.length} error${allErrors.length === 1 ? "" : "s"}`}
+            title={
+              allErrors
+                .slice(0, 6)
+                .map((e) => `• ${e.message}`)
+                .join("\n") + (allErrors.length > 6 ? `\n… and ${allErrors.length - 6} more` : "")
+            }
+            onClick={() => void checkCircuit()}
+          >
+            ⛔ {allErrors.length} error{allErrors.length === 1 ? "" : "s"}
+          </button>
+        )}
         {status?.cursor && (
           <span className="statusbar-coords" title="Pointer position, in grid units">
             {status.cursor.x.toFixed(1)}, {status.cursor.y.toFixed(1)}
@@ -3446,7 +3558,7 @@ export default function App() {
       <ProblemsPanel
         open={problemsOpen}
         doc={doc}
-        errors={problems}
+        errors={allErrors}
         warnings={status?.warnings ?? []}
         sheetName={sheetName}
         checking={problemsChecking}

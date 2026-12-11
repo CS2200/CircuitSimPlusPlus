@@ -36,6 +36,12 @@ stand in for a changelog.
 - **Copper can be deliberately unused.** A wire with free space at both ends —
   and only that wire — is drawn in the neutral disconnected grey. A definite 0
   stays a signal, in a grey warmed slightly toward green.
+- **All errors share one status-bar badge and one problems view.** The bottom
+  bar shows `⛔ N errors` beside the warning count, covering live load errors,
+  fatal runtime halts (with their cycle), shorted nets, command failures, and
+  the last Check Circuit result. Clicking it opens the Circuit problems panel,
+  where messages in both the panel and the popup banner are jump targets that
+  open the sheet and select the part, pin, or wire the problem names.
 - **Convert a wire's net to a named tunnel group.** Select a wire, choose
   **Convert to Tunnels**, and name the net. Every pin (and dangling end) on that
   electrical net gets a tunnel port with a short local lead, the plain copper is

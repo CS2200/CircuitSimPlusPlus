@@ -139,6 +139,19 @@ test("a load error clears once fixed, and the banner can be dismissed", async ({
   const banner = page.locator(".sim-banner");
   await expect(banner).toContainText("Load failed");
 
+  // The same error is in the status bar, and its message is a jump target.
+  const errorChip = page.locator(".statusbar-errors");
+  await expect(errorChip).toContainText("1 error");
+  await banner.locator(".sim-err-link").click();
+  await expect(page.getByPlaceholder("(unnamed)")).toBeFocused();
+
+  // The chip opens the unified problems view; clicking a message navigates.
+  await errorChip.click();
+  const panel = page.getByRole("dialog", { name: "Circuit problems" });
+  await expect(panel).toContainText("Blocking problems");
+  await panel.locator(".problem-link").first().click();
+  await expect(panel).not.toBeVisible();
+
   // Dismiss hides it…
   await banner.getByRole("button", { name: "Dismiss" }).click();
   await expect(banner).toHaveCount(0);
