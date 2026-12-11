@@ -10,16 +10,28 @@ import { BUBBLE_R, TAG_H, TAG_TIP, gateShape, tunnelTagBox, tunnelTagTextAt } fr
 describe("power / ground glyphs", () => {
   it("draws a shaped body for each, inside the rect", () => {
     for (const type of ["wiring.power", "wiring.ground"]) {
-      const shape = gateShape(type, 0, 0, 3, 2);
+      const shape = gateShape(type, 0, 0, 2, 3);
       expect(shape).not.toBeNull();
       expect(shape!.body.length).toBeGreaterThan(2);
       for (const cmd of shape!.body) {
         if (cmd.t === "Z") continue;
         expect(cmd.x).toBeGreaterThanOrEqual(0);
-        expect(cmd.x).toBeLessThanOrEqual(3);
+        expect(cmd.x).toBeLessThanOrEqual(2);
         expect(cmd.y).toBeGreaterThanOrEqual(0);
-        expect(cmd.y).toBeLessThanOrEqual(2);
+        expect(cmd.y).toBeLessThanOrEqual(3);
       }
+    }
+  });
+
+  it("draws a resistor zigzag inside its body rect", () => {
+    const shape = gateShape("wiring.resistor", 0, 0, 4, 2);
+    expect(shape).not.toBeNull();
+    for (const cmd of shape!.body) {
+      if (cmd.t === "Z") continue;
+      expect(cmd.x).toBeGreaterThanOrEqual(0);
+      expect(cmd.x).toBeLessThanOrEqual(4);
+      expect(cmd.y).toBeGreaterThanOrEqual(0);
+      expect(cmd.y).toBeLessThanOrEqual(2);
     }
   });
 

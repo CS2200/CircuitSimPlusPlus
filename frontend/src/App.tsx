@@ -194,6 +194,8 @@ function initDoc(d: CircuitDocument): CircuitDocument {
   // every pin end against the current layout once, here — silently, before the
   // document is adopted, so it reads as neither an edit nor unsaved work.
   d.normalizePinEnds();
+  d.normalizeWireGrid();
+  d.normalizeJunctionVertices();
   return d;
 }
 

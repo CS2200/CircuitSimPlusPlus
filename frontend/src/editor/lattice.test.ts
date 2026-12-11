@@ -48,6 +48,7 @@ const TYPES = [
   "wiring.power",
   "wiring.probe",
   "wiring.reset",
+  "wiring.resistor",
   "wiring.splitter",
   "wiring.transistor",
 ];

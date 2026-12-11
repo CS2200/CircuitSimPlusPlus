@@ -99,7 +99,11 @@ A bus value is `{ "v": "1fa3", "x": "0000", "z": "0000" }` — hex masks, MSB-fi
 | `sim_set_watch`            | `{ watch: Watch[] }`                                   | install stop conditions (**v1.6**); an empty array clears them                                                                                                                                                                                                                                                                       |
 | `resume`                   | `{ path: string }`                                     | —                                                                                                                                                                                                                                                                                                                                    |
 
-`LoadResult` = `{ ok, errors: LoadError[], net_map: NetMapEntry[], named: NamedComponent[] }`.
+`LoadResult` = `{ ok, errors: LoadError[], net_map: NetMapEntry[], pin_map: PinMapEntry[], named: NamedComponent[] }`.
+`PinMapEntry` = `{ net, instance, circuit, comp_id, pin }` — **v1.8:** every pin's net, including
+open pins that no wire touches, so the canvas can preview a live value before the pin is wired.
+`comp_id` is the document-order index within `circuit`, and `instance` uses the same path as
+`NetMapEntry`.
 `NetMapEntry` = `{ net, instance, circuit, wires }` — **v1.4:** one entry per
 _(instance path, circuit, net)_. `wires` index into `circuit`'s own `wires` array, and `instance`
 is the instance path (`""` at the root, `"c0"` / `"c0/c3"` when nested). The pair is the key: the

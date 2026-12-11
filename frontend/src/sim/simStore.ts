@@ -41,6 +41,8 @@ export class SimStore {
    * and never a definition's (which has no values).
    */
   wireToNetByInstance: ReadonlyMap<string, ReadonlyMap<WireIdx, NetId>> = new Map();
+  /** Per-instance `${compId}:${pin}` → engine net, open pins included. */
+  pinToNetByInstance: ReadonlyMap<string, ReadonlyMap<string, NetId>> = new Map();
   /** Engine net → document wire indices (U7 pulses; built in onLoaded). */
   netToWires: ReadonlyMap<NetId, WireIdx[]> | null = null;
   named: readonly NamedComponent[] = [];
@@ -118,8 +120,13 @@ export class SimStore {
    * netValues — the initial full-state batch arrives DURING loadCircuit
    * (before the result), so clearing belongs to the load path's reset().
    */
-  onLoaded(wireToNetByInstance: Map<string, Map<WireIdx, NetId>>, named: NamedComponent[]): void {
+  onLoaded(
+    wireToNetByInstance: Map<string, Map<WireIdx, NetId>>,
+    named: NamedComponent[],
+    pinToNetByInstance: Map<string, Map<string, NetId>> = new Map(),
+  ): void {
     this.wireToNetByInstance = wireToNetByInstance;
+    this.pinToNetByInstance = pinToNetByInstance;
     // The root sheet keeps the flat map the rest of the UI (waveform, pulses)
     // already keys on.
     this.wireToNet = wireToNetByInstance.get("") ?? new Map();
@@ -223,6 +230,7 @@ export class SimStore {
     this.lastChanged = [];
     this.wireToNet = null;
     this.wireToNetByInstance = new Map();
+    this.pinToNetByInstance = new Map();
     this.netToWires = null;
     this.named = [];
     this.loadErrors = [];

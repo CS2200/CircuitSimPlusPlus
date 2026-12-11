@@ -78,8 +78,8 @@ describe("routeLeg — escape/entry stubs", () => {
     expect(routeLeg(P(9, 3), { dir: "E", body: bodyA }, P(2, 3), ends)).toEqual([
       P(9, 3),
       P(10, 3),
-      P(10, 1.5),
-      P(3, 1.5),
+      P(10, 1),
+      P(3, 1),
       P(3, 3),
       P(2, 3),
     ]);

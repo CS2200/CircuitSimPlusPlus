@@ -537,6 +537,87 @@ export class CircuitDocument {
   }
 
   /**
+   * Rotate a multi-part selection as a GROUP: every selected body turns about
+   * the group pivot and moves with it, and wires wholly inside the selection
+   * turn too. That is what makes "rotate the block" behave like turning the
+   * paper, instead of spinning each symbol in place and re-routing around it.
+   *
+   * `sizes` is the editor's unrotated body size per component (needed to place
+   * the rotated rect around the turned centre). Parts outside the selection,
+   * and wires with only one selected end, are re-anchored/re-routed exactly as
+   * a single-part rotation does.
+   */
+  rotateGroup(
+    circuitIdx: number,
+    ids: ReadonlySet<string>,
+    pivot: { x: number; y: number },
+    sizes: ReadonlyMap<string, { w: number; h: number }>,
+    ccw = false,
+  ): void {
+    if (ids.size === 0) return;
+    const c = this.circuit(circuitIdx);
+    const map = ccw ? prevRot : nextRot;
+    const turn = (p: { x: number; y: number }): { x: number; y: number } =>
+      ccw
+        ? { x: pivot.x - (p.y - pivot.y), y: pivot.y + (p.x - pivot.x) }
+        : { x: pivot.x + (p.y - pivot.y), y: pivot.y - (p.x - pivot.x) };
+    const isTurned = (rot: CsxComponent["rot"]): boolean => rot === "N" || rot === "S";
+    const components = c.components.map((comp) => {
+      if (!ids.has(comp.id)) return comp;
+      const newRot = map(comp.rot);
+      const size = sizes.get(comp.id);
+      if (size === undefined) return { ...comp, rot: newRot };
+      const oldTurned = isTurned(comp.rot ?? "E");
+      const oldW = oldTurned ? size.h : size.w;
+      const oldH = oldTurned ? size.w : size.h;
+      const center = turn({ x: comp.pos[0] + oldW / 2, y: comp.pos[1] + oldH / 2 });
+      const newTurned = isTurned(newRot);
+      const newW = newTurned ? size.h : size.w;
+      const newH = newTurned ? size.w : size.h;
+      return {
+        ...comp,
+        rot: newRot,
+        pos: [Math.round(center.x - newW / 2), Math.round(center.y - newH / 2)] as [number, number],
+      };
+    });
+    const byId = new Map(components.map((x) => [x.id, x]));
+    const updated: CsxCircuit = { ...c, components };
+    const updatedCircuits = this.data.circuits.map((cc, i) => (i === circuitIdx ? updated : cc));
+    const internal = new Set<number>();
+    let wires = c.wires.map((w, i) => {
+      // A wire between two selected pins turns with the block; its own
+      // polyline and planted bends rotate rigidly.
+      const bothSelected =
+        isPinEndpoint(w.a) && isPinEndpoint(w.b) && ids.has(w.a.comp) && ids.has(w.b.comp);
+      if (!bothSelected) return w;
+      internal.add(i);
+      const points = w.points.map((p) => {
+        const q = turn({ x: p[0], y: p[1] });
+        return [q.x, q.y] as [number, number];
+      });
+      const midpoints = w.midpoints?.map((p) => {
+        const q = turn({ x: p[0], y: p[1] });
+        return [q.x, q.y] as [number, number];
+      });
+      return { ...w, points, ...(midpoints !== undefined && { midpoints }) };
+    });
+    if (internal.size > 0) {
+      // Body rects round back onto the grid after the turn, so a rigidly
+      // rotated endpoint can be a fraction away from the pin it names. Re-seat
+      // those endpoints against the FINAL pin geometry, keeping the polyline.
+      if (this.pinGeometry !== undefined) {
+        const geom = this.pinGeometry;
+        const resolve = (comp: CsxComponent, pin: string) => geom(comp, pin, updatedCircuits);
+        wires = wires.map((w, i) => (internal.has(i) ? followWire(w, ids, byId, resolve) : w));
+      }
+      wires = repairJunctionGeometry(wires);
+    }
+    wires = this.followWithReroute(wires, ids, byId, updated, updatedCircuits, internal);
+    const label = `rotate ${ids.size} components`;
+    this.exec(label, undefined, this.replaceCircuit(circuitIdx, { ...c, components, wires }));
+  }
+
+  /**
    * Point a set of components at an ABSOLUTE facing (arrow keys, §22): the
    * arrow that matches the direction makes the part face that way, whatever it
    * faced before. No-op when they already face that way.
@@ -620,6 +701,8 @@ export class CircuitDocument {
     byId: ReadonlyMap<string, CsxComponent>,
     circuit: CsxCircuit,
     circuits: readonly CsxCircuit[],
+    /** Wires already transformed rigidly (a group rotation); leave them alone. */
+    skip: ReadonlySet<number> = new Set(),
   ): CsxWire[] {
     const geom = this.pinGeometry;
     const reroute = this.rerouteWire;
@@ -627,6 +710,7 @@ export class CircuitDocument {
     const resolve = (comp: CsxComponent, pin: string) => geom(comp, pin, circuits);
     const moved: number[] = [];
     let next = wires.map((w, i) => {
+      if (skip.has(i)) return w;
       const glued =
         (isPinEndpoint(w.a) && ids.has(w.a.comp)) || (isPinEndpoint(w.b) && ids.has(w.b.comp));
       if (glued && reroute !== undefined) {
@@ -656,6 +740,66 @@ export class CircuitDocument {
    * `replaceCircuits` rather than `exec`: the loaded document has no history yet
    * and must not read as unsaved.
    */
+  /**
+   * Load-time healing for wire geometry: wires are drawn on the whole grid, so
+   * free endpoints and interior bends written by an older build (which allowed
+   * half steps) are rounded onto it. Pin endpoints are left to
+   * [`normalizePinEnds`], which knows their exact lattice positions.
+   */
+  normalizeWireGrid(): void {
+    const roundPoint = (p: [number, number]): [number, number] => [
+      Math.round(p[0]),
+      Math.round(p[1]),
+    ];
+    let changed = false;
+    const circuits = this.data.circuits.map((c) => {
+      let circuitChanged = false;
+      const wires = c.wires.map((w) => {
+        const last = w.points.length - 1;
+        let wireChanged = false;
+        const points = w.points.map((p, i) => {
+          const atPin = (i === 0 && isPinEndpoint(w.a)) || (i === last && isPinEndpoint(w.b));
+          if (atPin) return p;
+          const q = roundPoint(p);
+          if (q[0] !== p[0] || q[1] !== p[1]) wireChanged = true;
+          return q;
+        });
+        let midpoints = w.midpoints;
+        if (midpoints !== undefined) {
+          const rounded = midpoints.map(roundPoint);
+          if (rounded.some((p, i) => p[0] !== midpoints![i][0] || p[1] !== midpoints![i][1])) {
+            wireChanged = true;
+            midpoints = rounded;
+          }
+        }
+        if (!wireChanged) return w;
+        circuitChanged = true;
+        return { ...w, points, ...(midpoints !== undefined && { midpoints }) };
+      });
+      if (!circuitChanged) return c;
+      changed = true;
+      return { ...c, wires };
+    });
+    if (changed) this.replaceCircuits(circuits);
+  }
+
+  /**
+   * Load-time healing for segment picking: a junction that meets a parent in
+   * the middle of a drawn segment gets that meeting point as a real vertex.
+   * Then selecting a piece of the parent stops at the branch, instead of
+   * spanning across it. Geometry only — no wire is split, no net changes.
+   */
+  normalizeJunctionVertices(): void {
+    let changed = false;
+    const circuits = this.data.circuits.map((c) => {
+      const wires = insertJunctionVertices(c.wires);
+      if (wires === c.wires) return c;
+      changed = true;
+      return { ...c, wires };
+    });
+    if (changed) this.replaceCircuits(circuits);
+  }
+
   normalizePinEnds(): void {
     if (this.pinGeometry === undefined) return;
     let changed = false;
@@ -1188,12 +1332,15 @@ export class CircuitDocument {
   addWire(circuitIdx: number, w: WireInit, coalesceKey?: string): number {
     const c = this.circuit(circuitIdx);
     validateWire(c, w, c.wires.length);
+    // A branch landing mid-segment becomes a vertex on its parent immediately,
+    // so a later second-click selection can take the piece on either side.
+    const withNew = [...c.wires, w] as CsxWire[];
     this.exec(
       "add wire",
       coalesceKey,
       this.replaceCircuit(circuitIdx, {
         ...c,
-        wires: [...c.wires, w],
+        wires: insertJunctionVertices(withNew),
       }),
     );
     return c.wires.length;
@@ -2146,6 +2293,115 @@ function nearestOnSegment(
   let t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / lenSq;
   t = Math.max(0, Math.min(1, t));
   return [a[0] + t * abx, a[1] + t * aby];
+}
+
+/** Closest point on a polyline, with the segment index and parameter. */
+function closestOnPolyline(
+  points: readonly [number, number][],
+  p: [number, number],
+): { seg: number; t: number; point: [number, number] } | null {
+  if (points.length < 2) return null;
+  let best: { seg: number; t: number; point: [number, number]; d: number } | null = null;
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const len2 = abx * abx + aby * aby;
+    const t = len2 === 0 ? 0 : ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2;
+    const clamped = Math.max(0, Math.min(1, t));
+    const q: [number, number] = [a[0] + abx * clamped, a[1] + aby * clamped];
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (best === null || d < best.d) best = { seg: i, t: clamped, point: q, d };
+  }
+  return best;
+}
+
+/**
+ * Make every junction meeting point a vertex on its parent polyline. Pure
+ * geometry: the parent keeps its endpoints and net, but a later segment pick
+ * (second click) can stop at the branch/intersection rather than spanning it.
+ */
+export function insertJunctionVertices(wires: readonly CsxWire[]): CsxWire[] {
+  type JoinRef = { child: number; end: "a" | "b"; at: [number, number] };
+  const joinsByParent = new Map<number, JoinRef[]>();
+  wires.forEach((w, child) => {
+    for (const end of ["a", "b"] as const) {
+      const ep = w[end];
+      if (!isJoinEndpoint(ep)) continue;
+      const at = end === "a" ? w.points[0] : w.points[w.points.length - 1];
+      if (at === undefined) continue;
+      const list = joinsByParent.get(ep.join.wire) ?? [];
+      list.push({ child, end, at: [at[0], at[1]] });
+      joinsByParent.set(ep.join.wire, list);
+    }
+  });
+  if (joinsByParent.size === 0) return wires as CsxWire[];
+
+  let changed = false;
+  const out = wires.slice();
+  for (const [parentIdx, joins] of joinsByParent) {
+    const parent = out[parentIdx];
+    if (parent === undefined || parent.points.length < 2) continue;
+    const inserts = new Map<number, { t: number; point: [number, number] }[]>();
+    for (const join of joins) {
+      const at = join.at;
+      const existing = parent.points.some(
+        (p) => Math.abs(p[0] - at[0]) < 1e-9 && Math.abs(p[1] - at[1]) < 1e-9,
+      );
+      if (existing) continue;
+      const near = closestOnPolyline(parent.points, at);
+      if (near === null) continue;
+      const list = inserts.get(near.seg) ?? [];
+      if (!list.some((x) => x.point[0] === near.point[0] && x.point[1] === near.point[1])) {
+        list.push({ t: near.t, point: near.point });
+      }
+      inserts.set(near.seg, list);
+    }
+    if (inserts.size === 0) continue;
+    const points: [number, number][] = [];
+    for (let i = 0; i < parent.points.length; i++) {
+      points.push([parent.points[i][0], parent.points[i][1]]);
+      const list = inserts.get(i);
+      if (list === undefined) continue;
+      list.sort((x, y) => x.t - y.t);
+      for (const insert of list) {
+        const last = points[points.length - 1];
+        if (
+          Math.abs(last[0] - insert.point[0]) < 1e-9 &&
+          Math.abs(last[1] - insert.point[1]) < 1e-9
+        )
+          continue;
+        points.push([insert.point[0], insert.point[1]]);
+      }
+    }
+    out[parentIdx] = { ...parent, points };
+    changed = true;
+  }
+  if (!changed) return wires as CsxWire[];
+
+  // Re-seat every join's segment index against the new vertices.
+  for (let i = 0; i < out.length; i++) {
+    const w = out[i];
+    let next: CsxWire | null = null;
+    for (const end of ["a", "b"] as const) {
+      const base: CsxWire = next ?? w;
+      const ep: CsxEndpoint = base[end];
+      if (!isJoinEndpoint(ep)) continue;
+      const parent = out[ep.join.wire];
+      if (parent === undefined) continue;
+      const at = end === "a" ? base.points[0] : base.points[base.points.length - 1];
+      if (at === undefined) continue;
+      const near = closestOnPolyline(parent.points, [at[0], at[1]]);
+      if (near === null || near.seg === ep.join.segment) continue;
+      next = {
+        ...base,
+        [end]: { join: { wire: ep.join.wire, segment: near.seg } },
+      };
+    }
+    if (next !== null) out[i] = next;
+  }
+  return out;
 }
 
 /** Re-seat every junction after a parent wire changed shape; identity when clean. */

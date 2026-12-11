@@ -27,13 +27,13 @@
 //! subcircuit sheet opened *as a specific instance* resolves to that instance's
 //! nets — not the definition's, and not another instance's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
 
 use crate::api::{
     CircuitName, CompId, LoadError, LoadErrorKind, NamedComponent, NamedKind, NetId, NetMapEntry,
-    WireIdx,
+    PinMapEntry, WireIdx,
 };
 use crate::components::{self, PinDir, PinSig};
 use crate::format::{Circuit, Document, Endpoint};
@@ -197,6 +197,8 @@ pub struct Netlist {
     pub named_flat: Vec<CompId>,
     /// Root-circuit wire segments per net, for UI net highlighting.
     pub net_map: Vec<NetMapEntry>,
+    /// Every pin's net in every expansion, open pins included (UI pin previews).
+    pub pin_map: Vec<PinMapEntry>,
     /// Labelled wires (`Wire::name`, the new tool's **tunnel**), instance-qualified
     /// like [`Netlist::named`] — `"Opcode"` at the root, `"c61/Opcode"` inside an
     /// instance — paired with the net they landed on.
@@ -479,6 +481,21 @@ fn build_from_root(
         });
     }
 
+    // ---- Every pin → net, open pins included. The UI uses this for live pin
+    // previews, where "no wire" must still read the engine's driven value.
+    let mut pin_map: Vec<PinMapEntry> = Vec::new();
+    for comp in &comps {
+        for pin in &comp.pins {
+            pin_map.push(PinMapEntry {
+                net: pin.net,
+                instance: comp.inst_path.clone(),
+                circuit: comp.def_circuit.clone(),
+                comp_id: CompId(comp.def_idx as u32),
+                pin: pin.pin.clone(),
+            });
+        }
+    }
+
     // ---- Attribute drawn wire lengths to nets (transport delays, §4.3).
     for (node, len) in &wire_len_nodes {
         let class = uf.find(*node);
@@ -653,6 +670,7 @@ fn build_from_root(
         named,
         named_flat,
         net_map,
+        pin_map,
         labelled,
         boundaries,
         has_boundary,
@@ -984,32 +1002,41 @@ impl<'a> Expander<'a> {
             }
         }
 
+        // Every wire is an electrical node in its own right (DESIGN.md §5.1).
+        // Create all wire nodes before resolving endpoints, because a join may
+        // reference a wire that has no pins of its own — e.g. a free-floating
+        // trunk that two supply leads branch onto. Resolving a join to "a pin
+        // reachable from the parent" lost exactly that case, so VCC joined to
+        // GND through a pinless wire stayed two nets.
+        let wire_nodes: Vec<u32> = (0..circuit.wires.len()).map(|_| self.uf.node()).collect();
         // This circuit's own wire → UF-node vector (circuit-relative indices),
         // recorded for `net_map` so the UI can resolve values even when the
         // sheet is a subcircuit opened as a specific instance (contract v1.4).
         let mut local_wire_nodes: Vec<Option<u32>> = Vec::with_capacity(circuit.wires.len());
         let mut local_wire_names: Vec<Option<String>> = Vec::with_capacity(circuit.wires.len());
-        for wire in &circuit.wires {
+        for (wire_idx, wire) in circuit.wires.iter().enumerate() {
             let rec_base = self.wire_recs.len();
-            let na = endpoint_node(circuit, &comp_idx_by_id, &local, &wire.a);
-            let nb = endpoint_node(circuit, &comp_idx_by_id, &local, &wire.b);
-            if let (Some(a), Some(b)) = (na, nb) {
-                self.uf.union(a, b);
+            let node = wire_nodes[wire_idx];
+            let na = endpoint_node(&comp_idx_by_id, &local, &wire_nodes, &wire.a);
+            let nb = endpoint_node(&comp_idx_by_id, &local, &wire_nodes, &wire.b);
+            if let Some(a) = na {
+                self.uf.union(node, a);
+            }
+            if let Some(b) = nb {
+                self.uf.union(node, b);
             }
             let segs = wire_segments(circuit, &comp_idx_by_id, wire);
             let len: u32 = segs.iter().sum();
             self.wire_recs.push(WireRec {
                 a: endpoint_raw(&comp_idx_by_id, &local, &wire.a, rec_base),
                 b: endpoint_raw(&comp_idx_by_id, &local, &wire.b, rec_base),
-                resolved: na.or(nb),
+                resolved: Some(node),
                 segs,
             });
-            if let Some(node) = na.or(nb) {
-                if len > 0 {
-                    self.wire_len_nodes.push((node, len));
-                }
+            if len > 0 {
+                self.wire_len_nodes.push((node, len));
             }
-            local_wire_nodes.push(na.or(nb));
+            local_wire_nodes.push(Some(node));
             local_wire_names.push(match &wire.name {
                 Some(n) if !n.is_empty() => Some(n.clone()),
                 _ => None,
@@ -1080,11 +1107,13 @@ fn endpoint_raw(
 }
 
 /// Resolve a wire endpoint to a UF node (defensive: `None` when the
-/// reference doesn't resolve — validation reports those cases).
+/// reference doesn't resolve — validation reports those cases). A join names
+/// the parent wire's node directly, even when that parent has no pin; every
+/// wire exists in the union-find on its own.
 fn endpoint_node(
-    circuit: &Circuit,
     by_id: &BTreeMap<&str, usize>,
     local: &BTreeMap<(usize, String), u32>,
+    wire_nodes: &[u32],
     ep: &Endpoint,
 ) -> Option<u32> {
     match ep {
@@ -1092,7 +1121,7 @@ fn endpoint_node(
             let idx = *by_id.get(p.comp.as_str())?;
             local.get(&(idx, p.pin.clone())).copied()
         }
-        Endpoint::Join(j) => resolve_join(circuit, by_id, local, j.join.wire as usize),
+        Endpoint::Join(j) => wire_nodes.get(j.join.wire as usize).copied(),
         // A free end connects to nothing.
         Endpoint::Free(_) => None,
     }
@@ -1274,36 +1303,6 @@ fn dijkstra(adj: &BTreeMap<u32, Vec<(u32, u32)>>, src: u32) -> BTreeMap<u32, u32
 /// any reachable pin-endpoint node (all endpoints of a wire end up in one
 /// class, so any member node represents it). Iterative — pathological join
 /// chains can't overflow the stack (§11).
-fn resolve_join(
-    circuit: &Circuit,
-    by_id: &BTreeMap<&str, usize>,
-    local: &BTreeMap<(usize, String), u32>,
-    start: usize,
-) -> Option<u32> {
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![start];
-    while let Some(widx) = stack.pop() {
-        if !seen.insert(widx) {
-            continue;
-        }
-        let wire = circuit.wires.get(widx)?;
-        for ep in [&wire.a, &wire.b] {
-            match ep {
-                Endpoint::Pin(p) => {
-                    if let Some(&idx) = by_id.get(p.comp.as_str()) {
-                        if let Some(&n) = local.get(&(idx, p.pin.clone())) {
-                            return Some(n);
-                        }
-                    }
-                }
-                Endpoint::Join(j) => stack.push(j.join.wire as usize),
-                Endpoint::Free(_) => { /* open: contributes no reachable pin */ }
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     /// A subcircuit interface pin crosses **one way** (`Boundary`): an inner part
@@ -1429,6 +1428,59 @@ mod tests {
         assert!(by("no-such-wire").is_empty());
     }
 
+    /// Every pin — including one no wire touches — is on a net, so the UI can
+    /// preview an open output without copper.
+    #[test]
+    fn pin_map_covers_open_pins() {
+        let json = r##"{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t",
+            "settings":{"clockHz":1,"delayTable":"mips-r2000-2um-v1"},
+            "circuits": [{ "name": "main", "components": [
+                {"id":"c","type":"wiring.constant","pos":[0,0]},
+                {"id":"cmp","type":"arith.comparator","pos":[10,0]}
+            ], "wires": []}]
+        }"##;
+        let nl = build_json(json).unwrap();
+        assert_eq!(nl.pin_map.len(), 6, "constant out + comparator's five pins");
+        let cmp_out = nl
+            .pin_map
+            .iter()
+            .find(|p| p.comp_id.idx() == 1 && p.pin == "gt")
+            .expect("open comparator output is mapped");
+        assert!(cmp_out.net.idx() < nl.nets.len());
+        assert_eq!(cmp_out.instance, "");
+        assert_eq!(cmp_out.circuit, "main");
+    }
+
+    /// A junction belongs to the PARENT WIRE's node, not merely to a pin that
+    /// happens to be reachable through it. Two supply leads branching onto an
+    /// otherwise pinless trunk are one net (and therefore a short).
+    #[test]
+    fn joins_through_a_pinless_trunk_still_merge_the_net() {
+        let json = r##"{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t",
+            "settings":{"clockHz":1,"delayTable":"mips-r2000-2um-v1"},
+            "circuits": [{ "name": "main", "components": [
+                {"id":"v","type":"wiring.power","pos":[0,0]},
+                {"id":"g","type":"wiring.ground","pos":[20,0]}
+            ], "wires": [
+                {"a":{"free":[0,0]},"b":{"free":[10,0]},"points":[[0,0],[10,0]]},
+                {"a":{"comp":"v","pin":"out"},"b":{"join":{"wire":0,"segment":0}},
+                 "points":[[0,0],[0,0]]},
+                {"a":{"join":{"wire":0,"segment":0}},"b":{"comp":"g","pin":"out"},
+                 "points":[[10,0],[10,0]]}
+            ]}]
+        }"##;
+        let nl = build_json(json).unwrap();
+        let short = nl
+            .nets
+            .iter()
+            .find(|n| n.drivers.len() == 2)
+            .expect("VCC and GND land on one net");
+        assert_eq!(short.drivers.len(), 2);
+        assert!(short.drivers.iter().any(|(_, p)| p == "out"));
+    }
+
     #[test]
     fn wire_length_accumulates_per_net() {
         // One 200-unit wire (polyline) + one 30-unit wire (endpoint
@@ -1484,6 +1536,7 @@ mod tests {
     }
 
     use super::*;
+    use std::collections::BTreeSet;
 
     fn build_json(json: &str) -> Result<Netlist, Vec<LoadError>> {
         let doc = crate::format::load_document(json.as_bytes()).expect("test doc must validate");

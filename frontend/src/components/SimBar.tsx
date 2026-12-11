@@ -442,9 +442,10 @@ export default function SimBar({
           {cmdError !== null && <span>⛔ {cmdError}</span>}
           {s.contendedNets.size > 0 && (
             <span className="sim-short" data-short-nets={s.contendedNets.size}>
-              ⚠ Short circuit — {s.contendedNets.size} net
-              {s.contendedNets.size === 1 ? "" : "s"} driven both high and low, so the value there
-              is unknown (X). Two enabled drivers are fighting: the wire is highlighted in red.
+              ⚠ You&apos;ve got a short — {s.contendedNets.size} net
+              {s.contendedNets.size === 1 ? "" : "s"} driven both 1 (high) and 0 (low) at once, so
+              the value there is unknown (X). Two enabled drivers are fighting: the wire is
+              highlighted in red.
             </span>
           )}
         </div>

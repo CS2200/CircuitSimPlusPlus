@@ -664,10 +664,25 @@ const REGISTRY: Record<string, CompSpec> = {
     { label: "TRANSISTOR" },
   ),
 
-  // Power / ground (UI_OVERHAUL §71): fixed 1-bit sources drawn like a constant —
-  // the caption IS the value, and there is nothing to configure.
-  "wiring.power": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "VCC"),
-  "wiring.ground": boxSpec(3, 2, [{ name: "out", dx: 3, dy: 1, kind: "out", bitsize: 1 }], "GND"),
+  // Power / ground (UI_OVERHAUL §71): fixed 1-bit sources. Convention puts
+  // VCC's port below the bar and GND's above the rake, so both seed with the
+  // pin already facing the way a schematic expects (down / up). The caption
+  // still names the supply.
+  "wiring.power": boxSpec(2, 3, [{ name: "out", dx: 1, dy: 3, kind: "out", bitsize: 1 }], "VCC"),
+  "wiring.ground": boxSpec(2, 3, [{ name: "out", dx: 1, dy: 0, kind: "out", bitsize: 1 }], "GND"),
+  // Two-terminal passive. Both pins are `inout`: the engine lets either side
+  // pull the other when only one side is driven.
+  "wiring.resistor": {
+    width: () => 4,
+    height: () => 2,
+    pins: (attrs) => [
+      { name: "a", dx: 0, dy: 1, kind: "inout", bitsize: bitsOf(attrs) },
+      { name: "b", dx: 4, dy: 1, kind: "inout", bitsize: bitsOf(attrs) },
+    ],
+    caption: () => "R",
+    label: "RESISTOR",
+    markSize: 1.2,
+  },
   // A constant's body IS its value (UI_OVERHAUL §56): the box is sized to the
   // readout it will draw, so a wide word is shown whole rather than cut with an
   // ellipsis, and the `out` pin rides the box's right edge — a pin that sits on
@@ -948,6 +963,7 @@ const TYPE_NAMES: Readonly<Record<string, string>> = {
   "wiring.probe": "Probe",
   "wiring.power": "VCC",
   "wiring.ground": "GND",
+  "wiring.resistor": "Resistor",
   "wiring.transistor": "Transistor",
   "wiring.splitter": "Splitter",
   "wiring.tunnel": "Tunnel",
@@ -1026,6 +1042,7 @@ export const PALETTE: { group: string; items: PaletteItem[] }[] = [
       { type: "wiring.splitter" },
       { type: "wiring.power", label: "VCC" },
       { type: "wiring.ground", label: "GND" },
+      { type: "wiring.resistor" },
       { type: "wiring.transistor" },
     ],
   },
@@ -1393,7 +1410,6 @@ function baseFields(type: string): AttrField[] {
             kind: "boolean",
             dflt: true,
             group: "Options",
-            hint: "Off compares unsigned, as CE's “Unsigned” comparison type.",
           },
         ];
       case "arith.shifter":
@@ -1481,6 +1497,7 @@ function baseFields(type: string): AttrField[] {
     case "wiring.clock":
       return [];
     case "wiring.controlled-buffer":
+    case "wiring.resistor":
       return [BITSIZE_FIELD];
     case "misc.text":
       // The annotation body IS this text (UI_OVERHAUL §37/§40).

@@ -49,7 +49,7 @@ fn dep_edges(netlist: &Netlist, comps: &[Behavior]) -> Vec<Vec<u32>> {
     let mut edges: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (ci, beh) in comps.iter().enumerate() {
         let fc = &netlist.comps[ci];
-        let consumed_nets: Vec<NetId> = if beh.is_splitter() {
+        let consumed_nets: Vec<NetId> = if beh.is_bidirectional() {
             fc.pins
                 .iter()
                 .map(|p| p.net)
@@ -73,15 +73,15 @@ fn dep_edges(netlist: &Netlist, comps: &[Behavior]) -> Vec<Vec<u32>> {
                 .map(|dep| fc.pins[in_positions[dep]].net)
                 .collect()
         };
-        let splitter = beh.is_splitter();
+        let bidirectional = beh.is_bidirectional();
         for net in consumed_nets {
             for (drv, _) in &netlist.nets[net.idx()].drivers {
-                // A splitter's pins are InOut, so it is always listed as a
-                // driver of its own nets — a *pseudo* self-loop that is
-                // not feedback (its drive direction is dynamic, resolved
-                // at evaluation). Real self-loops (a gate feeding itself)
-                // still force the residue.
-                if splitter && drv.idx() == ci {
+                // A splitter/resistor's pins are InOut, so it is always listed
+                // as a driver of its own nets — a *pseudo* self-loop that is
+                // not feedback (its drive direction is dynamic, resolved at
+                // evaluation). Real self-loops (a gate feeding itself) still
+                // force the residue.
+                if bidirectional && drv.idx() == ci {
                     continue;
                 }
                 edges[drv.0 as usize].push(ci as u32);

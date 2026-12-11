@@ -355,6 +355,14 @@ export function tunnelProblems(
           compIds: [port.id],
           message: `Tunnel port ${port.id} is not wired to the circuit on its local pin.`,
         });
+      } else if (localSidePins(circuit, port.id, circuits, children).length === 0) {
+        // A plain open wire end is allowed to float, but a tunnel is a promise
+        // that a named net reaches a real pin; a lead ending in space is dead.
+        problems.push({
+          label,
+          compIds: [port.id],
+          message: `Tunnel port ${port.id}'s local lead ends in open space — it is not connected to any pin.`,
+        });
       }
     }
     if (ports.length > 1 && connectedNetPins(circuit, ports) < ports.length) {

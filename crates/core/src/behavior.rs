@@ -173,6 +173,13 @@ enum BehaviorKind {
         /// Data width in bits.
         bitsize: u32,
     },
+    /// Pull resistor (`wiring.resistor`): a two-terminal passive. Unlike a
+    /// splitter it is not a bus plumbing rule; both sides simply follow the
+    /// other side when that side has a real drive.
+    Resistor {
+        /// Width in bits.
+        bitsize: u32,
+    },
     ControlledBuffer {
         bitsize: u32,
     },
@@ -311,6 +318,7 @@ impl Behavior {
                 negate: negate.clone(),
             },
             CompKind::Transistor { bitsize } => BehaviorKind::Transistor { bitsize: *bitsize },
+            CompKind::Resistor { bitsize } => BehaviorKind::Resistor { bitsize: *bitsize },
             CompKind::ControlledBuffer { bitsize } => {
                 BehaviorKind::ControlledBuffer { bitsize: *bitsize }
             }
@@ -408,6 +416,17 @@ impl Behavior {
     /// [`Behavior::eval_splitter`], not `eval`).
     pub fn is_splitter(&self) -> bool {
         matches!(self.kind, BehaviorKind::Splitter { .. })
+    }
+
+    /// True for the two-terminal passive (bidirectional; evaluated via
+    /// [`Behavior::eval_resistor`]).
+    pub fn is_resistor(&self) -> bool {
+        matches!(self.kind, BehaviorKind::Resistor { .. })
+    }
+
+    /// True for a component whose pins resolve a net from both directions.
+    pub fn is_bidirectional(&self) -> bool {
+        self.is_splitter() || self.is_resistor()
     }
 
     /// The value a breakpoint watches, if this behavior is one. The engine
@@ -521,6 +540,9 @@ impl Behavior {
             BehaviorKind::Clock { phase } => Ok(vec![Value::from_u64(1, u64::from(*phase))]),
             BehaviorKind::Splitter { .. } => {
                 unreachable!("splitters evaluate via eval_splitter (bidirectional pins)")
+            }
+            BehaviorKind::Resistor { .. } => {
+                unreachable!("resistors evaluate via eval_resistor (bidirectional pins)")
             }
             BehaviorKind::Probe
             | BehaviorKind::Breakpoint { .. }
@@ -1043,6 +1065,33 @@ impl Behavior {
         out
     }
 
+    /// Passive pull resolution (two-terminal resistor). `nets[i]` is what
+    /// *others* drive onto pin `i`'s net (all-`Z` = nothing). Each side copies
+    /// the other side's drive, but only when that side is actually driven, so a
+    /// floating wire is pulled to the supply/other net rather than the resistor
+    /// becoming a second writer on its own. Two driven sides simply merge like
+    /// any two drivers — a resistor between 1 and 0 is a short, which the
+    /// engine reports as `X`/contended.
+    pub fn eval_resistor<T: AsRef<Value>>(&self, nets: &[T]) -> Vec<Value> {
+        let BehaviorKind::Resistor { bitsize } = &self.kind else {
+            panic!("eval_resistor on non-resistor (engine bug)");
+        };
+        debug_assert_eq!(nets.len(), 2, "resistor pin count");
+        let a = nets[0].as_ref();
+        let b = nets[1].as_ref();
+        let a_drive = if b.is_fully_z() {
+            Value::z(*bitsize)
+        } else {
+            *b
+        };
+        let b_drive = if a.is_fully_z() {
+            Value::z(*bitsize)
+        } else {
+            *a
+        };
+        vec![a_drive, b_drive]
+    }
+
     /// CE's reading of a *floating* (`Z`) input on a consumed pin. `Some(v)` is the value
     /// CE reads that pin as (the engine substitutes it and re-evaluates); `None` means CE
     /// drives `Z` on every output of the part (its `valueChanged` bails — a comparator
@@ -1136,6 +1185,7 @@ impl Behavior {
             BehaviorKind::Constant { .. } => ("wiring.constant", 1),
             BehaviorKind::Clock { .. } => ("wiring.clock", 1),
             BehaviorKind::Splitter { .. } => ("wiring.splitter", 1),
+            BehaviorKind::Resistor { bitsize } => ("wiring.resistor", *bitsize),
             BehaviorKind::Probe => ("wiring.probe", 1),
             // A breakpoint observes; it adds no delay of its own (it is an
             // "ideal" kind in the delay table — docs/delay-table.md).
@@ -2089,6 +2139,30 @@ mod tests {
     /// RAM edge inputs (addr, din, we, clk, rst) with the same driven deasserted reset.
     fn ram_ins(addr: Value, din: Value, we: Value) -> [Value; 5] {
         [addr, din, we, k(1, 1), k(1, 0)]
+    }
+
+    #[test]
+    fn resistor_pulls_only_a_floating_side_and_passes_both_drives() {
+        let r = mk("wiring.resistor", json!({"bitsize": 1}));
+        // b is driven high, a floats: the resistor drives high onto a, and Z
+        // (no decision) onto b so it does not become a second writer there.
+        assert_eq!(
+            r.eval_resistor(&[Value::z(1), k(1, 1)]),
+            vec![k(1, 1), Value::z(1)]
+        );
+        // Symmetric: a low side pulls b low.
+        assert_eq!(
+            r.eval_resistor(&[k(1, 0), Value::z(1)]),
+            vec![Value::z(1), k(1, 0)]
+        );
+        // Both sides float → neither side is driven.
+        assert_eq!(
+            r.eval_resistor(&[Value::z(1), Value::z(1)]),
+            vec![Value::z(1), Value::z(1)]
+        );
+        // Both driven differently → each passes the other's drive (the merge
+        // then reports the short as X/contended).
+        assert_eq!(r.eval_resistor(&[k(1, 0), k(1, 1)]), vec![k(1, 1), k(1, 0)]);
     }
 
     #[test]

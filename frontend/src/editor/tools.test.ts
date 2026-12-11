@@ -4,7 +4,7 @@ import { SelectionModel } from "../model/selection";
 import { isPinEndpoint } from "../model/csx";
 import type { PointerInfo } from "../components/CanvasHost";
 import { DocScene } from "./docScene";
-import { pinPosition } from "./layout";
+import { compLayout, pinPosition } from "./layout";
 import { tagWidth } from "./docScene";
 import { TAG_TIP } from "./shapes";
 import { copySelection, manhattanRoute, ToolMachine, type CanvasMenuState } from "./tools";
@@ -401,6 +401,32 @@ describe("wiring", () => {
     expect(wires).toHaveLength(1);
     expect(wires[0].a).toEqual({ comp: "c1", pin: "out" });
     expect(wires[0].b).toEqual({ free: [15, 6] });
+  });
+
+  it("a plain click on empty grid starts a wire from that point", () => {
+    const { doc, tool, and } = setup();
+    // Click (not drag) an empty grid point: a wire grows from there.
+    tool.down({ x: 30.4, y: 30.6 }, PI());
+    tool.up(PI(), { x: 30.4, y: 30.6 });
+    expect(tool.isWiring).toBe(true);
+    // Finish on the AND's output; the start remains a free endpoint on-grid.
+    tool.down({ x: 15, y: 12 }, PI());
+    tool.up(PI(), { x: 15, y: 12 });
+    expect(tool.isWiring).toBe(false);
+    const wire = doc.circuit(0).wires[0];
+    expect(wire.a).toEqual({ free: [30, 31] });
+    expect(wire.b).toEqual({ comp: and, pin: "out" });
+  });
+
+  it("clicking empty with a selection deselects instead of starting a wire", () => {
+    const { sel, tool } = setup();
+    tool.down({ x: 12, y: 11 }, PI()); // select the AND
+    tool.up(PI(), { x: 12, y: 11 });
+    expect(sel.components.size).toBe(1);
+    tool.down({ x: 30, y: 30 }, PI());
+    tool.up(PI(), { x: 30, y: 30 });
+    expect(sel.isEmpty).toBe(true);
+    expect(tool.isWiring).toBe(false);
   });
 
   it("a swept release on a part's body attaches to its nearest pin", () => {
@@ -1298,6 +1324,40 @@ describe("delete / copy / paste / rotate", () => {
     expect(doc.circuit(0).components[0].rot).toBe("W");
     doc.undo();
     expect(doc.circuit(0).components[0].rot).toBe("S");
+  });
+
+  it("rotating a multi-part selection turns the block, positions included", () => {
+    const { doc, sel, tool, and, not } = setup();
+    doc.addWire(0, {
+      a: { comp: and, pin: "out" },
+      b: { comp: not, pin: "in" },
+      points: [
+        [15, 12],
+        [17, 12],
+        [17, 11],
+        [20, 11],
+      ],
+    });
+    // The app injects pin geometry; group rotation re-seats internal wire ends
+    // against it after the block turn. Mirror that here.
+    doc.pinGeometry = (comp, pin, circuits) => {
+      const p = compLayout(comp, circuits).pins.find((x) => x.name === pin);
+      return p === undefined ? null : { pos: [p.x, p.y], facing: p.facing };
+    };
+    sel.set(new Set([and, not]), []);
+    tool.rotateSelection();
+    const c = doc.circuit(0);
+    const turned = (id: string) => c.components.find((x) => x.id === id);
+    expect(turned(and)).toMatchObject({ rot: "S", pos: [15, 14] });
+    expect(turned(not)).toMatchObject({ rot: "S", pos: [15, 6] });
+    // The internal wire turned with the block and still lands on both pins.
+    const wire = c.wires[0];
+    const a = pinPosition(turned(and)!, "out");
+    const b = pinPosition(turned(not)!, "in");
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(wire.points[0]).toEqual([a!.x, a!.y]);
+    expect(wire.points.at(-1)).toEqual([b!.x, b!.y]);
   });
 });
 

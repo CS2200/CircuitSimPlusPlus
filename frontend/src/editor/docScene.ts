@@ -13,7 +13,7 @@ import {
   type Vec2,
 } from "../render/geom";
 import { polylinePath, rectPath, roundRectPath, roundedPath, wirePath } from "../render/paths";
-import type { BodyStyle, PathCmd, Renderer } from "../render/renderer";
+import type { BodyStyle, PathCmd, Renderer, WireState } from "../render/renderer";
 import { UniformGrid } from "../render/spatial";
 import type { Theme } from "../render/theme";
 import { wireStateDash } from "../render/wirePatterns";
@@ -24,7 +24,7 @@ import { radixText, type ValueCardMode } from "../lib/radix";
 import { breakpointCondition } from "../lib/breakpoint";
 import { hexWidthFor, maskFor } from "../lib/rleHex";
 import { MemoryImage } from "../lib/memoryImage";
-import { compLayout, type CompLayout } from "./layout";
+import { compLayout, type CompLayout, type PinLayout } from "./layout";
 import { generatedWireSet, tunnelLabel, tunnelLabels, tunnelProblems } from "./tunnels";
 import {
   showsBodyCaption,
@@ -67,6 +67,11 @@ import {
 export interface SimOverlay {
   /** Latest value of the engine net containing this wire, if any. */
   valueForWire(wireIdx: number): WireValue | undefined;
+  /**
+   * Latest value on a component pin's engine net. Answers even when the pin is
+   * unwired (every pin gets a net), so live previews do not require copper.
+   */
+  valueForPin?: (compId: string, pin: string) => WireValue | undefined;
   /**
    * A named component's value by document id, through the engine's `value_net`
    * (contract v1.2) — the engine nets every pin, so this still answers when the
@@ -111,6 +116,62 @@ function probeDisplayMode(attr: unknown): ValueMode {
  */
 function readoutMode(pinBits: number, radix: unknown): ValueMode {
   return pinBits <= 1 ? "unsigned" : probeDisplayMode(radix);
+}
+
+/**
+ * A pin marker's live colour: the state its wire would show, so a terminal
+ * previews 0/high/X/Z before you trace the wire. A known multi-bit pin keeps
+ * the bus identity colour (one hue cannot express a mixed value), exactly like
+ * its wire; X/Z still win. Absent a value, null leaves the pin's family colour.
+ */
+/**
+ * The "good" green leans toward emerald/mint. The low signal is a deliberately
+ * grey-green, so using the raw theme high for both made 0 and 1 read as two
+ * shades of the same green; separating the hues keeps a driven 1 obviously
+ * "on" rather than just a greener grey.
+ */
+const HIGH_SIGNAL_GREEN = "#00ffa3";
+
+export function wireStateColor(theme: Pick<Theme, "wire">, state: WireState): string {
+  // A definite 0 is not the same message as "nothing here". Give low the base
+  // grey warmed toward the high green, while a truly unused wire keeps the
+  // neutral disconnected grey (see the wire pass).
+  if (state === "low") return mixHex(theme.wire.low, theme.wire.high, 0.3);
+  if (state === "high") return mixHex(theme.wire.high, HIGH_SIGNAL_GREEN, 0.45);
+  return theme.wire[state];
+}
+
+export function pinStateColor(
+  val: WireValue | undefined,
+  bits: number,
+  theme: Theme,
+): string | null {
+  if (val === undefined) return null;
+  const state = wireValueState(val);
+  if (bits > 1 && state !== "x" && state !== "z") return theme.bus[0];
+  return wireStateColor(theme, state);
+}
+
+/**
+ * Final colours for the pin markers. Coincident pins share one spot, so an
+ * unconnected marker drawn on top must not hide a live state underneath: every
+ * marker at that point inherits the first live colour found there (a pin with
+ * its own state keeps it).
+ */
+export function resolvePinMarks(
+  marks: readonly { at: Vec2; kind: PinKind; state: string | null }[],
+  fallback: (kind: PinKind) => string,
+): { at: Vec2; kind: PinKind; color: string }[] {
+  const stateAt = new Map<string, string>();
+  for (const mark of marks) {
+    const key = `${mark.at.x},${mark.at.y}`;
+    if (mark.state !== null && !stateAt.has(key)) stateAt.set(key, mark.state);
+  }
+  return marks.map((mark) => ({
+    at: mark.at,
+    kind: mark.kind,
+    color: mark.state ?? stateAt.get(`${mark.at.x},${mark.at.y}`) ?? fallback(mark.kind),
+  }));
 }
 
 // ---- family tints, pin markers and live values (UI_OVERHAUL §21) ----
@@ -176,6 +237,38 @@ export function splitterPaths(
     ],
     taps,
   };
+}
+
+/** Short label drawn beside each comparator pin: operands then relations. */
+const COMPARATOR_PIN_LABELS: Readonly<
+  Record<string, { readonly text: string; readonly size: number }>
+> = {
+  a: { text: "A", size: 0.95 },
+  b: { text: "B", size: 0.95 },
+  lt: { text: "<", size: 1.1 },
+  eq: { text: "=", size: 1.1 },
+  gt: { text: ">", size: 1.1 },
+};
+
+/**
+ * Where a comparator's pin label goes: just inside the body beside the input
+ * or output pin it names. Rotating the part moves that pin to another edge, so
+ * the label has to follow it — the glyph itself stays upright.
+ */
+export function comparatorPinLabel(
+  rect: Rect,
+  pin: PinLayout,
+): { x: number; y: number; align: "left" | "center" | "right" } {
+  switch (pin.facing) {
+    case "E":
+      return { x: rect.x + rect.w - 0.5, y: pin.y, align: "right" };
+    case "W":
+      return { x: rect.x + 0.5, y: pin.y, align: "left" };
+    case "N":
+      return { x: pin.x, y: rect.y + 0.5, align: "center" };
+    case "S":
+      return { x: pin.x, y: rect.y + rect.h - 0.5, align: "center" };
+  }
 }
 
 function pinBodyPath(r: Rect, isOutput: boolean): PathCmd[] {
@@ -279,7 +372,7 @@ function bodyFillOf(theme: Theme, tint: string | null): string {
  */
 function valueColor(theme: Theme, text: string, fill: string): string {
   const t = text.trim();
-  if (t === "1") return readableOn(theme.wire.high, fill, theme.text);
+  if (t === "1") return readableOn(wireStateColor(theme, "high"), fill, theme.text);
   if (t === "X" || /^0x[X]+$/i.test(t)) return readableOn(theme.wire.x, fill, theme.text);
   if (t === "Z") return readableOn(theme.wire.z, fill, theme.text);
   return theme.text;
@@ -326,7 +419,7 @@ export function clockColors(
   theme: Pick<Theme, "panel" | "text" | "bg" | "wire">,
   high: boolean,
 ): { fill: string; wave: string } {
-  const fill = mixHex(theme.panel, theme.wire.high, high ? 0.5 : 0.14);
+  const fill = mixHex(theme.panel, wireStateColor(theme, "high"), high ? 0.5 : 0.14);
   // The wave in whichever of text / background contrasts with that fill.
   const wave = readableOn(theme.text, fill, theme.bg);
   return { fill, wave };
@@ -767,7 +860,7 @@ export function safeWidthFix(warning: SceneWarning): WidthFix | null {
  * click find the same warning from the wire/pin under the pointer.
  */
 export interface SceneWarning {
-  kind: "width-mismatch" | "dangling-pin" | "open-wire";
+  kind: "width-mismatch" | "dangling-pin";
   /** A complete sentence, suitable for a hover card or the Inspector. */
   message: string;
   /** Where to draw the marker / anchor a hover card. */
@@ -1400,10 +1493,25 @@ export class DocScene {
     this.junctionDots = [];
     this.freeEnds = [];
     this.tunnelLeads = [];
+    /** Parent wires joined at a point, so a now-joined free end stops its X. */
+    const joinedParents = new Map<string, Set<number>>();
     c.wires.forEach((w, i) => {
-      if (isJoinEndpoint(w.b))
-        this.junctionDots.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
-      if (isJoinEndpoint(w.a)) this.junctionDots.push({ at: p2v(w.points[0]), wire: i });
+      if (isJoinEndpoint(w.b)) {
+        const at = p2v(w.points[w.points.length - 1]);
+        this.junctionDots.push({ at, wire: i });
+        const key = `${at.x},${at.y}`;
+        const parents = joinedParents.get(key) ?? new Set<number>();
+        parents.add(w.b.join.wire);
+        joinedParents.set(key, parents);
+      }
+      if (isJoinEndpoint(w.a)) {
+        const at = p2v(w.points[0]);
+        this.junctionDots.push({ at, wire: i });
+        const key = `${at.x},${at.y}`;
+        const parents = joinedParents.get(key) ?? new Set<number>();
+        parents.add(w.a.join.wire);
+        joinedParents.set(key, parents);
+      }
       // A free end is a hanging stop, not a junction: mark it distinctly (an X).
       if (isFreeEndpoint(w.b))
         this.freeEnds.push({ at: p2v(w.points[w.points.length - 1]), wire: i });
@@ -1438,6 +1546,14 @@ export class DocScene {
           });
         }
       }
+    });
+    // A free end that another wire now joins at the same point is no longer an
+    // open stop: the join is the electrical contact, so its stale X must go.
+    // Only the JOINED parent loses its X — another wire merely ending there is
+    // still a separate node.
+    this.freeEnds = this.freeEnds.filter((e) => {
+      const parents = joinedParents.get(`${e.at.x},${e.at.y}`);
+      return parents === undefined || !parents.has(e.wire);
     });
     this.nets = deriveNets(c);
     // Coincident terminals: mark only when they are actually one electrical
@@ -1539,16 +1655,10 @@ export class DocScene {
         });
       }
     }
-    // A hanging wire end is already marked with an X; the diagnostic is what
-    // hover explains (it is not an animation — `hasWarning` excludes it).
-    for (const end of this.freeEnds) {
-      warnings.push({
-        kind: "open-wire",
-        message: "Open wire end — connect it to a pin, or delete the wire.",
-        at: end.at,
-        wireIdx: end.wire,
-      });
-    }
+    // A hanging wire end is already marked with an X, and a floating net can be
+    // deliberate (a tri-state lane waiting for its turn), so it is not a
+    // warning. Tunnel ports still report their own disconnected/width problems
+    // above.
     // Tunnel width mismatch: the warning belongs to the exact port that
     // disagrees, so hover/Inspector name that connection rather than the whole
     // group. The rest of the group gets the yellow marker in the draw pass.
@@ -1825,14 +1935,7 @@ export class DocScene {
    * left dangling — without this the blink would freeze on one frame.
    */
   hasWarning(): boolean {
-    // An open wire end is a diagnostic but not an animation: the X already
-    // marks it, while a mismatch, a dangling pin, or an invalid tunnel group
-    // keeps the canvas animating.
-    return (
-      this.tunnelInvalid.size > 0 ||
-      this.tunnelWidthRest.size > 0 ||
-      this.warnings.some((w) => w.kind !== "open-wire")
-    );
+    return this.tunnelInvalid.size > 0 || this.tunnelWidthRest.size > 0 || this.warnings.length > 0;
   }
 
   /** Every diagnostic on this sheet, for badges, hover, and the status bar. */
@@ -1849,13 +1952,13 @@ export class DocScene {
 
   /** Every diagnostic that belongs to a component (dangling pins today). */
   warningsForComponent(compId: string): readonly SceneWarning[] {
-    return this.warnings.filter((w) => w.compId === compId && w.kind !== "open-wire");
+    return this.warnings.filter((w) => w.compId === compId);
   }
 
   /**
    * The diagnostic under the pointer (4.2): a dangling pin wins, then a
-   * mismatched wire, then a hanging wire end. `null` when the pointer is over
-   * ordinary copper — the hover pass keeps its old behavior there.
+   * mismatched wire. `null` when the pointer is over ordinary copper — the
+   * hover pass keeps its old behavior there.
    */
   warningAt(world: Vec2): SceneWarning | null {
     let bestPin: SceneWarning | null = null;
@@ -1882,17 +1985,7 @@ export class DocScene {
       const warning = this.warningForWire(wire.wireIdx);
       if (warning !== null) return warning;
     }
-    let bestFree: SceneWarning | null = null;
-    let bestFreeD = Number.POSITIVE_INFINITY;
-    for (const w of this.warnings) {
-      if (w.kind !== "open-wire") continue;
-      const d = Math.hypot(world.x - w.at.x, world.y - w.at.y);
-      if (d <= PICK_TOL && d < bestFreeD) {
-        bestFreeD = d;
-        bestFree = w;
-      }
-    }
-    return bestFree;
+    return null;
   }
 
   netOfPin(compId: string, pin: string): number | undefined {
@@ -1936,6 +2029,10 @@ export class DocScene {
     pin: string,
     sim: SimOverlay | undefined,
   ): WireValue | undefined {
+    // The engine nets every pin, so a pin preview works with no wire at all —
+    // that is what keeps an open comparator output reading 0/1.
+    const direct = sim?.valueForPin?.(comp.id, pin);
+    if (direct !== undefined) return direct;
     const netId = this.nets.pinToNet.get(`${comp.id}:${pin}`);
     const wireIdx = netId !== undefined ? this.nets.nets[netId]?.wires[0] : undefined;
     return wireIdx !== undefined ? sim?.valueForWire(wireIdx) : undefined;
@@ -2155,17 +2252,26 @@ export class DocScene {
       const isBus = bits > 1;
       const simVal = sim?.valueForWire(i);
       const state = simVal === undefined ? null : wireValueState(simVal);
+      // Literally unused copper: no pin touches this net at all. That — and
+      // only that — earns the flat "nothing here" grey; a definite 0 stays a
+      // signal and keeps its green-tinged low colour. Using the derived net
+      // covers a free trunk plus the branch wires that merely join it, not just
+      // a single wire whose own two endpoints happen to be free.
+      const wireNet = this.nets.wireToNet.get(i);
+      const unused = wireNet !== undefined && this.nets.nets[wireNet]?.pins.length === 0;
       // Every bus shares the theme's ONE bus colour; identity comes from weight
       // and position, not from a user-chosen stroke.
       const identity = theme.bus[0];
       let stroke: string;
-      if (simVal === undefined) {
+      if (unused) {
+        stroke = theme.wire.disconnected;
+      } else if (simVal === undefined) {
         // No data yet: a dull version of the bus colour, so a drawn wire is
         // tinted rather than flat grey, and the true colour can "light up" when
         // data flows (UI_OVERHAUL §35).
         stroke = dullColor(theme, identity);
       } else {
-        stroke = isBus && state !== "x" && state !== "z" ? identity : theme.wire[state!];
+        stroke = isBus && state !== "x" && state !== "z" ? identity : wireStateColor(theme, state!);
       }
       // Thickness ∝ width (UI_OVERHAUL §12/§15): sqrt-ish growth, so 8/16/32
       // bit buses read as clearly different weights beside a 1-bit wire.
@@ -2291,9 +2397,20 @@ export class DocScene {
       if (rectIntersects(layout.rect, visible)) visibleParts++;
     }
     const shadowsOn = visibleParts <= SHADOW_MAX_VISIBLE && camera.scale >= 5;
-    const inDots: Vec2[] = [];
-    const outDots: Vec2[] = [];
-    const otherDots: Vec2[] = [];
+    // Pin markers are grouped by colour: their family/direction colour at rest,
+    // or the live state of their net once a sim drives it (see the marker pass
+    // below). Grouping keeps the batcher to one path per colour.
+    const inMark = mixHex(theme.panel, theme.bus[2], 0.8);
+    const outMark = mixHex(theme.panel, theme.bus[0], 0.85);
+    const inDots = new Map<string, Vec2[]>();
+    const outDots = new Map<string, Vec2[]>();
+    const otherDots = new Map<string, Vec2[]>();
+    const pinMarks: { at: Vec2; kind: PinKind; state: string | null }[] = [];
+    const addDot = (groups: Map<string, Vec2[]>, color: string, at: Vec2): void => {
+      const group = groups.get(color);
+      if (group !== undefined) group.push(at);
+      else groups.set(color, [at]);
+    };
     for (const comp of this.components) {
       const layout = this.layouts.get(comp.id)!;
       if (!rectIntersects(layout.rect, visible)) continue;
@@ -2308,9 +2425,12 @@ export class DocScene {
         // below draws the stem instead.
         if (comp.type === "wiring.tunnel" && p.name === "local") continue;
         const dot = { x: p.x, y: p.y };
-        if (p.kind === "out") outDots.push(dot);
-        else if (p.kind === "in") inDots.push(dot);
-        else otherDots.push(dot);
+        // A live pin previews the colour its wire would take (UI_OVERHAUL §21):
+        // low grey, high green, X/Z in their warning/floating colours; a known
+        // bus keeps the shared bus hue. With no sim value it keeps its family
+        // colour, so a freshly placed or unconnected part stays calm.
+        const live = showValues ? this.livePinValue(comp, p.name, sim) : undefined;
+        pinMarks.push({ at: dot, kind: p.kind, state: pinStateColor(live, p.bitsize, theme) });
       }
       // A text annotation: no body box and no pins — just the label, sitting at
       // the rect's left, vertically centred (UI_OVERHAUL §37). A selection
@@ -2799,21 +2919,22 @@ export class DocScene {
           // Hover reveals the full Address/Data readouts (§56).
           if (cut) this.truncated.set(comp.id, lines.slice(1).join("   "));
         }
-        // The comparator's three outputs each get their own relation symbol
-        // next to the pin (<, =, >) instead of one centered mark
-        // (UI_OVERHAUL §31); a clock/idle probe draws its own glyph instead of a
-        // type word, and a probe shows ONLY its live value (§36).
+        // The comparator's operands are labelled A/B and its three outputs each
+        // get their own relation symbol next to the pin (<, =, >) instead of one
+        // centered mark (UI_OVERHAUL §31); a clock/idle probe draws its own
+        // glyph instead of a type word, and a probe shows ONLY its live value
+        // (§36).
         if (comp.type === "arith.comparator") {
-          const REL: Record<string, string> = { lt: "<", eq: "=", gt: ">" };
           for (const p of layout.pins) {
-            const sym = REL[p.name];
-            if (sym === undefined) continue;
-            // drawText centres on y (textBaseline: middle), so the symbol sits
-            // exactly on the pin's row.
-            renderer.drawText(layout.rect.x + layout.rect.w - 0.5, p.y, sym, {
+            const label = COMPARATOR_PIN_LABELS[p.name];
+            if (label === undefined) continue;
+            // The label follows the pin onto whichever edge the part's rotation
+            // put it (drawText centres on y, textBaseline: middle).
+            const at = comparatorPinLabel(layout.rect, p);
+            renderer.drawText(at.x, at.y, label.text, {
               color: theme.textDim,
-              size: 1.1,
-              align: "right",
+              size: label.size,
+              align: at.align,
             });
           }
         } else if (comp.type === "wiring.clock") {
@@ -2919,20 +3040,31 @@ export class DocScene {
         }
       }
     }
+    // A coincident pin can sit under an unconnected one; the top marker would
+    // otherwise hide its live colour. `resolvePinMarks` lets touching markers
+    // share the live state, so the contact never drops the signal preview.
+    const marks = resolvePinMarks(pinMarks, (kind) =>
+      kind === "out" ? outMark : kind === "in" ? inMark : theme.textDim,
+    );
+    for (const mark of marks) {
+      if (mark.kind === "out") addDot(outDots, mark.color, mark.at);
+      else if (mark.kind === "in") addDot(inDots, mark.color, mark.at);
+      else addDot(otherDots, mark.color, mark.at);
+    }
     renderer.flush();
     // Pin markers (UI_OVERHAUL §21): input pins are squares, output pins are
-    // circles, and a muted colour says which side of the part they are on.
-    // §97: terminals read as hardware — an input is a rounded square, an output
-    // a disc, both in a clear family colour with a ring in the canvas colour that
-    // seats them on the body's edge. (Zoomed far out, where a ring is sub-pixel,
-    // the cheap square blits are kept.)
-    const inMark = mixHex(theme.panel, theme.bus[2], 0.8);
-    const outMark = mixHex(theme.panel, theme.bus[0], 0.85);
+    // circles, and their colour now previews the live net state (the family
+    // colour when there is nothing to read). §97: terminals read as hardware —
+    // an input is a rounded square, an output a disc, ringed in the canvas
+    // colour that seats them on the body's edge. (Zoomed far out, where a ring
+    // is sub-pixel, the cheap square blits are kept.)
     if (camera.scale < 6) {
-      renderer.drawDots(inDots, PIN_R, inMark);
-      renderer.drawDots(otherDots, PIN_R, theme.textDim);
-      for (const d of outDots) {
-        renderer.drawPath(circlePath(d.x, d.y, PIN_R), { fill: outMark });
+      for (const [color, dots] of inDots) renderer.drawDots(dots, PIN_R, color);
+      for (const [color, dots] of otherDots) renderer.drawDots(dots, PIN_R, color);
+      for (const [color, dots] of outDots) {
+        for (const d of dots) {
+          renderer.drawPath(circlePath(d.x, d.y, PIN_R), { fill: color });
+        }
       }
       renderer.flush();
     } else {
@@ -2940,15 +3072,21 @@ export class DocScene {
       const r = PIN_R * 1.05;
       const squares = (dots: Vec2[]): PathCmd[] =>
         dots.flatMap((d) => roundRectPath(d.x - r, d.y - r, 2 * r, 2 * r, r * 0.45));
-      const discs = outDots.flatMap((d) => circlePath(d.x, d.y, r * 1.08));
-      const ins = squares(inDots);
-      const others = squares(otherDots);
-      renderer.drawPath(ins, { fill: inMark });
-      renderer.drawPath(ins, ring);
-      renderer.drawPath(others, { fill: theme.textDim });
-      renderer.drawPath(others, ring);
-      renderer.drawPath(discs, { fill: outMark });
-      renderer.drawPath(discs, ring);
+      for (const [color, dots] of inDots) {
+        const marks = squares(dots);
+        renderer.drawPath(marks, { fill: color });
+        renderer.drawPath(marks, ring);
+      }
+      for (const [color, dots] of otherDots) {
+        const marks = squares(dots);
+        renderer.drawPath(marks, { fill: color });
+        renderer.drawPath(marks, ring);
+      }
+      for (const [color, dots] of outDots) {
+        const marks = dots.flatMap((d) => circlePath(d.x, d.y, r * 1.08));
+        renderer.drawPath(marks, { fill: color });
+        renderer.drawPath(marks, ring);
+      }
       renderer.flush();
     }
 

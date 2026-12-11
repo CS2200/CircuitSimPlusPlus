@@ -1,23 +1,28 @@
 import { describe, expect, it } from "vitest";
-import type { CsxWire } from "../model/csx";
+import type { CsxWire, Rotation } from "../model/csx";
 import { CircuitDocument } from "../model/document";
 import { compLayout } from "./layout";
 import type { WireValue } from "../ipc/types";
+import { FALLBACK_THEME } from "../render/theme";
 import {
   clockLevelOf,
+  comparatorPinLabel,
   danglingPins,
   DocScene,
   ellipsize,
   fitValueLine,
   memPreviewWord,
   pickWireLabelAt,
+  pinStateColor,
   readableOn,
+  resolvePinMarks,
   safeWidthFix,
   splitterPaths,
   tunnelTagSites,
   valueCardLines,
   valueTextAtWidth,
   widthMismatchMessage,
+  wireStateColor,
   wrapCardText,
 } from "./docScene";
 
@@ -88,6 +93,32 @@ describe("junction collar (coincident connected pins)", () => {
     const scene = new DocScene();
     scene.sync(doc, 0);
     expect(junctionsOf(scene)).toEqual([]);
+  });
+
+  it("drops a free-end X once a new wire joins that point", () => {
+    const doc = CircuitDocument.create();
+    const k = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { free: [5, 1] },
+      b: { free: [7, 1] },
+      points: [
+        [5, 1],
+        [7, 1],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [3, 1],
+        [7, 1],
+      ],
+    });
+    const scene = new DocScene();
+    scene.sync(doc, 0);
+    const ends = (scene as unknown as { freeEnds: { at: { x: number; y: number } }[] }).freeEnds;
+    // The far end is still open; the joined end is no longer a stale X.
+    expect(ends.map((e) => `${e.at.x},${e.at.y}`)).toEqual(["5,1"]);
   });
 });
 
@@ -166,6 +197,102 @@ describe("splitter rail follows rotation", () => {
         ),
       ).toBe(true);
     }
+  });
+});
+
+describe("comparator pin labels follow rotation", () => {
+  const labelsAt = (rot: Rotation) => {
+    const layout = compLayout({
+      id: "c",
+      type: "arith.comparator",
+      pos: [10, 20],
+      rot,
+      attrs: { bitsize: 4 },
+    });
+    return layout.pins
+      .filter((p) => ["a", "b", "lt", "eq", "gt"].includes(p.name))
+      .map((pin) => ({ pin, label: comparatorPinLabel(layout.rect, pin), rect: layout.rect }));
+  };
+
+  it("keeps each label inside the body beside its pin, in every facing", () => {
+    for (const rot of ["E", "S", "W", "N"] as const) {
+      const labels = labelsAt(rot);
+      expect(labels).toHaveLength(5);
+      for (const { pin, label, rect } of labels) {
+        expect(label.x).toBeGreaterThanOrEqual(rect.x);
+        expect(label.x).toBeLessThanOrEqual(rect.x + rect.w);
+        expect(label.y).toBeGreaterThanOrEqual(rect.y);
+        expect(label.y).toBeLessThanOrEqual(rect.y + rect.h);
+        expect(label.align).toBe(
+          pin.facing === "E" ? "right" : pin.facing === "W" ? "left" : "center",
+        );
+      }
+      // Every label lands on a distinct spot: N/S used to stack all three
+      // relation glyphs on the right edge at the same y.
+      expect(new Set(labels.map(({ label }) => `${label.x},${label.y}`)).size).toBe(5);
+    }
+  });
+
+  it("puts east/west labels on the pin's row and north/south labels over its column", () => {
+    for (const rot of ["E", "W"] as const) {
+      for (const { pin, label } of labelsAt(rot)) expect(label.y).toBe(pin.y);
+    }
+    for (const rot of ["N", "S"] as const) {
+      for (const { pin, label } of labelsAt(rot)) expect(label.x).toBe(pin.x);
+    }
+  });
+});
+
+describe("pin marker state colour", () => {
+  const val = (v: string, x = "", z = ""): WireValue => ({ v, x, z });
+
+  it("leaves an un-driven pin to its family colour", () => {
+    expect(pinStateColor(undefined, 1, FALLBACK_THEME)).toBeNull();
+  });
+
+  it("uses the wire's state colours for a single-bit pin", () => {
+    expect(pinStateColor(val("0"), 1, FALLBACK_THEME)).toBe(wireStateColor(FALLBACK_THEME, "low"));
+    expect(pinStateColor(val("1"), 1, FALLBACK_THEME)).toBe(wireStateColor(FALLBACK_THEME, "high"));
+    expect(pinStateColor(val("", "1"), 1, FALLBACK_THEME)).toBe(FALLBACK_THEME.wire.x);
+    expect(pinStateColor(val("", "", "1"), 1, FALLBACK_THEME)).toBe(FALLBACK_THEME.wire.z);
+  });
+
+  it("keeps a known bus on the shared bus hue but still shows X/Z", () => {
+    expect(pinStateColor(val("5"), 4, FALLBACK_THEME)).toBe(FALLBACK_THEME.bus[0]);
+    expect(pinStateColor(val("", "1"), 4, FALLBACK_THEME)).toBe(FALLBACK_THEME.wire.x);
+    expect(pinStateColor(val("", "", "1"), 4, FALLBACK_THEME)).toBe(FALLBACK_THEME.wire.z);
+  });
+});
+
+describe("coincident pin marker colours", () => {
+  const fallback = (kind: "in" | "out" | "inout"): string =>
+    kind === "out" ? "out" : kind === "in" ? "in" : "other";
+
+  it("lets a default marker inherit a live state at the same point", () => {
+    // An unconnected output disc sits on a driven input square; the disc is
+    // drawn last, so without sharing it would hide the green square.
+    const marks = resolvePinMarks(
+      [
+        { at: { x: 0, y: 1 }, kind: "in", state: FALLBACK_THEME.wire.high },
+        { at: { x: 0, y: 1 }, kind: "out", state: null },
+      ],
+      fallback,
+    );
+    expect(marks.map((m) => m.color)).toEqual([FALLBACK_THEME.wire.high, FALLBACK_THEME.wire.high]);
+  });
+
+  it("keeps each live pin's own state and does not colour isolated defaults", () => {
+    const marks = resolvePinMarks(
+      [
+        { at: { x: 0, y: 1 }, kind: "in", state: FALLBACK_THEME.wire.high },
+        { at: { x: 0, y: 1 }, kind: "out", state: FALLBACK_THEME.wire.x },
+        { at: { x: 5, y: 5 }, kind: "in", state: null },
+      ],
+      fallback,
+    );
+    expect(marks[0]?.color).toBe(FALLBACK_THEME.wire.high);
+    expect(marks[1]?.color).toBe(FALLBACK_THEME.wire.x);
+    expect(marks[2]?.color).toBe("in");
   });
 });
 
@@ -347,7 +474,7 @@ describe("canvas diagnostics", () => {
     expect(scene.warningAt({ x: 5.5, y: 9 })).toBeNull();
   });
 
-  it("explains a hanging wire end but does not animate for it", () => {
+  it("leaves a hanging wire end alone unless a tunnel needs it", () => {
     const d = CircuitDocument.create();
     const k = d.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
     d.addWire(0, {
@@ -360,8 +487,10 @@ describe("canvas diagnostics", () => {
     });
     const scene = new DocScene();
     scene.sync(d, 0);
-    expect(scene.warningAt({ x: 7, y: 1 })).toMatchObject({ kind: "open-wire" });
-    expect(scene.hasWarning()).toBe(false); // the X marks it; no blink
+    // An open end is a legal state (an intentional floating wire); the X marks
+    // it, but it is not a diagnostic and does not animate the canvas.
+    expect(scene.warningAt({ x: 7, y: 1 })).toBeNull();
+    expect(scene.hasWarning()).toBe(false);
   });
 
   it("wraps a long diagnostic sentence for the hover card", () => {

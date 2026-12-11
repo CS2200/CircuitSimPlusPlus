@@ -483,28 +483,47 @@ export function gateShape(
         ],
         outBubble: null,
       };
-    case "wiring.ground":
-      // A rake: three bars of decreasing width (the schematic habit).
+    case "wiring.resistor":
+      // A two-terminal zigzag, drawn horizontally between the two edge pins.
       return {
         body: [
-          { t: "M", x: x + w * 0.1, y: y + h * 0.3 },
-          { t: "L", x: x + w * 0.9, y: y + h * 0.3 },
-          { t: "M", x: x + w * 0.25, y: y + h * 0.55 },
-          { t: "L", x: x + w * 0.75, y: y + h * 0.55 },
-          { t: "M", x: x + w * 0.4, y: y + h * 0.8 },
-          { t: "L", x: x + w * 0.6, y: y + h * 0.8 },
+          { t: "M", x, y: y + h / 2 },
+          { t: "L", x: x + w * 0.18, y: y + h / 2 },
+          { t: "L", x: x + w * 0.28, y: y + h * 0.25 },
+          { t: "L", x: x + w * 0.4, y: y + h * 0.75 },
+          { t: "L", x: x + w * 0.52, y: y + h * 0.25 },
+          { t: "L", x: x + w * 0.64, y: y + h * 0.75 },
+          { t: "L", x: x + w * 0.76, y: y + h / 2 },
+          { t: "L", x: x + w, y: y + h / 2 },
+        ],
+        extra: [],
+        outBubble: null,
+      };
+    case "wiring.ground":
+      // A rake below an upward stem: the port is the top edge, so a GND
+      // symbol hangs from its wire the way a schematic draws it.
+      return {
+        body: [
+          { t: "M", x: x + w / 2, y },
+          { t: "L", x: x + w / 2, y: y + h * 0.62 },
+          { t: "M", x: x + w * 0.18, y: y + h * 0.62 },
+          { t: "L", x: x + w * 0.82, y: y + h * 0.62 },
+          { t: "M", x: x + w * 0.3, y: y + h * 0.79 },
+          { t: "L", x: x + w * 0.7, y: y + h * 0.79 },
+          { t: "M", x: x + w * 0.42, y: y + h * 0.92 },
+          { t: "L", x: x + w * 0.58, y: y + h * 0.92 },
         ],
         extra: [],
         outBubble: null,
       };
     case "wiring.power":
-      // A bar on a stem — the other half of the pair.
+      // A bar above a downward stem: VCC's port is the bottom edge.
       return {
         body: [
-          { t: "M", x: x + w / 2, y: y + h * 0.25 },
-          { t: "L", x: x + w / 2, y: y + h * 0.65 },
-          { t: "M", x: x + w * 0.25, y: y + h * 0.25 },
-          { t: "L", x: x + w * 0.75, y: y + h * 0.25 },
+          { t: "M", x: x + w / 2, y: y + h * 0.2 },
+          { t: "L", x: x + w / 2, y: y + h },
+          { t: "M", x: x + w * 0.18, y: y + h * 0.2 },
+          { t: "L", x: x + w * 0.82, y: y + h * 0.2 },
         ],
         extra: [],
         outBubble: null,

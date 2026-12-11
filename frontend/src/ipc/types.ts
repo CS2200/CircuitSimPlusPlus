@@ -68,6 +68,15 @@ export interface NetMapEntry {
   wires: WireIdx[];
 }
 
+/** One pin's net in a specific circuit instance (open pins included). */
+export interface PinMapEntry {
+  net: NetId;
+  instance: string;
+  circuit: string;
+  comp_id: CompId;
+  pin: string;
+}
+
 export type NamedKind = "ram" | "rom" | "register" | "probe";
 
 /** A component with a unique validated `name` (autograder/watch addressable). */
@@ -91,6 +100,8 @@ export interface LoadResult {
   ok: boolean;
   errors: LoadError[];
   net_map: NetMapEntry[];
+  /** Every pin's net, open pins included (contract v1.5). */
+  pin_map?: PinMapEntry[];
   named: NamedComponent[];
 }
 

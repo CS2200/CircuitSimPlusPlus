@@ -90,6 +90,7 @@ pub const KNOWN_TYPES: &[&str] = &[
     "wiring.power",
     "wiring.probe",
     "wiring.reset",
+    "wiring.resistor",
     "wiring.splitter",
     "wiring.transistor",
     "wiring.tunnel",
@@ -221,6 +222,12 @@ pub enum CompKind {
     /// the UI highlights (`sim_halted.details`), and the buffer hardcodes `en`.
     Transistor {
         /// Data width in bits.
+        bitsize: u32,
+    },
+    /// Passive pull resistor (`wiring.resistor`): a two-terminal part that
+    /// copies one side's value to the other only when that side is floating.
+    Resistor {
+        /// Width in bits.
         bitsize: u32,
     },
     /// I/O pin (`wiring.pin`) — part of the containing circuit's interface.
@@ -662,6 +669,19 @@ fn analyze(type_: &str, attrs: &Map<String, Json>) -> Option<(Vec<PinSig>, Vec<S
                 ],
                 c,
                 CompKind::Transistor { bitsize: b },
+            )
+        }
+        // Two-terminal passive: both sides are bidirectional, so the engine can
+        // use whichever side is actually driven as the source and pull the
+        // floating side to it. Widths must agree with the nets it joins.
+        "wiring.resistor" => {
+            let mut c = AttrCheck::new(attrs, &["bitsize"] as &[&str]);
+            let b = c.bitsize(1);
+            c.finish();
+            (
+                vec![PinSig::io("a", b), PinSig::io("b", b)],
+                c,
+                CompKind::Resistor { bitsize: b },
             )
         }
         // A tunnel port is a two-pin zero-delay short between its user-facing

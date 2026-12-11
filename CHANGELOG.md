@@ -14,6 +14,28 @@ stand in for a changelog.
 
 ### Added
 
+- **Comparator operands read A and B.** The two input pins are labelled beside
+  the body (and follow the part's rotation), so the comparison order is clear
+  next to the existing `<`, `=` and `>` output labels.
+- **Pins preview their live state.** Once a simulation is loaded, every terminal
+  takes the colour its wire would show — a green-tinged grey for a definite 0,
+  green for 1, red/blue for X/Z, and the bus hue for a known multi-bit value.
+  The engine now reports every pin's net, so an open output shows its value
+  before any wire touches it. Parts with no simulation keep their family
+  colours, so the canvas stays calm while editing.
+- **Rotate a selection as a block.** Selecting several joined parts and pressing
+  R now turns the whole selection about its centre — positions, body facings and
+  internal wires move together like rotating the sheet — instead of spinning
+  each symbol in place and re-routing around it.
+- **Start a wire on empty grid.** Clicking empty canvas begins a wire from that
+  whole-grid point; dragging still box-selects, and click-click/drag routing work
+  as before.
+- **A resistor part.** The Wiring group has a two-terminal `wiring.resistor`.
+  When one side floats it is pulled to whatever the other side is driven to; two
+  driven sides merge like ordinary drivers (so 1 against 0 reports a short).
+- **Copper can be deliberately unused.** A wire with free space at both ends —
+  and only that wire — is drawn in the neutral disconnected grey. A definite 0
+  stays a signal, in a grey warmed slightly toward green.
 - **Convert a wire's net to a named tunnel group.** Select a wire, choose
   **Convert to Tunnels**, and name the net. Every pin (and dangling end) on that
   electrical net gets a tunnel port with a short local lead, the plain copper is
@@ -43,6 +65,12 @@ stand in for a changelog.
 
 ### Removed
 
+- **A bare open wire end is no longer a warning.** A floating wire can be
+  intentional; only tunnels still report a disconnected local lead, an unpaired
+  group, or a width mismatch.
+- **The comparator's Signed option lost its noisy CircuitSim CE hint.** The
+  checkbox still switches between 2's-complement and unsigned comparison, but no
+  longer explains that with a reference to the old app's comparison type.
 - **Custom wire and tunnel colours.** Wires no longer carry a user-chosen
   stroke colour, and a tunnel port no longer carries one either. Wires always
   use the state colours (low/high/Z/X) and the single bus identity colour.
@@ -53,6 +81,43 @@ stand in for a changelog.
 
 ### Fixed
 
+- **A short through a pinless trunk is a short.** The engine now treats every
+  wire as its own electrical node; a junction onto a floating trunk that has no
+  pin of its own used to resolve to nothing, so two supply leads branching onto
+  it stayed separate nets. VCC joined to GND through such a trunk now reports
+  contention (X/short).
+- **All of an unused net is grey, not just one wire.** The "nothing here" colour
+  follows the whole pinless net, so a free trunk and its joined branch pieces
+  share the neutral grey.
+- **Low and high no longer read as the same green.** A definite 0 keeps its
+  green-tinged grey, while a driven 1 leans toward a brighter emerald/mint, so
+  "on" is clearly a different hue rather than just a greener grey.
+- **Clicking empty space with a selection deselects.** The "start a wire on an
+  empty grid point" gesture applies only when nothing is selected.
+- **Segment picking stops at branch intersections.** When a wire junctions onto
+  another wire, the meeting point becomes a vertex on the parent immediately;
+  older files get the same geometry on open. The second click can then select
+  the piece on either side of the branch. This is geometry-only, so it needs no
+  format-version bump; retired `wire.color`/tunnel-colour fields are already
+  dropped on load/save.
+- **Wires stay on the whole grid.** New free ends and dragged bends snap to
+  whole units, route lanes round outward to the lattice, and half-step points in
+  an older file are rounded on load (pin endpoints still land exactly on pins).
+- **VCC and GND stand the conventional way up.** VCC's port is on the bottom and
+  GND's on the top by default, with integral 2×3 bodies, so their pins and the
+  wires that meet them line up instead of exposing half-step geometry.
+- **A joined free end loses its stale X.** Once a new wire junctions onto a
+  dangling end, the open-end marker is removed; merely touching another wire
+  does not count as a join.
+- **The short warning says what happened.** It now reports a net driven both
+  1 (high) and 0 (low), naming the short rather than only saying "unknown".
+- **Coincident pins keep their live colour.** When a driven pin sits under an
+  unconnected one, the stacked marker now inherits the live state instead of
+  covering it with a default family colour.
+- **A rotated comparator keeps its `<`, `=` and `>` labels beside their pins.**
+  The relation glyphs follow the outputs onto whichever edge the part faces
+  instead of staying on the unrotated right edge (where a west-facing part put
+  them on the input side, and north/south stacked all three in one spot).
 - **A memory autoload file now shows up in the Inspector.** After a reset (or a
   load), the Contents row and hex editor read the engine's restored image
   instead of the document's usually-empty `contents`; the editor keeps waiting

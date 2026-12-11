@@ -523,6 +523,7 @@ impl Session {
             ok: false,
             errors,
             net_map: Vec::new(),
+            pin_map: Vec::new(),
             named: Vec::new(),
         };
         let doc = match format::load_document(bytes) {
@@ -546,6 +547,7 @@ impl Session {
             Ok((engine, nl, _table)) => {
                 let root_flat = root_flat_map(&doc, &nl);
                 let net_map = nl.net_map.clone();
+                let pin_map = nl.pin_map.clone();
                 let named = nl.named.clone();
                 let st = SimState {
                     engine,
@@ -589,6 +591,7 @@ impl Session {
                     ok: true,
                     errors: Vec::new(),
                     net_map,
+                    pin_map,
                     named,
                 }
             }
@@ -722,6 +725,7 @@ impl Sim for Session {
                         wire_idx: None,
                     }],
                     net_map: Vec::new(),
+                    pin_map: Vec::new(),
                     named: Vec::new(),
                 }
             }

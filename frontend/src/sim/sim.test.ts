@@ -106,6 +106,14 @@ describe("SimStore", () => {
     expect(seen).toBe(2);
   });
 
+  it("keeps a per-instance pin map, open pins included", () => {
+    const store = new SimStore();
+    store.onLoaded(new Map(), [], new Map([["", new Map([["1:out", 7]])]]));
+    expect(store.pinToNetByInstance.get("")?.get("1:out")).toBe(7);
+    store.reset();
+    expect(store.pinToNetByInstance.size).toBe(0);
+  });
+
   it('keeps a per-instance wire map, rooting the flat map at "" (v1.4)', () => {
     const store = new SimStore();
     store.onLoaded(

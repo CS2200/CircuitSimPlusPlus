@@ -274,7 +274,16 @@ export class SimController {
       }
       for (const w of entry.wires) m.set(w, entry.net);
     }
-    this.store.onLoaded(wireToNetByInstance, result.named);
+    const pinToNetByInstance = new Map<string, Map<string, NetId>>();
+    for (const entry of result.pin_map ?? []) {
+      let m = pinToNetByInstance.get(entry.instance);
+      if (m === undefined) {
+        m = new Map<string, NetId>();
+        pinToNetByInstance.set(entry.instance, m);
+      }
+      m.set(`${entry.comp_id}:${entry.pin}`, entry.net);
+    }
+    this.store.onLoaded(wireToNetByInstance, result.named, pinToNetByInstance);
     this.loadedSig = netlistSignature(doc);
     return true;
   }

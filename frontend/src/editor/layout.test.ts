@@ -6,6 +6,17 @@ import type { CsxComponent } from "../model/csx";
 const and2: CsxComponent = { id: "c1", type: "gate.and", pos: [10, 10] };
 
 describe("catalog", () => {
+  it("seeds VCC's port downward and GND's upward", () => {
+    const power = compLayout({ id: "p", type: "wiring.power", pos: [0, 0] });
+    const ground = compLayout({ id: "g", type: "wiring.ground", pos: [0, 0] });
+    expect(power.pins.find((p) => p.name === "out")?.facing).toBe("S");
+    expect(ground.pins.find((p) => p.name === "out")?.facing).toBe("N");
+    // Both pins still sit on whole grid units.
+    expect(power.pins[0]?.x).toBe(1);
+    expect(power.pins[0]?.y).toBe(3);
+    expect(ground.pins[0]?.y).toBe(0);
+  });
+
   it("every PALETTE type has a spec", () => {
     for (const group of PALETTE) {
       for (const item of group.items) {

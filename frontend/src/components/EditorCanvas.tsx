@@ -477,10 +477,25 @@ export default forwardRef<
           anim === null || pathIds === null || pathIds.length < 2
             ? null
             : (((((tMs - anim.start) / PATH_FLOW_MS) * PATH_FLOW_PASSES) % 1) + 1) % 1;
+        const rawPinMap = store.pinToNetByInstance.get(viewInstance) ?? null;
+        // The engine keys pins by document-order index; the canvas knows the
+        // component ids, so translate once per frame.
+        const pinMap = new Map<string, number>();
+        if (rawPinMap !== null) {
+          for (const [key, net] of rawPinMap) {
+            const sep = key.indexOf(":");
+            const comp = viewCircuit.components[Number(key.slice(0, sep))];
+            if (comp !== undefined) pinMap.set(`${comp.id}${key.slice(sep)}`, net);
+          }
+        }
         simOverlay = {
           cycle: store.cycle,
           valueForWire: (i) => {
             const net = wireMap?.get(i);
+            return net === undefined ? undefined : store.netValues.get(net);
+          },
+          valueForPin: (compId, pin) => {
+            const net = pinMap?.get(`${compId}:${pin}`);
             return net === undefined ? undefined : store.netValues.get(net);
           },
           valueForNamed: (id) => {

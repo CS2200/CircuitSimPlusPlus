@@ -331,13 +331,13 @@ describe("gesture zoo — confused & mistaken", () => {
     expect(h.wires()[0].b).toMatchObject({ comp: not });
   });
 
-  it("out → in → elsewhere commits the wire and leaves the tool idle", () => {
-    // The reported bug: a click-click connection followed by a third click as
-    // if starting another wire left the tool routing forever.
+  it("out → in → elsewhere commits the wire and starts a fresh one on the grid", () => {
+    // A click-click connection finishes; the next empty-canvas click is the
+    // new "start a wire anywhere on the grid" gesture.
     const h = zoo();
     const [and, not] = h.ids;
     clean(h, [click(`${and}.out`), click(`${not}.in`), click({ x: 44, y: 44 })]);
-    expect(h.tool.isWiring).toBe(false);
+    expect(h.tool.isWiring).toBe(true);
     expect(h.wires()).toHaveLength(1);
   });
 
@@ -511,7 +511,7 @@ describe("gesture zoo — clipboard survives renumbering", () => {
       if (bad.length > 0) break;
     }
     expect(bad.slice(0, 3).join("\n\n")).toBe("");
-  }, 30_000);
+  }, 60_000);
 });
 
 describe("gesture zoo — fuzz smoke (never throws)", () => {

@@ -190,10 +190,13 @@ function candidates(
   const bodies = [bodyA, bodyB].filter((r): r is Rect => r !== null);
   const xs = [a.x, b.x, P1.x, P2.x, ...bodies.flatMap((r) => [r.x, r.x + r.w])];
   const ys = [a.y, b.y, P1.y, P2.y, ...bodies.flatMap((r) => [r.y, r.y + r.h])];
-  const xL = Math.min(...xs) - clear;
-  const xR = Math.max(...xs) + clear;
-  const yT = Math.min(...ys) - clear;
-  const yB = Math.max(...ys) + clear;
+  // Lanes are rounded OUTWARD to whole grid units even though clearance is
+  // half a cell: bodies and pins are integral, so this keeps every drawn bend
+  // on the lattice instead of leaving wires on 0.5 steps.
+  const xL = Math.floor(Math.min(...xs) - clear);
+  const xR = Math.ceil(Math.max(...xs) + clear);
+  const yT = Math.floor(Math.min(...ys) - clear);
+  const yB = Math.ceil(Math.max(...ys) + clear);
   const out: Vec2[][] = [
     [a, P1, { x: P2.x, y: P1.y }, P2, b],
     [a, P1, { x: P1.x, y: P2.y }, P2, b],

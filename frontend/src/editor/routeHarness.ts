@@ -1048,6 +1048,7 @@ const FUZZ_TYPES = [
   "wiring.constant",
   "wiring.clock",
   "wiring.reset",
+  "wiring.resistor",
   "wiring.splitter",
   "wiring.transistor",
   "wiring.power",

@@ -889,12 +889,17 @@ describe("wire ops", () => {
   });
 
   it("removeSegment deletes the wire when the segment IS the whole wire", () => {
-    const { doc, c, w0, w1 } = fixture();
-    // w0 is straight in the fixture; w1 is junctioned onto it, so the usual
-    // cascade applies.
-    expect(doc.circuit(c).wires[w0].points).toHaveLength(2);
-    doc.removeSegment(c, w0, 0);
-    expect(doc.circuit(c).wires.some((_, i) => i === w0 || i === w1)).toBe(false);
+    const doc = CircuitDocument.create();
+    const w = doc.addWire(0, {
+      a: { free: [0, 0] },
+      b: { free: [5, 0] },
+      points: [
+        [0, 0],
+        [5, 0],
+      ],
+    });
+    doc.removeSegment(0, w, 0);
+    expect(doc.circuit(0).wires).toHaveLength(0);
   });
 
   it("removeSegment is one undo step, labelled for the user", () => {
@@ -932,8 +937,10 @@ describe("wire ops", () => {
     expect(doc.historyDepth).toBe(depth + 1);
     expect(doc.circuit(c).wires[w0].points[1]).toEqual([12, 10]);
     doc.undo();
+    // The fixture's branch meeting point is a real vertex on the parent now.
     expect(doc.circuit(c).wires[w0].points).toEqual([
       [8, 6],
+      [10, 6],
       [15, 6],
     ]);
   });
@@ -1304,6 +1311,81 @@ describe("normalizePinEnds (healing a file written against older symbol sizes)",
     const before = JSON.stringify(doc.circuit(0));
     doc.normalizePinEnds();
     expect(JSON.stringify(doc.circuit(0))).toBe(before);
+  });
+});
+
+describe("normalizeWireGrid (healing half-step wires)", () => {
+  it("rounds free ends, bends and midpoints while leaving pin ends alone", () => {
+    const doc = CircuitDocument.create();
+    const k = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { free: [7.5, 1.5] },
+      points: [
+        [3, 1],
+        [5.5, 1.5],
+        [7.5, 1.5],
+      ],
+      midpoints: [[5.5, 1.5]],
+    });
+    doc.normalizeWireGrid();
+    const wire = doc.circuit(0).wires[0];
+    expect(wire.points).toEqual([
+      [3, 1],
+      [6, 2],
+      [8, 2],
+    ]);
+    expect(wire.midpoints).toEqual([[6, 2]]);
+    expect(wire.a).toEqual({ comp: k, pin: "out" }); // still names its pin
+  });
+
+  it("is the identity on an already-integral wire and makes no undo step", () => {
+    const doc = CircuitDocument.create();
+    const k = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { free: [7, 1] },
+      points: [
+        [3, 1],
+        [7, 1],
+      ],
+    });
+    const before = JSON.stringify(doc.circuit(0));
+    const undo = doc.canUndo;
+    doc.normalizeWireGrid();
+    expect(JSON.stringify(doc.circuit(0))).toBe(before);
+    expect(doc.canUndo).toBe(undo);
+  });
+});
+
+describe("junction vertices (segment picking splits at intersections)", () => {
+  it("adds the branch's meeting point as a vertex on the parent wire", () => {
+    const doc = CircuitDocument.create();
+    const k = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    doc.addWire(0, {
+      a: { free: [0, 4] },
+      b: { free: [10, 4] },
+      points: [
+        [0, 4],
+        [10, 4],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: k, pin: "out" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [3, 1],
+        [3, 4],
+      ],
+    });
+    const parent = doc.circuit(0).wires[0];
+    expect(parent.points).toEqual([
+      [0, 4],
+      [3, 4],
+      [10, 4],
+    ]);
+    // Both pieces are now separately pickable — the branch is the boundary.
+    expect(doc.circuit(0).wires[1].b).toEqual({ join: { wire: 0, segment: 0 } });
   });
 });
 

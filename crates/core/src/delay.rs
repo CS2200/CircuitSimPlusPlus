@@ -707,6 +707,8 @@ enum Class {
     /// Gates, plexers, arithmetic, controlled buffer.
     Comb,
     Splitter,
+    /// Two-terminal passive with bidirectional pins (resistor).
+    Resistor,
     Register,
     Ram,
     Rom,
@@ -719,6 +721,7 @@ enum Class {
 fn class_of(type_: &str, has_inputs: bool, has_outputs: bool) -> Class {
     match type_ {
         "wiring.splitter" => Class::Splitter,
+        "wiring.resistor" => Class::Resistor,
         "mem.register" => Class::Register,
         "mem.ram" => Class::Ram,
         "mem.rom" => Class::Rom,
@@ -1319,7 +1322,7 @@ impl DelayEngine {
         let cycle_comp = crate::engine_common::on_cycle(&eng.netlist, &eng.comps);
         eng.cycle_comp = cycle_comp;
         for c in residue.iter().copied() {
-            if eng.comps[c as usize].is_splitter() {
+            if eng.comps[c as usize].is_bidirectional() {
                 continue;
             }
             for (_, net) in &eng.cdata[c as usize].out_pins {
@@ -2032,6 +2035,7 @@ impl DelayEngine {
         let class = match self.cdata[ci].class {
             Class::Comb => "comb",
             Class::Splitter => "splitter",
+            Class::Resistor => "resistor",
             Class::Register => "register",
             Class::Ram => "ram",
             Class::Rom => "rom",
@@ -2590,7 +2594,7 @@ impl DelayEngine {
                 }
             }
         }
-        let outs = if beh.is_splitter() {
+        let outs = if beh.is_bidirectional() {
             let nets: Vec<Cow<Value>> = cd
                 .in_pins
                 .iter()
@@ -2622,7 +2626,7 @@ impl DelayEngine {
             // `CSIM_DEBUG_SPLITTER_SHAPE=1`: print every splitter's authored flags once.
             // A split whose only other drivers are splitters is the shape Round 11's
             // falsified rule targeted — count it before changing anything.
-            if debug_splitter_shape() {
+            if beh.is_splitter() && debug_splitter_shape() {
                 static SEEN: std::sync::Mutex<Option<std::collections::BTreeSet<usize>>> =
                     std::sync::Mutex::new(None);
                 let mut g = SEEN.lock().unwrap();
@@ -2657,10 +2661,15 @@ impl DelayEngine {
                     eprintln!("SPLITSHAPE #{c} pins[{}]", flags.join(" "));
                 }
             }
-            let outs = beh.eval_splitter(&nets);
+            let outs = if beh.is_splitter() {
+                beh.eval_splitter(&nets)
+            } else {
+                beh.eval_resistor(&nets)
+            };
             // `CSIM_DEBUG_SPLITTER=<comp idx>`: show what a splitter was handed and what
             // it drove. Env-gated, read once; inert otherwise.
-            let watch = comp_matches(&self.netlist, c, &debug_spec("CSIM_DEBUG_SPLITTER"));
+            let watch = beh.is_splitter()
+                && comp_matches(&self.netlist, c, &debug_spec("CSIM_DEBUG_SPLITTER"));
             if watch {
                 let drv = |net: u32| {
                     self.net_drivers
@@ -3428,7 +3437,7 @@ impl DelayEngine {
     ) -> Result<(), Halt> {
         let c = comp as usize;
         match self.cdata[c].class {
-            Class::Comb | Class::Splitter | Class::Rom => {
+            Class::Comb | Class::Splitter | Class::Resistor | Class::Rom => {
                 self.eval_and_schedule(comp, time, Some(net))?;
             }
             Class::Ram => match pin {
@@ -3664,8 +3673,8 @@ impl DelayEngine {
                 continue;
             }
             let beh = &self.comps[c];
-            if beh.is_splitter() {
-                continue; // splitters consume nothing
+            if beh.is_bidirectional() {
+                continue; // splitters/resistors consume nothing
             }
             // Most components have no floating input at cycle close, so scan the views
             // first and only build the owned input list when there is a `Z` to substitute
@@ -6564,6 +6573,46 @@ mod tests {
         for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             assert!(g == w, "first mismatch at pop #{i}: got {g:?} want {w:?}");
         }
+    }
+
+    #[test]
+    fn resistor_pulls_a_floating_net_and_two_supplies_short() {
+        // A resistor from VCC to an otherwise-open net pulls that net high.
+        let json = format!(
+            r##"{{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t", {SETTINGS},
+            "circuits": [{{ "name": "main", "components": [
+                {{"id":"v","type":"wiring.power","pos":[0,0]}},
+                {{"id":"r","type":"wiring.resistor","pos":[0,0]}},
+                {{"id":"p","type":"wiring.probe","pos":[0,0],"name":"p"}}
+            ], "wires": [
+                {{"a":{{"comp":"v","pin":"out"}},"b":{{"comp":"r","pin":"a"}}}},
+                {{"a":{{"comp":"r","pin":"b"}},"b":{{"comp":"p","pin":"in"}}}}
+            ]}}]
+        }}"##
+        );
+        let eng = engine(&json, 500);
+        assert_eq!(eng.named_value("p"), Some(k(1, 1)), "resistor pulls high");
+
+        // VCC wired straight to GND is the canonical short: the net resolves X.
+        let short = format!(
+            r##"{{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t", {SETTINGS},
+            "circuits": [{{ "name": "main", "components": [
+                {{"id":"v","type":"wiring.power","pos":[0,0]}},
+                {{"id":"g","type":"wiring.ground","pos":[0,0]}},
+                {{"id":"p","type":"wiring.probe","pos":[0,0],"name":"p"}}
+            ], "wires": [
+                {{"a":{{"comp":"v","pin":"out"}},"b":{{"comp":"g","pin":"out"}}}},
+                {{"a":{{"comp":"v","pin":"out"}},"b":{{"comp":"p","pin":"in"}}}}
+            ]}}]
+        }}"##
+        );
+        let eng = engine(&short, 500);
+        assert!(
+            eng.named_value("p").expect("probe").has_x(),
+            "VCC + GND must contend"
+        );
     }
 }
 

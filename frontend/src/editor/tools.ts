@@ -976,7 +976,7 @@ export class ToolMachine {
         const circuit = this.doc.circuit(this.circuitIdx());
         const w = circuit.wires[d.wireIdx];
         if (w === undefined || d.pointIdx <= 0 || d.pointIdx + 1 >= d.original.length) break;
-        const p = snapPoint(world, 0.5);
+        const p = snapPoint(world, 1);
         const prev = d.original[d.pointIdx - 1];
         const next = d.original[d.pointIdx + 1];
         const cur = d.original[d.pointIdx];
@@ -1184,6 +1184,25 @@ export class ToolMachine {
       return;
     }
     if (this.drag.kind === "boxing") {
+      // A plain click on empty canvas starts a wire from that grid point, but
+      // only when nothing is selected: with a selection, empty space is the
+      // familiar "click off to deselect" gesture. A real drag still box-selects.
+      if (!dragged && !this.drag.additive && this.selection.isEmpty) {
+        const at = snapPoint(world ?? this.drag.current, 1);
+        this.wiring = {
+          from: { free: [at.x, at.y] },
+          circuit: this.circuitIdx(),
+          startDir: null,
+          startBody: null,
+          anchors: [at],
+          midpoints: [],
+          cursor: at,
+          flip: false,
+        };
+        this.drag = { kind: "idle" };
+        this.changed();
+        return;
+      }
       const rect = normRect(this.drag.start, this.drag.current);
       const found = this.scene.pickRect(rect);
       if (this.drag.additive) {
@@ -1516,6 +1535,34 @@ export class ToolMachine {
       // A structural edit invalidates any in-progress wire: its start anchor was
       // captured at press time, so the start pin may have moved/rotated away.
       this.wiring = null;
+      if (this.selection.components.size > 1) {
+        // Multi-part rotation turns the whole selection as a block: positions
+        // and internal wires move with it, not just each symbol's facing.
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const id of this.selection.components) {
+          const r = this.scene.rectOf(id);
+          if (r === null) continue;
+          minX = Math.min(minX, r.x);
+          minY = Math.min(minY, r.y);
+          maxX = Math.max(maxX, r.x + r.w);
+          maxY = Math.max(maxY, r.y + r.h);
+        }
+        if (Number.isFinite(minX) && Number.isFinite(minY)) {
+          const pivot = { x: Math.round((minX + maxX) / 2), y: Math.round((minY + maxY) / 2) };
+          const circuit = this.doc.circuit(this.circuitIdx());
+          const sizes = new Map<string, { w: number; h: number }>();
+          for (const id of this.selection.components) {
+            const comp = circuit.components.find((x) => x.id === id);
+            if (comp !== undefined) sizes.set(id, compSize(comp, this.doc.circuits));
+          }
+          this.doc.rotateGroup(this.circuitIdx(), this.selection.components, pivot, sizes, ccw);
+          this.changed();
+          return;
+        }
+      }
       this.doc.rotateComponents(this.circuitIdx(), this.selection.components, ccw);
       this.changed();
     }
@@ -2018,7 +2065,7 @@ export class ToolMachine {
         };
       }
     }
-    const cursor = snapPoint(world, 0.5);
+    const cursor = snapPoint(world, 1);
     const leg = routeLeg(last, aEnd, cursor, { dir: null, body: null }, { flip: w.flip, incoming });
     return { points: cleanPolyline([...w.anchors, ...leg.slice(1)]), finish: null };
   }

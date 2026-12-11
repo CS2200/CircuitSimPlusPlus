@@ -99,6 +99,26 @@ pub struct NetMapEntry {
     pub wires: Vec<WireIdx>,
 }
 
+/// One pin's net, for the UI's live pin preview. Every pin has a net even
+/// when no wire touches it, so an open output can still show the value the
+/// engine drives there. `comp_id` follows the same document-order convention
+/// as [`NamedComponent`], and `instance`/`circuit` identify the sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinMapEntry {
+    /// The derived net.
+    pub net: NetId,
+    /// Instance path of the circuit holding the pin (`""` at root).
+    #[serde(default)]
+    pub instance: String,
+    /// Name of the circuit the pin's component belongs to.
+    #[serde(default)]
+    pub circuit: CircuitName,
+    /// Document-order component index within `circuit`.
+    pub comp_id: CompId,
+    /// Pin name (e.g. `out`, `q`, `in0`).
+    pub pin: String,
+}
+
 /// Kinds of components addressable by name from the autograder and watch
 /// panel (DESIGN.md §8.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +169,9 @@ pub struct LoadResult {
     pub errors: Vec<LoadError>,
     /// Net → wires mapping for UI net-extent highlighting.
     pub net_map: Vec<NetMapEntry>,
+    /// Every pin's net (open pins included), for live pin previews.
+    #[serde(default)]
+    pub pin_map: Vec<PinMapEntry>,
     /// All named (autograder/watch-addressable) components.
     pub named: Vec<NamedComponent>,
 }
