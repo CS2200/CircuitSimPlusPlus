@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """CPU fixture generator: multicycle.csx (B11).
 
+The 5-stage pipeline is deliberately **not** generated here: that design is the
+Extra Credit project and must not ship as a course fixture. The synthetic
+`pipeline_100k_cycles` engine test covers the large-design performance path.
+
 Implements the LC-2200 subset (DESIGN-adjacent, 32-bit, word-addressed,
 16 registers, $0 hardwired to 0):
 

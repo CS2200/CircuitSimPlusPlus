@@ -40,6 +40,7 @@ const cargo = (...args) => ({ cmd: "cargo", args });
 const CHECK_FIXTURES = path.join(ROOT, "scripts", "check-fixtures.mjs");
 const CHECK_SIGNING = path.join(ROOT, "scripts", "check-signing.mjs");
 const CHECK_CHANGELOG = path.join(ROOT, "scripts", "changelog.mjs");
+const CHECK_CONTRACT = path.join(ROOT, "scripts", "check-contract.mjs");
 
 // --- targets -----------------------------------------------------------------
 // Each target is a list of steps run in order, stopping at the first failure.
@@ -82,6 +83,11 @@ const TARGETS = {
     steps: [{ cmd: process.execPath, args: [CHECK_CHANGELOG, "--check"] }],
   },
 
+  contract: {
+    help: "IPC fields agree across api.rs/types.ts/ipc.md; format + package versions and workflow pins agree",
+    steps: [{ cmd: process.execPath, args: [CHECK_CONTRACT] }],
+  },
+
   ui: {
     help: "frontend production build — tsc --noEmit && vite build -> frontend/dist",
     requiresFrontend: true,
@@ -95,8 +101,8 @@ const TARGETS = {
   },
 
   check: {
-    help: "the full commit gate: signing, changelog, backend then frontend (default target)",
-    steps: ["signing", "changelog", "check:backend", "check:frontend"],
+    help: "the full commit gate: signing, changelog, contract, backend then frontend (default target)",
+    steps: ["signing", "changelog", "contract", "check:backend", "check:frontend"],
   },
 
   e2e: {

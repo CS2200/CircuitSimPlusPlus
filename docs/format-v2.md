@@ -32,7 +32,10 @@ in `DESIGN.md` is a _sketch_; this document is the _normative_ realization.
   itself), re-stamped on every save. It is an **integrity checksum, not a cryptographic
   signature** — there is no key, so a determined editor can recompute or drop it. It catches
   accidental corruption and hand-edits; it is evidence, not proof.
-- Encoding: UTF-8 JSON. Files are student-facing and live in git — see §6 (canonical form).
+- Encoding: the document payload is canonical UTF-8 JSON. The live `.csx` is a
+  binary history container that stores that payload (see `docs/format-history.md`);
+  the JSON form is also the import/export contract, and files are student-facing
+  and live in git — see §6 (canonical form).
 
 ## 2. Document structure
 

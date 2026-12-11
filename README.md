@@ -73,7 +73,7 @@ crates/
   cli/      csim — headless autograder / CLI binary
   app/      csim-app — Tauri desktop shell (thin adapter over csim-core)
 frontend/   React 19 + TypeScript + Vite UI (canvas editor, sim controls)
-tests/      .csx fixtures (ALU, FSM, multicycle & 5-stage CPUs, negatives)
+tests/      .csx fixtures (ALU, FSM, multicycle CPU, negatives)
 gradescope/ Dockerfile for the autograder image
 scripts/    build runner — `node scripts/build.mjs` (thin wrapper, see below)
 docs/       Specs and task lists (above)
@@ -131,7 +131,7 @@ musl`); the raw invocations below are what it and CI execute.
 ```bash
 # Build + test the workspace default members (core + cli; not the Tauri shell)
 cargo build
-cargo test -p csim-core -p csim          # 254 unit + 9 golden + 14 CLI tests
+cargo test -p csim-core -p csim          # unit + integration + golden + CLI suites
 cargo clippy -p csim-core -p csim --all-targets -- -D warnings
 cargo fmt --all -- --check
 
@@ -246,9 +246,12 @@ docker run --rm --memory=2g csim-autograder   # in-image fixture self-test
 
 The image builds the musl-static `csim`, runs the full test suite during the
 build, and self-tests a fixture at container start so a broken image never
-reaches students. M1 acceptance: a ~3.4k-component 5-stage pipeline grades in
-well under 10 s with ~3 MB RSS in a 2 GB container. Grading contract (exit
-codes, assertions, test-spec files): `docs/autograder.md`.
+reaches students. M1 acceptance (measured with the course pipeline, which is
+the Extra Credit project and therefore not shipped as a fixture): a
+~3.4k-component 5-stage pipeline grades in well under 10 s with ~3 MB RSS in a
+2 GB container. The synthetic `pipeline_100k_cycles` engine probe remains the
+in-repo performance stand-in. Grading contract (exit codes, assertions,
+test-spec files): `docs/autograder.md`.
 
 ## Releasing (DESIGN.md §9)
 
@@ -289,17 +292,20 @@ Locally, `node scripts/build.mjs check` is the same commit gate.
 
 - **Contracts are pinned.** `docs/ipc.md` + `crates/core/src/api.rs` +
   `frontend/src/ipc/types.ts` are one contract in three spellings; change all
-  three together and note it in DESIGN.md. The `.csx` schema lives in
+  three together and note it in DESIGN.md. `scripts/check-contract.mjs` (part of
+  `build.mjs check`) fails on field-set drift, version disagreement, a missing
+  changelog link or mismatched workflow pins. The `.csx` schema lives in
   `docs/format-v2.md`; bump `version` for breaking changes and ship a migration.
 - **Ownership boundaries** (from the parallel build): backend owns
   `crates/core`, `crates/cli`, `tests`; frontend owns `frontend/`, `crates/app`;
   `DESIGN.md`/`docs/tasks/` are maintainer-owned. See `docs/tasks/README.md`.
 - Gates before committing: the runner does exactly the documented gate —
-  `node scripts/build.mjs check` (backend fixture drift/fmt/clippy/test, then
-  frontend lint/test/build). Equivalently by hand: `cargo fmt --all && cargo
-  clippy --workspace --all-targets -- -D warnings && cargo test --workspace` and,
-  if you touched `frontend/`, `npm run lint && npm run test && npm run build`
-  (+ `test:e2e`).
+  `node scripts/build.mjs check` (signing/changelog/contract, backend fixture
+  drift/fmt/clippy/test, then frontend lint/test/build). Equivalently by hand:
+  `cargo fmt --all && cargo clippy -p csim-core -p csim --all-targets -- -D
+  warnings && cargo test -p csim-core -p csim` (the Tauri shell is `-p
+  csim-app`, which needs webview deps) and, if you touched `frontend/`,
+  `npm run lint && npm run test && npm run build` (+ `test:e2e`).
 - Docs-as-code: semantic decisions get written into the `docs/` specs in the
   same commit as the behavior, not left in comments.
 

@@ -212,8 +212,9 @@ record: unknown keys are preserved by compaction. Event metadata is the
 equivalent for individual events; file metadata lives in INDEX.
 
 State ids are implicit and sequential from `first_state`. State 0 has no patch;
-its document is the `base` in block 0. `at_ms` is absolute in blocks (delta
-coding is used in the legacy whole-journal payload only).
+its document is the `base` in block 0. `at_ms` (and an event's `at`) is
+**delta-coded from the previous record, starting at 0** — in both the block
+frames and the legacy whole-journal payload; a reader accumulates it.
 
 ### 4.5 Patch encoding
 

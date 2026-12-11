@@ -186,6 +186,19 @@ stand in for a changelog.
   extensions and keyframes through compaction, and old containers with retired
   tunnel colours or lowercase labels open cleanly. A crafted history file
   returns an error instead of panicking.
+- **Wire names are editor-read-only history.** The v13 model no longer creates
+  names (tunnels are ports); an older file's names are migrated to tunnels, and
+  a stray name in a v13 file is dropped on open exactly as the strict loader
+  does, so the editor cannot save a document the engine refuses.
+- **Dialogs behave like dialogs.** Settings, Problems, Run until, the close and
+  text prompts, recovery, confirm and the update nudge move focus inside,
+  keep Tab contained, close on Escape and return focus to what opened them.
+- **The canvas no longer re-renders on sub-tenth pointer motion**, and the
+  waveform's default rows/breakpoints are only rebuilt while that view is open.
+- **The commit gate checks the contract itself.** `scripts/check-contract.mjs`
+  verifies IPC field parity across `api.rs`/`types.ts`/`ipc.md`, the format
+  version, package versions, changelog links and the shared Playwright pin.
+  Rust is pinned to 1.100.0 in `rust-toolchain.toml` and CI.
 
 ## [0.6.0] - 2026-12-08
 

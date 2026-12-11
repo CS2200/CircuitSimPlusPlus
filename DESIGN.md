@@ -155,7 +155,7 @@ crates/
 frontend/             # React + TypeScript + Vite
 docs/                 # this document, format spec, autograder spec, delay table
 tests/
-  fixtures/           # hand-built course circuits (ALU, datapath, pipelines)
+  fixtures/           # hand-built course circuits (ALU, FSM, multicycle CPU, negatives)
 ```
 
 ---

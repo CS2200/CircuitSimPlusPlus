@@ -9,9 +9,9 @@ name: backend
 
 on:
   push:
-    paths: ["crates/core/**", "crates/cli/**", "tests/**", "scripts/**", "gradescope/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/**"]
+    paths: ["crates/core/**", "crates/cli/**", "tests/**", "scripts/**", "gradescope/**", "docs/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/**"]
   pull_request:
-    paths: ["crates/core/**", "crates/cli/**", "tests/**", "scripts/**", "gradescope/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/**"]
+    paths: ["crates/core/**", "crates/cli/**", "tests/**", "scripts/**", "gradescope/**", "docs/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/**"]
 
 # Least privilege by default; jobs that publish widen it explicitly.
 permissions:
@@ -44,7 +44,7 @@ jobs:
       - name: Fixtures match their generators
         run: node scripts/check-fixtures.mjs
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -64,7 +64,7 @@ jobs:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: x86_64-unknown-linux-musl
       - name: Install musl-gcc

@@ -1,6 +1,8 @@
 # One Rust toolchain for everyone — local `rustup` reads this file, and CI's
-# dtolnay/rust-toolchain@stable matches it. rustfmt + clippy because the commit
-# gate (`node scripts/build.mjs check`) runs both.
+# dtolnay/rust-toolchain action names the same release. Pin the version so a
+# fmt/clippy change cannot land mid-semester; bump it as a deliberate commit.
+# rustfmt + clippy because the commit gate (`node scripts/build.mjs check`)
+# runs both.
 [toolchain]
-channel = "stable"
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]

@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const IS_WINDOWS = process.platform === "win32";
 const TAURI_CONF = path.join(ROOT, "crates", "app", "tauri.conf.json");
 const RELEASE_WORKFLOW = path.join(ROOT, ".github", "workflows", "release.yml");
 const SIGNING_SCRIPT = path.join(ROOT, "scripts", "macos-signing.sh");
@@ -95,10 +96,14 @@ check(
   "scripts/macos-signing.sh is missing",
 );
 if (scriptStat) {
-  check(
-    (scriptStat.mode & 0o111) !== 0,
-    "scripts/macos-signing.sh is not executable",
-  );
+  // Git stores the Unix executable bit, but Node on Windows cannot report it
+  // from the filesystem; the shebang and Git's own mode are the real record.
+  if (!IS_WINDOWS) {
+    check(
+      (scriptStat.mode & 0o111) !== 0,
+      "scripts/macos-signing.sh is not executable",
+    );
+  }
 }
 
 // --- report ------------------------------------------------------------------

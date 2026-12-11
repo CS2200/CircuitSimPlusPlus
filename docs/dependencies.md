@@ -12,9 +12,9 @@ suite; see below).
 | Thing | Pinned in |
 |---|---|
 | Node | `frontend/package.json` `engines` + `.nvmrc` + the CI `setup-node` |
-| Rust | `rust-toolchain.toml` |
+| Rust | `rust-toolchain.toml` and the `dtolnay/rust-toolchain@1.100.0` action in every workflow |
 | CI runner OSes | `.github/workflows/*.yml` (`ubuntu-24.04`; windows/macos `-latest`) |
-| The e2e browser | the Playwright **container image tag** in `frontend.yml` |
+| The e2e browser | the Playwright **container image tag** in both `frontend.yml` and `release.yml` (bump them together; `check-contract.mjs` fails if they differ) |
 
 ## GitHub Actions
 
