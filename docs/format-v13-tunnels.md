@@ -115,6 +115,10 @@ Attributes:
 | `label`   | no       | tunnel-group name; empty/omitted means ungrouped |
 | `bitsize` | no       | width of both pins; default 1 |
 
+`color` was retired with the other custom wire colours. A file that still
+carries a tunnel's `attrs.color` loads; the loader drops it before validation
+and saves never emit it.
+
 Pins:
 
 | pin     | purpose |

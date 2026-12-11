@@ -171,7 +171,7 @@ document:
     varint wire_count
     wire:
       endpoint a, endpoint b, points, flags,
-      optional color, optional name, optional midpoints, flip
+      optional name, optional midpoints, flip
 ```
 
 `rotation`: `0=N, 1=E, 2=S, 3=W`. Coordinates use an integer fast path
@@ -218,7 +218,7 @@ A document patch is a mask + changed fields:
 - name, notice, settings, signature, circuits;
 - circuit patch: name, components op list, wires op list;
 - component patch: type, pos, rot, name, name_pos, attrs;
-- wire patch: a, b, points, color, name, midpoints, flip.
+- wire patch: a, b, points, name, midpoints, flip.
 
 Array operations:
 
@@ -380,11 +380,28 @@ explicit; the app warns at the soft threshold and never silently drops states.
 - JSON `.csx` is **import-only**. Import creates a container and records a
   `migration` event with the source version in metadata.
 - A current app reads all supported payload versions through bundled converters.
+- Retired fields stay readable for the life of their payload version: writers
+  stop emitting them, readers consume and discard them. Removing the read path
+  requires a payload-version bump (and either a converter or a clear rejection).
 - Older apps fail clearly on a newer container/payload; they never guess.
 - Debug JSON export exists for inspection (`csim history export-json`) and is
   never a save format.
 - The autograder/transpiler reads the current document through the same Rust
   `format::load_document` path used by the engine.
+
+### 7.1 Retired wire colour (payload v1)
+
+The wire record's mask bit `1` and the wire-patch mask bit `8` used to carry a
+cosmetic colour string. They are retired:
+
+- writers never set either bit, so new frames contain no colour;
+- readers still **consume** the legacy string/value when the bit is set, so
+  history frames written before the retirement decode correctly;
+- the value is discarded, never re-emitted.
+
+The payload version stays `1` because this is a read-compatible retirement, not
+a layout change. Do not reuse either bit for another field without bumping the
+payload version; older readers would misalign the rest of the record.
 
 ---
 

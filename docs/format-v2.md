@@ -172,6 +172,15 @@ anything), so a partially drawn wire is harmless until it is later attached:
   re-routes the wire on a move/rotate, so the bend returns on the side the user
   chose. Omitted when `false`, so ordinary wires stay byte-identical.
 
+- **Retired in place: `color`.** A wire's `color` (a per-wire cosmetic stroke)
+  and a tunnel port's `attrs.color` are no longer part of the format. The
+  loader strips either field from an older file before validation, and saves
+  never emit them. This is a read-compatible retirement: the version stays 13,
+  old files open, and the colour is discarded. A strict external validator
+  using the schema below will reject an old file that still carries the field;
+  the app loader is the compatibility boundary. `misc.text` and `io.led` keep
+  their own `attrs.color` — those are part properties, not wire colours.
+
 - Every wire has exactly two endpoints; **at least one endpoint is a pin or a free end** (the
   other may be a junction onto another wire's segment). A junction renders as a dot; a free end
   renders as an X. Two junctions would be a wire connecting nothing, so that is rejected.

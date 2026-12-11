@@ -1742,8 +1742,9 @@ fn read_wire(table: &[String], r: &mut Reader<'_>) -> Result<Wire, HistoryError>
     let b = read_endpoint(table, r)?;
     let points = read_points(r)?;
     let mask = r.u8()?;
-    // Bit 1 was the retired wire colour. Consume its string so history files
-    // written before the field was removed still decode.
+    // Bit 1 was the retired wire colour (docs/format-history.md §7.1). Consume
+    // its string so history files written before the field was removed still
+    // decode; the value is discarded.
     if mask & 1 != 0 {
         let _ = read_string(table, r)?;
     }
@@ -1996,8 +1997,9 @@ fn write_wire_patch(
 
 fn read_wire_patch(table: &[String], r: &mut Reader<'_>) -> Result<WirePatch, HistoryError> {
     let mask = r.u8()?;
-    // Bit 8 was the retired wire colour. Consume its string so history files
-    // written before the field was removed still decode.
+    // Bit 8 was the retired wire colour (docs/format-history.md §7.1). Consume
+    // its value so history files written before the field was removed still
+    // decode; it is discarded.
     if mask & 8 != 0 {
         let _ = read_optional_string(table, r)?;
     }

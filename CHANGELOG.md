@@ -47,7 +47,9 @@ stand in for a changelog.
   stroke colour, and a tunnel port no longer carries one either. Wires always
   use the state colours (low/high/Z/X) and the single bus identity colour.
   Old files that still contain `wire.color` or a tunnel's `attrs.color` load
-  normally; the retired fields are dropped on save and from history.
+  normally; the retired fields are dropped on save. History frames keep a
+  read-only legacy bit so pre-retirement containers still decode, but new
+  frames never write it.
 
 ### Fixed
 

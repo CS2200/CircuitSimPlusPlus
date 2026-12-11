@@ -373,8 +373,8 @@ function readWire(r: Reader, table: readonly string[]): CsxWire {
   const points = readPoints(r);
   const mask = r.u8();
   const wire: CsxWire = { a, b, points };
-  // Bit 1 was the retired wire colour. Consume its string so older history
-  // files still decode.
+  // Bit 1 was the retired wire colour (docs/format-history.md §7.1). Consume
+  // its string so older history files still decode; the value is discarded.
   if (mask & 1) readRequiredString(r, table);
   if (mask & 2) wire.name = readRequiredString(r, table);
   if (mask & 4) wire.midpoints = readPoints(r);
@@ -455,7 +455,8 @@ function readComponentPatch(r: Reader, table: readonly string[]): FieldPatch {
 }
 
 // `color` stays in the slot list only so older history files keep their bit
-// positions; it is never written and its value is discarded on read.
+// positions (docs/format-history.md §7.1); it is never written and its value is
+// discarded on read.
 const WIRE_PATCH_FIELDS = ["a", "b", "points", "color", "name", "midpoints", "flip"] as const;
 
 function writeWirePatch(w: Writer, patch: FieldPatch, table: StringTable): void {
