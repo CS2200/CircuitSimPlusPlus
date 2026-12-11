@@ -34,6 +34,7 @@ export function useVersionHistory({
   initDoc,
   realPathOf,
   compactWarnedRef,
+  serializeWrite,
 }: {
   doc: CircuitDocument;
   sim: SimController;
@@ -50,6 +51,8 @@ export function useVersionHistory({
   realPathOf: (path: string | null) => string | null;
   /** Cleared when a compaction succeeds, so the warning can fire again later. */
   compactWarnedRef: RefObject<string | null>;
+  /** Share the autosave write gate so history rewrites cannot look external. */
+  serializeWrite: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
   const [versions, setVersions] = useState<VersionMeta[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -209,19 +212,17 @@ export function useVersionHistory({
   const renameVersion = useCallback(
     (id: string, label: string) => {
       const target = historyTarget();
-      void historyStore()
-        .name(target, id, label)
-        .then(async (ok) => {
-          if (!ok) {
-            toast("That version is no longer available");
-            return;
-          }
-          if (target.path !== null) await recordWriteStat(target.path);
-          await refreshHistory();
-        })
-        .catch((err) => toast(`Could not rename: ${String(err)}`));
+      void serializeWrite(async () => {
+        const ok = await historyStore().name(target, id, label);
+        if (!ok) {
+          toast("That version is no longer available");
+          return;
+        }
+        if (target.path !== null) await recordWriteStat(target.path);
+        await refreshHistory();
+      }).catch((err) => toast(`Could not rename: ${String(err)}`));
     },
-    [historyTarget, recordWriteStat, refreshHistory, toast],
+    [historyTarget, recordWriteStat, refreshHistory, serializeWrite, toast],
   );
 
   const verifyHistory = useCallback(async () => {
@@ -256,9 +257,12 @@ export function useVersionHistory({
       return;
     }
     try {
-      const backup = await invoke<string>("history_compact", { path });
-      compactWarnedRef.current = null;
-      await recordWriteStat(path);
+      const backup = await serializeWrite(async () => {
+        const result = await invoke<string>("history_compact", { path });
+        compactWarnedRef.current = null;
+        await recordWriteStat(path);
+        return result;
+      });
       toast(`History compacted (backup: ${baseName(backup)})`);
       await refreshHistory();
     } catch (err) {
@@ -277,10 +281,13 @@ export function useVersionHistory({
       return;
     }
     const target = historyTarget();
-    const cleared = await historyStore()
-      .clear(target)
-      .catch(() => false);
-    if (cleared && target.path !== null) await recordWriteStat(target.path);
+    const cleared = await serializeWrite(async () => {
+      const ok = await historyStore()
+        .clear(target)
+        .catch(() => false);
+      if (ok && target.path !== null) await recordWriteStat(target.path);
+      return ok;
+    });
     await refreshHistory();
     toast(
       cleared
@@ -289,7 +296,7 @@ export function useVersionHistory({
           : "Scratch version history cleared"
         : "Version history is already empty",
     );
-  }, [askConfirm, historyTarget, recordWriteStat, refreshHistory, toast]);
+  }, [askConfirm, historyTarget, recordWriteStat, refreshHistory, serializeWrite, toast]);
 
   return {
     versions,

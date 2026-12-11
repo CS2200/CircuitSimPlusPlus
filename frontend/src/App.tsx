@@ -401,6 +401,22 @@ export default function App() {
   }, []);
 
   /**
+   * Serialize file writes (manual save and autosave) so their conflict checks and
+   * stat updates cannot interleave. The engine already locks the session, but the
+   * stat guard runs in JS before the write: without this, an autosave check can
+   * read a half-written file from a manual save in flight and call it external.
+   */
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const serializeWrite = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const run = writeQueueRef.current.then(fn, fn);
+    writeQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }, []);
+
+  /**
    * Record the current document as a version. `coalesceMs > 0` folds it into a
    * recent automatic version, so a burst of autosaves becomes one entry.
    * History is a convenience — a failure never blocks the save itself.
@@ -898,6 +914,7 @@ export default function App() {
     initDoc,
     realPathOf,
     compactWarnedRef,
+    serializeWrite,
   });
 
   /**
@@ -994,6 +1011,7 @@ export default function App() {
     initDoc,
     realPathOf,
     stopAutosave,
+    serializeWrite,
   });
 
   /** What the inline title editor starts from (no `.csx`, no path). */
@@ -1042,58 +1060,61 @@ export default function App() {
       }
 
       if (realPath !== null && autosaveFileRef.current) {
-        // External-change guard: never silently overwrite a file that changed
-        // underneath us (another editor, a git checkout, a dropbox sync).
-        const known = lastWriteRef.current;
-        if (known !== null && known.path === realPath) {
-          const stat = await statFile(realPath);
-          if (stat !== null && (stat.mtime_ms !== known.mtime_ms || stat.size !== known.size)) {
-            if (!diskConflictRef.current) {
-              diskConflictRef.current = true;
-              toast(
-                "That file changed on disk — autosave is paused. Save As… to keep your version, or File ▸ Reload from disk.",
-              );
+        await serializeWrite(async () => {
+          // External-change guard: never silently overwrite a file that changed
+          // underneath us (another editor, a git checkout, a dropbox sync).
+          const known = lastWriteRef.current;
+          if (known !== null && known.path === realPath) {
+            const stat = await statFile(realPath);
+            if (stat !== null && (stat.mtime_ms !== known.mtime_ms || stat.size !== known.size)) {
+              if (!diskConflictRef.current) {
+                diskConflictRef.current = true;
+                toast(
+                  "That file changed on disk — autosave is paused. Save As… to keep your version, or File ▸ Reload from disk.",
+                );
+              }
+              setSaveState({ kind: "error", message: "file changed on disk — autosave paused" });
+              return;
             }
-            setSaveState({ kind: "error", message: "file changed on disk — autosave paused" });
+          }
+          const revision = d.revision;
+          const res = await sim.save(d, realPath, true, undoLabelRef.current ?? "Autosave");
+          if (!res.ok) {
+            setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
             return;
           }
-        }
-        const revision = d.revision;
-        const res = await sim.save(d, realPath, true, undoLabelRef.current ?? "Autosave");
-        if (!res.ok) {
-          setSaveState({ kind: "error", message: res.errors[0]?.message ?? "save failed" });
-          return;
-        }
-        // Only the revision serialized above is on disk. If an edit raced the
-        // write, keep the newer document dirty and its recovery copy in place;
-        // the trailing autosave flush will write that state.
-        const stillOpen = docRef.current === d;
-        const current = stillOpen && d.markCleanIfUnchanged(revision);
-        // Keep the canvas on the same document the autosave just wrote when it
-        // had to repair/drop elements. A newer edit keeps the live state.
-        if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
-          const adopted = d.adoptSavedData(res.document as CsxDocument);
-          if (adopted) {
-            editorRef.current?.select([]);
+          // Only the revision serialized above is on disk. If an edit raced the
+          // write, keep the newer document dirty and its recovery copy in place;
+          // the trailing autosave flush will write that state.
+          const stillOpen = docRef.current === d;
+          const current = stillOpen && d.markCleanIfUnchanged(revision);
+          // Keep the canvas on the same document the autosave just wrote when it
+          // had to repair/drop elements. A newer edit keeps the live state.
+          if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
+            const adopted = d.adoptSavedData(res.document as CsxDocument);
+            if (adopted) {
+              editorRef.current?.select([]);
+              editorRef.current?.refresh();
+              void sim.resync(d);
+            }
+          }
+          if (stillOpen) {
             editorRef.current?.refresh();
-            void sim.resync(d);
+            if (current) {
+              diskConflictRef.current = false;
+              await discardRecovery();
+              void takeVersion(VERSION_COALESCE_MS);
+              setSaveState({ kind: "saved", at: Date.now() });
+            } else {
+              setSaveState({ kind: "dirty" });
+            }
           }
-        }
-        if (stillOpen) {
-          editorRef.current?.refresh();
-          if (current) {
-            diskConflictRef.current = false;
-            await discardRecovery();
-            void takeVersion(VERSION_COALESCE_MS);
-            setSaveState({ kind: "saved", at: Date.now() });
-          } else {
-            setSaveState({ kind: "dirty" });
-          }
-        }
-        // Record the write even if newer edits exist: the file's on-disk stat
-        // is ours, which is what the external-change guard must compare to.
-        void recordWriteStat(realPath);
-        maybeWarnLargeHistory(realPath);
+          // Record the write even if newer edits exist: the file's on-disk stat
+          // is ours, which is what the external-change guard must compare to.
+          // AWAIT it inside the write gate so the next check always sees it.
+          await recordWriteStat(realPath);
+          maybeWarnLargeHistory(realPath);
+        });
         return;
       }
       // Recovery-only (unnamed doc, browser, or file-autosave off).
@@ -1101,7 +1122,15 @@ export default function App() {
     } catch (err) {
       setSaveState({ kind: "error", message: err instanceof Error ? err.message : String(err) });
     }
-  }, [sim, discardRecovery, maybeWarnLargeHistory, recordWriteStat, takeVersion, toast]);
+  }, [
+    sim,
+    discardRecovery,
+    maybeWarnLargeHistory,
+    recordWriteStat,
+    takeVersion,
+    toast,
+    serializeWrite,
+  ]);
 
   // Keep the host's refs current (read at flush time, never at render time).
   useEffect(() => {

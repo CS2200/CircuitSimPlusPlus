@@ -62,6 +62,8 @@ export interface DocumentFileDeps {
   realPathOf: (path: string | null) => string | null;
   /** Finalize/silence autosave before a resolved close (no late recovery write). */
   stopAutosave?: () => Promise<void>;
+  /** Share the autosave write gate so conflict checks and stat updates do not interleave. */
+  serializeWrite: <T>(fn: () => Promise<T>) => Promise<T>;
 }
 
 /**
@@ -96,6 +98,7 @@ export function useDocumentFiles({
   initDoc,
   realPathOf,
   stopAutosave,
+  serializeWrite,
 }: DocumentFileDeps) {
   return useMemo(() => {
     const onNew = async (): Promise<void> => {
@@ -170,7 +173,7 @@ export function useDocumentFiles({
       // the raw file again would hand the engine the invalid element the editor
       // just repaired. Failures land in the sim banner via the store.
       const load = opened.path !== null ? sim.loadEditedAt(d, opened.path) : sim.load(d);
-      if (opened.path !== null) void recordWriteStat(opened.path);
+      if (opened.path !== null) await recordWriteStat(opened.path);
       void load.then((ok) => {
         if (ok) toast(`Opened ${opened.name}`);
       });
@@ -179,53 +182,55 @@ export function useDocumentFiles({
     const doSave = async (path: string): Promise<void> => {
       if (path.trim() === "") return; // no target (cancelled dialog) — never a "save"
       try {
-        // The revision that this write will serialize. Edits can land while the
-        // command is in flight; only this revision is safe to mark clean.
-        const revision = doc.revision;
-        const res = await sim.save(doc, path, false, undoLabelRef.current ?? "Save");
-        if (!res.ok) {
-          toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
-          return;
-        }
-        // An explicit save accepts the repaired document.
-        setPendingRepairs(null);
-        pendingRepairsRef.current = null;
-        // The bytes on disk do not include anything newer than `revision`. Leave
-        // the document dirty (and keep its recovery copy) when an edit raced the
-        // write; a later save/autosave will persist the newer state.
-        const stillOpen = docRef.current === doc;
-        const current = stillOpen && doc.markCleanIfUnchanged(revision);
-        // A save may have repaired or dropped elements. Adopt the exact document
-        // that reached the disk, so the canvas and the file agree and the engine
-        // can clear the load-error banner. Only do this when the write is still
-        // current — a newer edit must keep the in-memory state.
-        if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
-          const adopted = doc.adoptSavedData(res.document as CsxDocument);
-          if (adopted) {
-            editorRef.current?.select([]); // wire indexes may have shifted
-            editorRef.current?.refresh();
-            void sim.resync(doc);
+        await serializeWrite(async () => {
+          // The revision that this write will serialize. Edits can land while the
+          // command is in flight; only this revision is safe to mark clean.
+          const revision = doc.revision;
+          const res = await sim.save(doc, path, false, undoLabelRef.current ?? "Save");
+          if (!res.ok) {
+            toast(`Save failed: ${res.errors[0]?.message ?? "unknown error"}`);
+            return;
           }
-        }
-        if (stillOpen) {
-          setFilePathNow(path);
-          editorRef.current?.refresh(); // re-report the dirty flag
-          setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
-          diskConflictRef.current = false;
-          if (current) {
-            await discardRecovery(); // the file on disk is now the truth
-            void takeVersion(0); // an explicit save is always its own version
+          // An explicit save accepts the repaired document.
+          setPendingRepairs(null);
+          pendingRepairsRef.current = null;
+          // The bytes on disk do not include anything newer than `revision`. Leave
+          // the document dirty (and keep its recovery copy) when an edit raced the
+          // write; a later save/autosave will persist the newer state.
+          const stillOpen = docRef.current === doc;
+          const current = stillOpen && doc.markCleanIfUnchanged(revision);
+          // A save may have repaired or dropped elements. Adopt the exact document
+          // that reached the disk, so the canvas and the file agree and the engine
+          // can clear the load-error banner. Only do this when the write is still
+          // current — a newer edit must keep the in-memory state.
+          if (stillOpen && current && res.document !== undefined && res.errors.length > 0) {
+            const adopted = doc.adoptSavedData(res.document as CsxDocument);
+            if (adopted) {
+              editorRef.current?.select([]); // wire indexes may have shifted
+              editorRef.current?.refresh();
+              void sim.resync(doc);
+            }
           }
-          // Record the write even if newer edits exist: the file's on-disk stat is
-          // ours, which is what the external-change guard must compare to.
-          void recordWriteStat(path);
-          maybeWarnLargeHistory(path);
-          // The engine writes even when the document fails validation — losing a
-          // draft is worse than saving one — and reports the problems as warnings,
-          // so this says "saved" and names them (the previous clean state is still
-          // in Version history).
-          toast(saveToastText(baseName(path), res.errors.length));
-        }
+          if (stillOpen) {
+            setFilePathNow(path);
+            editorRef.current?.refresh(); // re-report the dirty flag
+            setSaveState(current ? { kind: "saved", at: Date.now() } : { kind: "dirty" });
+            diskConflictRef.current = false;
+            if (current) {
+              await discardRecovery(); // the file on disk is now the truth
+              void takeVersion(0); // an explicit save is always its own version
+            }
+            // Record the write even if newer edits exist: the file's on-disk stat is
+            // ours, which is what the external-change guard must compare to.
+            await recordWriteStat(path);
+            maybeWarnLargeHistory(path);
+            // The engine writes even when the document fails validation — losing a
+            // draft is worse than saving one — and reports the problems as warnings,
+            // so this says "saved" and names them (the previous clean state is still
+            // in Version history).
+            toast(saveToastText(baseName(path), res.errors.length));
+          }
+        });
       } catch (err) {
         toast(`Save failed: ${String(err)}`);
       }
@@ -391,13 +396,13 @@ export function useDocumentFiles({
           return;
         }
         void renameCircuitFile(realPath, siblingPath(realPath, `${clean}.csx`))
-          .then((next) => {
+          .then(async (next) => {
             // Only after the filesystem rename succeeds: a refused rename must
             // leave the document name unchanged (no half-renamed state).
             commitName();
             setFilePathNow(next);
             diskConflictRef.current = false;
-            void recordWriteStat(next);
+            await recordWriteStat(next);
             void doSave(next); // the file's own `name` field follows
             return next;
           })
@@ -453,5 +458,6 @@ export function useDocumentFiles({
     initDoc,
     realPathOf,
     stopAutosave,
+    serializeWrite,
   ]);
 }
