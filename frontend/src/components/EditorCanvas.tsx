@@ -59,6 +59,50 @@ export interface EditorStatus {
   redoLabel: string | null;
 }
 
+const sameCursor = (a: Vec2 | null, b: Vec2 | null): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    Math.abs(a.x - b.x) < 0.05 && // the status bar shows one decimal
+    Math.abs(a.y - b.y) < 0.05);
+
+const sameList = (a: readonly (string | number)[], b: readonly (string | number)[]): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * True when two editor reports paint the same status. Pointer moves fire one
+ * per event, but the status bar only shows tenths, the selection, and flags;
+ * re-rendering the whole app for sub-tenth motion is pure waste. The arrays are
+ * compared by content because the tool machine rebuilds them each report.
+ */
+export function editorStatusEqual(a: EditorStatus, b: EditorStatus): boolean {
+  return (
+    sameCursor(a.cursor, b.cursor) &&
+    a.selection === b.selection &&
+    sameList(a.selectedComponents, b.selectedComponents) &&
+    sameList(a.selectedWires, b.selectedWires) &&
+    a.revision === b.revision &&
+    a.dirty === b.dirty &&
+    a.placing === b.placing &&
+    a.placingKey === b.placingKey &&
+    a.pasting === b.pasting &&
+    a.wiring === b.wiring &&
+    a.busy === b.busy &&
+    a.canUndo === b.canUndo &&
+    a.canRedo === b.canRedo &&
+    a.undoLabel === b.undoLabel &&
+    a.redoLabel === b.redoLabel &&
+    a.warnings.length === b.warnings.length &&
+    a.warnings.every(
+      (w, i) =>
+        w.kind === b.warnings[i].kind &&
+        w.message === b.warnings[i].message &&
+        w.compId === b.warnings[i].compId &&
+        w.wireIdx === b.warnings[i].wireIdx,
+    )
+  );
+}
+
 export interface EditorHandle {
   startPlacing(
     type: string,
@@ -185,6 +229,19 @@ export default forwardRef<
   // signal pulses, §19).
   const [warningLive, setWarningLive] = useState(false);
   const warningRef = useRef(false);
+  /**
+   * Per-view pin/named lookup maps. They only change on a load or a view
+   * switch, so rebuilding them inside `draw` (once per animation frame) is
+   * pure waste. Keyed by object identity of the source maps.
+   */
+  const overlayMapsRef = useRef<{
+    circuit: unknown;
+    instance: string;
+    rawPinMap: unknown;
+    named: unknown;
+    pinMap: Map<string, number>;
+    namedValueNets: Map<string, number>;
+  } | null>(null);
   // A load-error Fix spotlights one wire for a couple of seconds: it flashes
   // even when the wire is hidden generated tunnel wiring, so the student can
   // see which connection the banner is talking about.
@@ -462,20 +519,50 @@ export default forwardRef<
         }
         const activePulses = pulses.active(tMs);
         if (activePulses === null && pulsesLive) setPulsesLive(false);
-        // Named components' value nets (contract v1.2), keyed by document id.
-        // The engine nets every pin, so this answers even for a value pin with
-        // nothing wired to it — a register with `q` open, say.
-        // A named component's value net, matched to the *view*: on the root its
-        // name is the plain label; in an instance the engine names it
-        // `"<instancePath>/<label>"`, so the same circuit's components in two
-        // instances never collide.
-        const namedValueNets = new Map<string, number>();
-        for (const n of store.named) {
-          if (n.value_net === undefined || n.circuit !== viewCircuit.name) continue;
-          const comp = viewCircuit.components[n.comp_id];
-          if (comp === undefined || comp.name === undefined) continue;
-          const wanted = viewInstance === "" ? comp.name : `${viewInstance}/${comp.name}`;
-          if (n.name === wanted) namedValueNets.set(comp.id, n.value_net);
+        // Named components' value nets (contract v1.2), keyed by document id,
+        // and the engine's pin map translated from comp indices to ids. Both
+        // change only when the load or the view changes, so cache them across
+        // frames (the source maps are new objects on each load).
+        const rawPinMap = store.pinToNetByInstance.get(viewInstance) ?? null;
+        const cached = overlayMapsRef.current;
+        let namedValueNets: Map<string, number>;
+        let pinMap: Map<string, number>;
+        if (
+          cached !== null &&
+          cached.circuit === viewCircuit &&
+          cached.instance === viewInstance &&
+          cached.rawPinMap === rawPinMap &&
+          cached.named === store.named
+        ) {
+          namedValueNets = cached.namedValueNets;
+          pinMap = cached.pinMap;
+        } else {
+          namedValueNets = new Map<string, number>();
+          for (const n of store.named) {
+            if (n.value_net === undefined || n.circuit !== viewCircuit.name) continue;
+            const comp = viewCircuit.components[n.comp_id];
+            if (comp === undefined || comp.name === undefined) continue;
+            const wanted = viewInstance === "" ? comp.name : `${viewInstance}/${comp.name}`;
+            if (n.name === wanted) namedValueNets.set(comp.id, n.value_net);
+          }
+          // The engine keys pins by document-order index; the canvas knows the
+          // component ids, so translate once per load/view.
+          pinMap = new Map<string, number>();
+          if (rawPinMap !== null) {
+            for (const [key, net] of rawPinMap) {
+              const sep = key.indexOf(":");
+              const comp = viewCircuit.components[Number(key.slice(0, sep))];
+              if (comp !== undefined) pinMap.set(`${comp.id}${key.slice(sep)}`, net);
+            }
+          }
+          overlayMapsRef.current = {
+            circuit: viewCircuit,
+            instance: viewInstance,
+            rawPinMap,
+            named: store.named,
+            pinMap,
+            namedValueNets,
+          };
         }
         // Flow playhead for the selected critical path (Timing tab). Purely
         // wall-clock: three passes across the route in ~2.6 s.
@@ -484,17 +571,6 @@ export default forwardRef<
           anim === null || pathIds === null || pathIds.length < 2
             ? null
             : (((((tMs - anim.start) / PATH_FLOW_MS) * PATH_FLOW_PASSES) % 1) + 1) % 1;
-        const rawPinMap = store.pinToNetByInstance.get(viewInstance) ?? null;
-        // The engine keys pins by document-order index; the canvas knows the
-        // component ids, so translate once per frame.
-        const pinMap = new Map<string, number>();
-        if (rawPinMap !== null) {
-          for (const [key, net] of rawPinMap) {
-            const sep = key.indexOf(":");
-            const comp = viewCircuit.components[Number(key.slice(0, sep))];
-            if (comp !== undefined) pinMap.set(`${comp.id}${key.slice(sep)}`, net);
-          }
-        }
         simOverlay = {
           cycle: store.cycle,
           valueForWire: (i) => {

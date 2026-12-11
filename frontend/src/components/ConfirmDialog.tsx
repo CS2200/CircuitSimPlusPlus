@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useModalDialog } from "./useModalDialog";
 
 /**
  * A yes/no question in the app's own dialog style (UI_OVERHAUL §99) — used where
@@ -26,17 +27,11 @@ export default function ConfirmDialog({
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    (danger ? cancelRef : confirmRef).current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel, danger]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, {
+    onEscape: onCancel,
+    initialFocusRef: danger ? cancelRef : confirmRef,
+  });
 
   return (
     <div
@@ -46,7 +41,11 @@ export default function ConfirmDialog({
       aria-label={title}
       onClick={onCancel}
     >
-      <div className="settings-card confirm-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={cardRef}
+        className="settings-card confirm-card"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="settings-head">
           <h2>{title}</h2>
         </div>

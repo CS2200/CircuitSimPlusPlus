@@ -13,7 +13,11 @@ import { PULSE_MS } from "./sim/pulses";
 import AppHeader from "./components/AppHeader";
 import StressCanvas from "./components/StressCanvas";
 import CompIcon, { PaletteGroupIcon } from "./components/CompIcon";
-import EditorCanvas, { type EditorHandle, type EditorStatus } from "./components/EditorCanvas";
+import EditorCanvas, {
+  editorStatusEqual,
+  type EditorHandle,
+  type EditorStatus,
+} from "./components/EditorCanvas";
 import CanvasMenu, { type CanvasMenuAction } from "./components/CanvasMenu";
 import { placementKey, type CanvasMenuState } from "./editor/tools";
 import type { LoadError, NamedComponent } from "./ipc/types";
@@ -42,6 +46,7 @@ import SaveIndicator, { type SaveState } from "./components/SaveIndicator";
 import SettingsDialog from "./components/SettingsDialog";
 import SheetTabs from "./components/SheetTabs";
 import SimBar from "./components/SimBar";
+import StatusBar from "./components/StatusBar";
 import { AboutCard, UpdateNudge } from "./components/UpdateNudge";
 import { StressScene } from "./render/stressScene";
 import { AutosaveController } from "./model/autosave";
@@ -51,6 +56,8 @@ import type { CsxCircuit, CsxComponent, CsxDocument } from "./model/csx";
 import { formatRadixValue, parseRadixValueMasked } from "./lib/radix";
 import { saveToastText } from "./lib/saveMessage";
 import { loadErrorWhere } from "./lib/loadErrorWhere";
+import { dedupeProblems } from "./lib/problems";
+import { runtimeProblems } from "./lib/runtimeProblems";
 import { pushToast, type Toast } from "./lib/toasts";
 import { newDocKey, recoveryStore, type RecoveryMeta } from "./model/recovery";
 import { historyStore, type HistoryUsage, type VersionMeta } from "./model/versionStore";
@@ -659,39 +666,21 @@ export default function App() {
    * engine names one) the part/wire, so the unified Problems view can take the
    * student straight there.
    */
-  const runtimeErrors = useMemo(() => {
-    const out: LoadError[] = [];
-    const s = sim.store;
-    const h = s.halted;
-    // `haltHighlight` and a short's root wire index are relative to the
-    // engine's interactive root, which can be a subcircuit definition sheet.
-    const rootName = sim.currentRoot() ?? rootCircuitName;
-    const paused =
-      h !== null &&
-      (h.reason === "breakpoint" || h.reason === "floating-read" || h.reason === "stop");
-    if (h !== null && !paused) {
-      const comp = sim.haltHighlight();
-      const message = h.details.replace(/^comp \d+ pin "[^"]*":\s*/, "");
-      out.push({
-        kind: "other",
-        message: `Halted at cycle ${h.cycle} — ${h.reason}: ${message}`,
-        circuit: rootName,
-        ...(comp !== null && { comp_id: comp }),
-      });
-    }
-    const wires = s.netToWires;
-    for (const net of s.contendedNets) {
-      const wire = wires?.get(net)?.[0];
-      out.push({
-        kind: "other",
-        message: `Short circuit at cycle ${s.cycle} — net ${net} is driven both 1 (high) and 0 (low)`,
-        circuit: rootName,
-        ...(wire !== undefined && { wire_idx: wire }),
-      });
-    }
-    return out;
+  const runtimeErrors = useMemo(
+    () =>
+      runtimeProblems({
+        halted: sim.store.halted,
+        haltCompId: sim.haltHighlight(),
+        cycle: sim.store.cycle,
+        contendedNets: sim.store.contendedNets,
+        netToWires: sim.store.netToWires,
+        // Relative to the engine's interactive root, which can be a
+        // subcircuit definition sheet.
+        rootName: sim.currentRoot() ?? rootCircuitName,
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the store
-  }, [rootCircuitName, sim, simVersion]);
+    [rootCircuitName, sim, simVersion],
+  );
 
   const commandErrors = useMemo<LoadError[]>(
     () => (commandError === null ? [] : [{ kind: "other", message: commandError, circuit: "" }]),
@@ -704,15 +693,10 @@ export default function App() {
    * result. Deduped because a load error can appear in both live engine state
    * and a validation run.
    */
-  const allErrors = useMemo(() => {
-    const byKey = new Map<string, LoadError>();
-    for (const e of [...liveLoadErrors, ...runtimeErrors, ...commandErrors, ...problems]) {
-      const key = `${e.circuit}|${e.kind}|${e.comp_id ?? ""}|${e.wire_idx ?? ""}|${e.message}`;
-      if (!byKey.has(key)) byKey.set(key, e);
-    }
-    return [...byKey.values()];
-  }, [liveLoadErrors, runtimeErrors, commandErrors, problems]);
-  const warningCount = (status?.warnings.length ?? 0) + loadWarnings.length;
+  const allErrors = useMemo(
+    () => dedupeProblems([...liveLoadErrors, ...runtimeErrors, ...commandErrors, ...problems]),
+    [liveLoadErrors, runtimeErrors, commandErrors, problems],
+  );
 
   // Palette rail groups (UI_OVERHAUL §8): Subcircuits only exists while the
   // document has more than one circuit; if the active group disappears the
@@ -947,9 +931,9 @@ export default function App() {
 
   /** What the trace opens with: every named probe in the run (§89/§96). */
   const waveDefaults = useMemo<WaveSignal[]>(
-    () => defaultSignals(sim.store.named, bitsOfNamed),
+    () => (waveOpen ? defaultSignals(sim.store.named, bitsOfNamed) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion is a deliberate cache-buster: the store mutates in place, which the rule cannot see
-    [sim.store.named, simVersion, bitsOfNamed],
+    [waveOpen, sim.store.named, simVersion, bitsOfNamed],
   );
 
   /**
@@ -959,6 +943,9 @@ export default function App() {
    * the engine happens to name.
    */
   const waveWatches = useMemo<ReadonlyMap<number, readonly string[]>>(() => {
+    // The viewer is the only consumer; while it is closed a running sim must
+    // not rebuild these on every diff batch.
+    if (!waveOpen) return new Map();
     const circuit = doc.circuits[sheet];
     const wireToNet = sim.store.wireToNet;
     if (circuit === undefined || wireToNet === null) return new Map();
@@ -968,7 +955,7 @@ export default function App() {
       components: circuit.components,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion is a deliberate cache-buster: the store mutates in place, which the rule cannot see
-  }, [doc, sheet, sim.store.wireToNet, simVersion]);
+  }, [waveOpen, doc, sheet, sim.store.wireToNet, simVersion]);
 
   /**
    * Open the waveform viewer (§96). It used to refuse until the sim had run
@@ -1084,7 +1071,10 @@ export default function App() {
   );
 
   const onStatus = useCallback((s: EditorStatus) => {
-    setStatus(s);
+    // Cursor moves fire per event; keep the same object when the visible
+    // status has not changed so the whole app (palette, Inspector, menus) can
+    // skip the render.
+    setStatus((prev) => (prev !== null && editorStatusEqual(prev, s) ? prev : s));
     // Rising edge of "dirty": the indicator says so until autosave catches up.
     setSaveState((prev) =>
       s.dirty && (prev.kind === "new" || prev.kind === "clean" || prev.kind === "saved")
@@ -2430,10 +2420,7 @@ export default function App() {
   }
 
   const hiddenSheets = useMemo(
-    () =>
-      new Set(
-        doc.circuits.flatMap((c, i) => (closedSheets.has(c.name) ? [i] : [])),
-      ) as ReadonlySet<number>,
+    () => new Set<number>(doc.circuits.flatMap((c, i) => (closedSheets.has(c.name) ? [i] : []))),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- docRevision tracks in-place renames
     [doc, closedSheets, status?.revision],
   );
@@ -2624,7 +2611,6 @@ export default function App() {
     showTunnelWiring,
     pulsesOn,
     showPerf,
-    pathOn,
     togglePathHighlight,
     toggleTimingTab,
     timingPaths.length,
@@ -3441,75 +3427,19 @@ export default function App() {
           </div>
         )}
       </main>
-      <footer className="app-statusbar">
-        {(scope !== null || inInstance) && (
-          <span
-            className={`statusbar-scope${inInstance ? " statusbar-scope--instance" : ""}`}
-            style={{ "--scope-hue": String(scope ?? 0) } as CSSProperties}
-          >
-            {inInstance
-              ? `inside INSTANCE ${instancePath} of ${sheetName} — showing this instance's live values`
-              : `in ${sheetName} — instances follow this definition`}
-          </span>
-        )}
-        {status?.placing && (
-          <span>placing {status.placing} — click to drop, R rotate, Esc cancel</span>
-        )}
-        {status?.pasting != null && (
-          <span>
-            pasting {status.pasting} part{status.pasting === 1 ? "" : "s"} — move to position, click
-            or Enter to drop, Esc cancel
-          </span>
-        )}
-        {status?.wiring && (
-          <span>wiring — click a pin to finish, click to plant a bend, Esc cancel</span>
-        )}
-        {status !== null && status.selection > 0 && <span>{status.selection} selected</span>}
-        {warningCount > 0 && (
-          <button
-            type="button"
-            className="statusbar-warnings"
-            aria-label={`Review ${warningCount} warning${warningCount === 1 ? "" : "s"}`}
-            title={
-              [
-                ...(status?.warnings.map((w) => w.message) ?? []),
-                ...loadWarnings.map((w) => w.message),
-              ]
-                .slice(0, 6)
-                .map((m) => `• ${m}`)
-                .join("\n") + (warningCount > 6 ? `\n… and ${warningCount - 6} more` : "")
-            }
-            onClick={() => void checkCircuit()}
-          >
-            ⚠ {warningCount} warning{warningCount === 1 ? "" : "s"}
-          </button>
-        )}
-        {allErrors.length > 0 && (
-          <button
-            type="button"
-            className="statusbar-errors"
-            data-error-count={allErrors.length}
-            aria-label={`Review ${allErrors.length} error${allErrors.length === 1 ? "" : "s"}`}
-            title={
-              allErrors
-                .slice(0, 6)
-                .map((e) => `• ${e.message}`)
-                .join("\n") + (allErrors.length > 6 ? `\n… and ${allErrors.length - 6} more` : "")
-            }
-            onClick={() => void checkCircuit()}
-          >
-            ⛔ {allErrors.length} error{allErrors.length === 1 ? "" : "s"}
-          </button>
-        )}
-        {status?.cursor && (
-          <span className="statusbar-coords" title="Pointer position, in grid units">
-            {status.cursor.x.toFixed(1)}, {status.cursor.y.toFixed(1)}
-          </span>
-        )}
-        <span className="statusbar-hint">
-          press <kbd>?</kbd> for shortcuts
-        </span>
-      </footer>
+      <StatusBar
+        scope={scope}
+        inInstance={inInstance}
+        instancePath={instancePath}
+        sheetName={sheetName}
+        status={status}
+        warningMessages={[
+          ...(status?.warnings.map((w) => w.message) ?? []),
+          ...loadWarnings.map((w) => w.message),
+        ]}
+        errorMessages={allErrors.map((e) => e.message)}
+        onReview={() => void checkCircuit()}
+      />
       <div className="toast-stack" role="status" aria-live="polite" aria-label="Notifications">
         {toasts.map((t) => (
           <button

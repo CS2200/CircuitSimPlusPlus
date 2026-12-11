@@ -995,8 +995,6 @@ export type WireHit = {
   wireIdx: number;
   segment: number;
   point: Vec2;
-  /** Set when a tunnel **tag** was the target rather than the route (UI_OVERHAUL §91). */
-  label?: true;
 };
 export type CompHit = { kind: "component"; compId: string };
 export type Hit = PinHit | WireHit | CompHit;
@@ -1122,176 +1120,6 @@ export function gridStepFor(scale: number, minPx = 14): number {
 
 /** Dash pattern for a revealed tunnel route and its guides (world units, §87). */
 const TUNNEL_DASH: readonly number[] = [0.55, 0.45];
-
-/** A tunnel tag's site: the wire end its point touches, and the way that point aims. */
-export interface TagSite {
-  at: Vec2;
-  /**
-   * Which way the point aims: **back along the wire, at the pin it names** — so the
-   * tag lies on its own wire, just outside the part, and points at the connection
-   * (UI_OVERHAUL §91).
-   */
-  dir: TagDir;
-}
-
-/**
- * Where a tunnel's tags plant (UI_OVERHAUL §91): one at each **pin** endpoint — the
- * sites an imported old-format schematic had its `Tunnel` markers, and the only
- * visible handle a route that is otherwise hidden can offer. A join endpoint gets
- * none: a junction is not a place a tunnel was drawn. Pure; endpoints are read from
- * the drawn polyline, so a wire with no points yet (a legal, hand-authored straight
- * line) has no tag until it is routed.
- *
- * The four orientations come from the wire (CircuitSim CE stored the same choice as
- * the tunnel's `Direction` property, because its tunnel was a part you placed; here
- * the geometry already says it) — see `tagDirAt`.
- */
-/**
- * Where a tunnel's tags plant (UI_OVERHAUL §91): one at each **pin** endpoint — the
- * sites an imported old-format schematic had its `Tunnel` markers, and the only
- * visible handle a route that is otherwise hidden can offer. A join endpoint gets
- * none: a junction is not a place a tunnel was drawn. Pure; endpoints are read from
- * the drawn polyline, so a wire with no points yet (a legal, hand-authored straight
- * line) has no tag until it is routed.
- *
- * `outwardOf` says which way a pin faces, away from its part's body. It is what the
- * orientation is really about (see `tagDirAt`), and the scene has it from the layout;
- * without it the wire's own direction stands in.
- */
-export function tunnelTagSites(
-  w: CsxWire,
-  outwardOf?: (comp: string, pin: string) => TagDir | undefined,
-): TagSite[] {
-  const name = w.name ?? "";
-  if (name === "" || w.points.length < 2) return [];
-  const out: TagSite[] = [];
-  const site = (i: number, ep: CsxWire["a"]): TagSite => {
-    const facing =
-      outwardOf !== undefined && isPinEndpoint(ep) ? outwardOf(ep.comp, ep.pin) : undefined;
-    return {
-      at: p2v(w.points[i]),
-      dir: tagDirAt(w.points, i, facing),
-    };
-  };
-  if (isPinEndpoint(w.a)) out.push(site(0, w.a));
-  if (isPinEndpoint(w.b)) out.push(site(w.points.length - 1, w.b));
-  return out;
-}
-
-/**
- * The way a tag's point aims at wire end `i`.
- *
- * The point aims **at the part the pin belongs to**, so the tag's body hangs outside
- * it, pointing at the connection. `facing` is the pin's outward direction when the
- * caller knows it, and that is the whole story: a tag on a pin facing east hangs with
- * its body to the east of the pin and its point aimed west at it, whichever way the
- * wire happens to leave. It also means the orientation is a property of the *pin*, so
- * bending a wire's first segment does not flip its tag.
- *
- * CE stores the same choice as the tunnel's `Direction`, and this is the closest a pin
- * can come to it. Two placements do not work here, both learned by looking:
- *
- * - CE's own geometry puts the body in the half-plane *behind* the point, which is
- *   fine for a tunnel because a tunnel is a part with empty canvas behind it. A wire
- *   end here is a pin of the part it connects, so that side is the part: the body
- *   would sit on top of the readouts the tag exists to explain.
- * - Deriving the direction from the wire alone (this feature's first cut): it puts the
- *   tag *beside* a wire that leaves its pin inward — which converted copper does, since
- *   a spoke follows the old wire route — and "beside an inward wire" is inside the part.
- *
- * Falling back to the wire (no `facing`): the point aims back along the wire at its own
- * pin, which is right whenever the wire leaves outward, i.e. on anything hand-drawn.
- * A routed wire is Manhattan, so the dominant axis wins; a zero-length first segment is
- * skipped; and a wire with no usable segment keeps the plain south-pointing tag.
- */
-function tagDirAt(points: readonly [number, number][], i: number, facing?: TagDir): TagDir {
-  if (facing !== undefined) return tagOpposite(facing);
-  const step = i === 0 ? 1 : -1;
-  for (let j = i; j + step >= 0 && j + step < points.length; j += step) {
-    const dx = points[j + step][0] - points[j][0];
-    const dy = points[j + step][1] - points[j][1];
-    if (dx === 0 && dy === 0) continue;
-    // `out` is the direction the wire leaves the pin (screen axes: +y is down).
-    if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? "W" : "E"; // out E -> point W; out W -> point E
-    return dy > 0 ? "N" : "S"; // out S -> point N; out N -> point S
-  }
-  return "S";
-}
-
-/** The direction that faces back the other way. */
-function tagOpposite(dir: TagDir): TagDir {
-  switch (dir) {
-    case "N":
-      return "S";
-    case "S":
-      return "N";
-    case "E":
-      return "W";
-    case "W":
-      return "E";
-  }
-}
-
-/** Text size inside a tag, and the padding around it (world units, §91). */
-export const TAG_TEXT = 0.7;
-const TAG_PAD = 0.45;
-/** Floor width: a one-character name still has to read as a tag, not a dot. */
-const TAG_MIN_W = 1.3;
-
-/**
- * A tag's width for a name. `measure` measures the **text** through the live
- * renderer (`Renderer.measureText`), so the box fits the glyphs the flush will
- * draw; without it (a pure caller, or a test) the app's own 0.62 em/char estimate
- * is used, which is the factor the rest of the canvas fits text with.
- */
-export function tagWidth(name: string, measure?: (text: string) => number): number {
-  const text = measure === undefined ? name.length * TAG_TEXT * 0.62 : measure(name);
-  return Math.max(TAG_MIN_W, text + 2 * TAG_PAD);
-}
-
-/**
- * The tag hit test (UI_OVERHAUL §87/§91) — the click target for a hidden route.
- * The box is the drawn pennant: the body above the wire end, its tip on it, plus
- * the pointer's own slack. `tagWidthOf` is the **drawn box width** for a name when
- * the caller knows it (the scene caches what the renderer measured, so the box you
- * can see is the box you can click); a pure caller gets the estimate. Pure.
- */
-export function pickWireLabelAt(
-  wires: readonly CsxWire[],
-  world: Vec2,
-  tol = PICK_TOL,
-  opts: {
-    /** The drawn box width for a name (the scene caches what it measured). */
-    tagWidthOf?: (name: string) => number;
-    /** Which way a pin faces (see `tunnelTagSites`). */
-    outwardOf?: (comp: string, pin: string) => TagDir | undefined;
-  } = {},
-): WireHit | null {
-  for (let i = 0; i < wires.length; i++) {
-    const w = wires[i];
-    const name = w.name ?? "";
-    if (name === "") continue;
-    const box = opts.tagWidthOf === undefined ? tagWidth(name) : opts.tagWidthOf(name);
-    const slack = tol * 0.5;
-    for (const site of tunnelTagSites(w, opts.outwardOf)) {
-      // The whole pennant is the target — body and point — whichever way it aims.
-      const r = tunnelTagBox(site.at, site.dir, box);
-      if (world.x < r.x - slack || world.x > r.x + r.w + slack) continue;
-      if (world.y < r.y - slack || world.y > r.y + r.h + slack) continue;
-      // `segment: 0` is meaningless for a tag — the click path selects the whole
-      // wire — and `label` is what tells the hover pass this is the tag, not the
-      // route (UI_OVERHAUL §91).
-      return {
-        kind: "wire",
-        wireIdx: i,
-        segment: 0,
-        point: site.at,
-        label: true,
-      };
-    }
-  }
-  return null;
-}
 
 /** Nearest point on `target` to the polyline `to` (for the straight tunnel guide). */
 function nearestOnPolyline(
@@ -1440,13 +1268,6 @@ export class DocScene {
    * with an ellipsis this frame (UI_OVERHAUL §56); hover reveals it.
    */
   private truncated = new Map<string, string>();
-  /**
-   * Measured tunnel-tag width per name (UI_OVERHAUL §91). Kept across frames
-   * because one name is drawn at every site it has, and because the *pick* has to
-   * agree with the box that was drawn — a tag you can see but cannot click is a
-   * bug, and so is one you can click but cannot see.
-   */
-  private tagWidths = new Map<string, number>();
   private nets: NetDerivation = { nets: [], wireToNet: new Map(), pinToNet: new Map(), errors: [] };
   bounds: Rect = { x: 0, y: 0, w: 100, h: 60 };
 
@@ -1487,7 +1308,6 @@ export class DocScene {
         for (const id of problem.compIds) this.tunnelInvalid.add(id);
       }
     }
-    this.tagWidths.clear();
     this.layouts = new Map(c.components.map((x) => [x.id, compLayout(x, this.circuits)]));
     // Spatial index first: crossing hops for the wire paths need it.
     this.wireIndex = new UniformGrid(CELL);
@@ -1803,20 +1623,6 @@ export class DocScene {
       }
     }
     return best === null ? null : { kind: "wire", ...best };
-  }
-
-  /** A named wire's tag under the point (UI_OVERHAUL §87/§91): the hidden route's handle. */
-  pickWireLabel(world: Vec2, tol = PICK_TOL): WireHit | null {
-    // Widths come from what the last frame measured; the estimate covers a name
-    // that has not been drawn yet (a wire named through the Inspector and
-    // clicked before the next frame).
-    return pickWireLabelAt(this.wires, world, tol, {
-      // Widths come from what the last frame measured; the estimate covers a name
-      // that has not been drawn yet (a wire named through the Inspector and
-      // clicked before the next frame).
-      tagWidthOf: (name) => this.tagWidths.get(name) ?? tagWidth(name),
-      outwardOf: (comp, pin) => this.outwardOf(comp, pin),
-    });
   }
 
   /**
@@ -2220,21 +2026,6 @@ export class DocScene {
     // WEIGHT and position instead. Idle wires are a dull tint of that colour,
     // not grey (UI_OVERHAUL §35).
     const wireIds = this.wireIndex.queryRect(visible);
-    // Tunnels under inspection (UI_OVERHAUL §91): the wire whose TAG is under the
-    // pointer — its route must not be hidden by the pass below — and the names it
-    // lights, which is every tag of the same tunnel. Computed here because the
-    // hiding happens here.
-    const hoveredTag =
-      overlay.hoverHit?.kind === "wire" && overlay.hoverHit.label === true
-        ? overlay.hoverHit.wireIdx
-        : null;
-    const inspected = new Set<number>(selection.wires);
-    if (hoveredTag !== null) inspected.add(hoveredTag);
-    const litNames = new Set<string>();
-    for (const i of inspected) {
-      const nm = this.wires[i]?.name ?? "";
-      if (nm !== "") litNames.add(nm);
-    }
     // v13 generated net-side wiring is hidden unless its group is explicitly
     // selected (or a generated wire is revealed through the wire-info card).
     // Hovering a port must not leak the hidden hub back onto the sheet.
@@ -2253,15 +2044,12 @@ export class DocScene {
     }
     for (const i of wireIds) {
       const selected = selection.hasWire(i);
-      const wire = this.wires[i];
-      const name = wire?.name ?? "";
       const generated = this.generatedWires.has(i);
-      // A tunnel's route is HIDDEN unless you are inspecting it: a named wire
-      // (v12 legacy) or generated v13 net-side wiring. The port tag is the
-      // visible handle; selecting/hovering the group reveals the route.
-      const revealed =
-        selected || overlay.wireInfo?.wireIdx === i || hoveredTag === i || revealedGenerated.has(i);
-      if ((name !== "" || generated) && !revealed) continue;
+      // Generated net-side wiring is HIDDEN unless its group is inspected; the
+      // tunnel port is the visible handle. Selecting/hovering the group reveals
+      // the route.
+      const revealed = selected || overlay.wireInfo?.wireIdx === i || revealedGenerated.has(i);
+      if (generated && !revealed) continue;
       const bits = Math.max(1, this.wireBits[i]);
       const isBus = bits > 1;
       const simVal = sim?.valueForWire(i);
@@ -2311,10 +2099,10 @@ export class DocScene {
           alpha: on ? 1 : 0.35,
         });
       }
-      if (selected && name === "") {
+      if (selected && !generated) {
         renderer.drawPath(this.wirePaths[i], { stroke: theme.accent, lineWidth: width * 1.9 });
       }
-      if (name !== "" || generated) {
+      if (generated) {
         // A revealed tunnel: DASHED, so it reads as a hidden connection under
         // inspection rather than as ordinary wiring (§87).
         renderer.drawDashedPath(
@@ -3419,35 +3207,6 @@ export class DocScene {
       }
     }
 
-    // Tunnel tags (UI_OVERHAUL §91). Drawn here, over the parts, because a tag is a
-    // marker ON the drawing rather than part of it — CircuitSim CE drew its `Tunnel`
-    // component on top for the same reason. A tag names a wire end (the route itself
-    // is hidden, §87); every tag sharing a lit name lights up together, so *showing
-    // the tunnel* means seeing both ends at once rather than following an invisible
-    // line. `inspected` is the hovered or selected tunnel, `litNames` its namesakes.
-    for (const i of wireIds) {
-      const wire = this.wires[i];
-      const name = wire?.name ?? "";
-      if (name === "" || wire === undefined) continue;
-      const strong = inspected.has(i);
-      const lit = strong || litNames.has(name);
-      const w =
-        this.tagWidths.get(name) ?? tagWidth(name, (t) => renderer.measureText(t, TAG_TEXT));
-      this.tagWidths.set(name, w);
-      for (const site of tunnelTagSites(wire, (c, p) => this.outwardOf(c, p))) {
-        renderer.drawPath(tunnelTagPath(site.at, site.dir, w), {
-          fill: strong ? "rgba(91,141,239,0.22)" : theme.panel,
-          stroke: lit ? theme.accent : theme.panelBorder,
-          lineWidth: lit ? 0.12 : 0.08,
-        });
-        const text = tunnelTagTextAt(site.at, site.dir, w);
-        renderer.drawText(text.x, text.y, name, {
-          color: lit ? theme.accent : theme.textDim,
-          size: TAG_TEXT,
-          align: "center",
-        });
-      }
-    }
     renderer.flush();
 
     // Tool ghosts.

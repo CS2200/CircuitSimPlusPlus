@@ -1,11 +1,13 @@
 /**
- * Prototype: schema-specific binary encoding for the history journal.
+ * Prototype/JS mirror: schema-specific binary encoding for the history journal.
+ *
+ * The production container is Rust (`crates/core/src/history_file.rs`); this
+ * module is the JavaScript mirror used by profiling and format tests.
  *
  * JSON spends bytes on repeated field names and punctuation. MessagePack/CBOR
  * remove some of that but are still generic. This codec knows the journal
  * schema: fixed field order, bitmasks for optional fields, varints, numeric
- * component ids, and a shared string table. It is deliberately NOT wired into
- * the app; it exists to measure whether a custom format is actually worth it.
+ * component ids, and a shared string table.
  */
 
 import {
@@ -357,12 +359,11 @@ function writeWire(w: Writer, wire: CsxWire, table: StringTable): void {
   writeEndpoint(w, wire.a, table);
   writeEndpoint(w, wire.b, table);
   writePoints(w, wire.points);
+  // v13 retired `wire.name`; bit 2 is read for legacy frames but never written.
   let mask = 0;
-  if (wire.name !== undefined) mask |= 2;
   if (wire.midpoints !== undefined) mask |= 4;
   if (wire.flip === true) mask |= 8;
   w.u8(mask);
-  if (wire.name !== undefined) writeRequiredString(w, wire.name, table);
   if (wire.midpoints !== undefined) writePoints(w, wire.midpoints);
   if (wire.flip === true) w.u8(1);
 }

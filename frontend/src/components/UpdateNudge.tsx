@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useModalDialog } from "./useModalDialog";
 import { APP_VERSION, checkForUpdate, dismiss, GITHUB_REPO, type UpdateInfo } from "../update";
 
 /**
@@ -13,6 +14,11 @@ import { APP_VERSION, checkForUpdate, dismiss, GITHUB_REPO, type UpdateInfo } fr
 
 export function UpdateNudge({ enabled = true }: { enabled?: boolean }) {
   const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, {
+    active: info !== null,
+    onEscape: () => setInfo(null),
+  });
 
   useEffect(() => {
     if (!enabled) return;
@@ -28,7 +34,12 @@ export function UpdateNudge({ enabled = true }: { enabled?: boolean }) {
   if (info === null) return null;
   return (
     <div className="help-overlay">
-      <div className="help-card update-nudge" role="dialog" aria-label="Update available">
+      <div
+        ref={cardRef}
+        className="help-card update-nudge"
+        role="dialog"
+        aria-label="Update available"
+      >
         <h2>A newer CircuitSim++ is out</h2>
         <p>
           You're on <strong>{APP_VERSION}</strong>; the latest release is{" "}

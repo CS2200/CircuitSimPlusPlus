@@ -1461,36 +1461,44 @@ describe("junction vertices (segment picking splits at intersections)", () => {
   });
 });
 
-describe("naming a wire (UI_OVERHAUL §86)", () => {
-  const wired = () => {
-    const doc = CircuitDocument.create("t");
-    const a = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
-    const b = doc.addComponent(0, { type: "gate.not", pos: [10, 0] });
-    const w = doc.addWire(0, {
-      a: { comp: a, pin: "out" },
-      b: { comp: b, pin: "in" },
-      points: [
-        [5, 1.5],
-        [10, 1],
+describe("retired wire names (v13)", () => {
+  const namedDoc = (): string =>
+    JSON.stringify({
+      format: "circuitsim-plus-plus",
+      version: 13,
+      name: "t",
+      settings: { clockHz: 10, delayTable: "mips-r2000-2um-v1" },
+      circuits: [
+        {
+          name: "main",
+          components: [
+            { id: "c1", type: "gate.and", pos: [0, 0] },
+            { id: "c2", type: "gate.not", pos: [10, 0] },
+          ],
+          wires: [
+            {
+              a: { comp: "c1", pin: "out" },
+              b: { comp: "c2", pin: "in" },
+              points: [
+                [5, 1.5],
+                [10, 1],
+              ],
+              name: "ALU_OUT",
+            },
+          ],
+        },
       ],
     });
-    return { doc, a, b, w };
-  };
 
-  it("sets, clears and is a no-op when unchanged", () => {
-    const { doc, w } = wired();
-    doc.setWireName(0, w, "ALU_OUT");
-    expect(doc.circuit(0).wires[w].name).toBe("ALU_OUT");
-    doc.setWireName(0, w, "ALU_OUT"); // no-op: one undo step, not two
-    doc.setWireName(0, w, null);
-    expect(doc.circuit(0).wires[w].name).toBeUndefined();
+  it("drops a stray v13 wire name on load and marks the document repaired", () => {
+    const doc = CircuitDocument.fromJson(namedDoc());
+    expect(doc.circuit(0).wires[0].name).toBeUndefined();
+    expect(doc.repairedOnLoad).toBe(true);
   });
 
-  it("survives a move and a paste, because a tunnel is a wire", () => {
-    const { doc, a, w } = wired();
-    doc.setWireName(0, w, "T");
-    doc.moveComponent(0, a, { x: 2, y: 3 });
-    expect(doc.circuit(0).wires[w].name).toBe("T");
+  it("writes no name field, so the engine accepts every editor save", () => {
+    const doc = CircuitDocument.fromJson(namedDoc());
+    expect(Object.keys(doc.circuit(0).wires[0])).not.toContain("name");
   });
 });
 

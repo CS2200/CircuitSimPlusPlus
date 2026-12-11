@@ -273,3 +273,30 @@ test("Settings: sectioned panel — new themes, accents and editing prefs persis
   expect(and?.attrs).toMatchObject({ bitsize: 8, inputs: 4 });
   expect(await page.evaluate(() => localStorage.getItem("csx.defaultBits"))).toBe("8");
 });
+
+test("Settings: focus enters the dialog, Tab is trapped, Escape restores the trigger", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "Settings", exact: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog).toBeVisible();
+
+  // Focus starts inside the card, not on the page behind it.
+  const inside = async (): Promise<boolean> =>
+    page.evaluate(() => {
+      const card = document.querySelector(".settings-panel");
+      return card !== null && card.contains(document.activeElement);
+    });
+  await expect.poll(inside).toBe(true);
+
+  // Shift+Tab from the first control wraps to the last, still inside.
+  await page.keyboard.press("Shift+Tab");
+  expect(await inside()).toBe(true);
+
+  // Escape closes and returns focus to the gear that opened it.
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(trigger).toBeFocused();
+});

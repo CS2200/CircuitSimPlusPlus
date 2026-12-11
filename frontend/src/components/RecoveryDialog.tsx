@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useRef } from "react";
+import { useModalDialog } from "./useModalDialog";
 import { baseName } from "../files";
 import { relativeAge } from "../lib/time";
 import type { RecoveryMeta } from "../model/recovery";
@@ -23,16 +24,8 @@ export default function RecoveryDialog({
   onDiscard: (key: string | "all") => void;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { onEscape: onClose });
 
   return (
     <div
@@ -42,7 +35,7 @@ export default function RecoveryDialog({
       aria-label="Recover unsaved work"
       onClick={onClose}
     >
-      <div className="settings-card" onClick={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="settings-card" onClick={(e) => e.stopPropagation()}>
         <div className="settings-head">
           <h2>Recover unsaved work</h2>
           <span className="settings-hint">

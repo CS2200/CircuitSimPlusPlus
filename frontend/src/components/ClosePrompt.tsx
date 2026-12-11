@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useRef } from "react";
+import { useModalDialog } from "./useModalDialog";
 
 /**
  * "Save your work?" prompt (2026-10-19): shown when the window is asked to
@@ -25,20 +26,13 @@ export default function ClosePrompt({
   name: string;
   onChoose: (choice: CloseChoice) => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onChoose("cancel");
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onChoose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useModalDialog(cardRef, { onEscape: () => onChoose("cancel"), initialFocusRef: cancelRef });
 
   return (
     <div className="help-overlay" role="dialog" aria-modal="true" aria-label="Save your work">
-      <div className="settings-card" onClick={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="settings-card" onClick={(e) => e.stopPropagation()}>
         <div className="settings-head">
           <h2>Save your work?</h2>
           <span className="settings-hint">
@@ -49,7 +43,7 @@ export default function ClosePrompt({
           <button className="secondary" onClick={() => onChoose("discard")}>
             Don&apos;t save
           </button>
-          <button className="secondary" onClick={() => onChoose("cancel")}>
+          <button ref={cancelRef} className="secondary" onClick={() => onChoose("cancel")}>
             Cancel
           </button>
           <button onClick={() => onChoose("save")}>Save</button>

@@ -1,11 +1,11 @@
 /**
- * Prototype: a self-contained edit-history journal for a `.csx` document.
+ * Prototype/JS mirror: a self-contained edit-history journal for a `.csx` document.
  *
- * NOT WIRED INTO THE APP YET. This is the storage-format experiment described in
- * `docs/history-file-prototype.md`: a base document plus compact state-to-state
- * patches, every undo/redo event, and optional keyframes. The editor currently
- * keeps undo commands in memory and autosave snapshots in a separate cache; the
- * goal is to eventually replace both with this one file.
+ * The production container is implemented in Rust (`crates/core/src/history_file.rs`)
+ * and is wired into save/open/autosave/history; this module is the JavaScript
+ * mirror used by the profiling scenarios and format tests. It models a base
+ * document plus compact state-to-state patches, every undo/redo event, and
+ * optional keyframes.
  *
  * The patch is schema-aware rather than generic JSON Patch:
  *  - circuits / components / wires are diffed as arrays, keeping unchanged runs

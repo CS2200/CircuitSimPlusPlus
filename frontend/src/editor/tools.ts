@@ -524,10 +524,7 @@ export class ToolMachine {
   private openContextMenu(world: Vec2, info: PointerInfo): void {
     this.cancel(); // a fresh gesture dismisses the wire-info card
     const comp = this.scene.pickComponent(world);
-    // A tunnel's TAG is the wire's handle (§91): right-clicking one acts on that
-    // wire, exactly as left-clicking it does.
-    const wire =
-      comp === null ? (this.scene.pickWireLabel(world) ?? this.scene.pickWire(world)) : null;
+    const wire = comp === null ? this.scene.pickWire(world) : null;
     let on: CanvasMenuState["on"] = "canvas";
     let compType: string | null = null;
     if (comp !== null) {
@@ -647,23 +644,6 @@ export class ToolMachine {
     const rot = this.scene.rotateButtonFor(this.selection.components);
     if (rot !== null && Math.hypot(world.x - rot.center.x, world.y - rot.center.y) <= rot.r) {
       this.rotateSelection();
-      return;
-    }
-
-    // A tunnel's LABEL is its handle (UI_OVERHAUL §87): a hidden route has to be
-    // clickable somewhere, and the label is where the old schematic showed the name.
-    const label = this.scene.pickWireLabel(world);
-    if (label !== null) {
-      if (info.shiftKey) {
-        // Shift+click a TAG reads the tunnel's value (UI_OVERHAUL §56). The tag is
-        // the only part of a hidden route you can SEE, so it has to be able to
-        // answer for it — otherwise the gesture would need the route it hides.
-        this.inspectWire(label.wireIdx, world);
-        this.changed();
-        return;
-      }
-      if (!this.selection.hasWire(label.wireIdx)) this.selection.set([], [label.wireIdx]);
-      this.changed();
       return;
     }
 
@@ -1431,9 +1411,6 @@ export class ToolMachine {
     this.hoverBubble = null;
     if (pin !== null) return "pin";
     if (this.scene.pickWireCorner(world) !== null) return "bend";
-    // A tunnel TAG is a wire's handle (§91) and wins over both the wire and a
-    // selected wire's move handle, so a hidden route stays reachable.
-    if (this.scene.pickWireLabel(world) !== null) return "wire";
     const wire = this.scene.pickWire(world);
     // A wire's body is a branch handle (single press-drag); a corner remains a
     // bend handle. Moving a segment takes a double press-drag.
@@ -1469,17 +1446,13 @@ export class ToolMachine {
       this.changed();
     }
     // While wiring, pins + wires are live targets (junction preview); idle
-    // hover is pins first (net-extent highlight), then a tunnel TAG (§91 — it is
-    // the visible marker, and it sits over the invisible body edge it names, so it
-    // must win there), then component bodies (so markers can show their
-    // detail card) — hovering a plain wire still does nothing.
+    // hover is pins first (net-extent highlight), then component bodies (so
+    // markers can show their detail card) — hovering a plain wire still does
+    // nothing.
     const hit =
       this.wiring !== null
         ? this.scene.pick(world)
-        : (this.scene.pickPin(world) ??
-          this.scene.pickWireLabel(world) ??
-          this.scene.pickComponent(world) ??
-          null);
+        : (this.scene.pickPin(world) ?? this.scene.pickComponent(world) ?? null);
     if (JSON.stringify(hit ?? null) !== JSON.stringify(this.hoverHit ?? null)) {
       this.hoverHit = hit;
       this.changed();

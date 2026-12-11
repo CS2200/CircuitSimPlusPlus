@@ -78,7 +78,6 @@ export interface HarnessWire {
   a: HarnessEP;
   b: HarnessEP;
   points: [number, number][];
-  name?: string;
 }
 
 export interface HarnessScene {
@@ -179,7 +178,6 @@ export function buildHarness(scene: HarnessScene): Harness {
       a: resolveEP(w.a, labelToId),
       b: resolveEP(w.b, labelToId),
       points: w.points.map((p) => [p[0], p[1]] as [number, number]),
-      ...(w.name !== undefined && { name: w.name }),
     });
   }
   doc.normalizePinEnds();

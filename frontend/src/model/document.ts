@@ -89,8 +89,6 @@ export interface WireInit {
   a: CsxEndpoint;
   b: CsxEndpoint;
   points: [number, number][];
-  /** v12-only named-wire label; v13 migrates it to a `wiring.tunnel` port. */
-  name?: string;
   /** User-chosen midpoints (format v10); see [`CsxWire.midpoints`]. */
   midpoints?: [number, number][];
   /** Corner-flip preference (format v11); see [`CsxWire.flip`]. */
@@ -187,7 +185,8 @@ export class CircuitDocument {
       throw new Error(`unsupported .csx version ${JSON.stringify(data.version)}`);
     }
     migratePinTerminals(data);
-    const repaired = repairSelfJoins(data);
+    const repairedNames = retireWireNames(data);
+    const repaired = repairSelfJoins(data) || repairedNames;
     const document = new CircuitDocument(data);
     document.repairedOnLoad = repaired;
     return document;
@@ -1593,30 +1592,6 @@ export class CircuitDocument {
     this.updateWirePoints(circuitIdx, wireIdx, points, "remove wire segment", null);
   }
 
-  /**
-   * Set (or clear, with `null`/`""`) a wire's NAME — the label that makes it a tunnel
-   * (UI_OVERHAUL §86). Cleared wires drop the key entirely so canonical files stay
-   * clean. Consecutive edits of one wire coalesce into a single undo step.
-   */
-  setWireName(circuitIdx: number, wireIdx: number, name: string | null): void {
-    const c = this.circuit(circuitIdx);
-    const w = c.wires[wireIdx];
-    if (w === undefined) throw new RangeError(`no wire at index ${wireIdx}`);
-    if ((w.name ?? null) === name) return;
-    const wires = c.wires.map((x, i) => {
-      if (i !== wireIdx) return x;
-      const next: CsxWire = { ...x };
-      if (name === null) delete next.name;
-      else next.name = name;
-      return next;
-    });
-    this.exec(
-      name === null ? "clear wire name" : "name wire",
-      `wirename:${circuitIdx}:${wireIdx}`,
-      this.replaceCircuit(circuitIdx, { ...c, wires }),
-    );
-  }
-
   /** Delete wires; junction dependents cascade (DESIGN.md §5.2 "delete branch"). */
   removeWires(circuitIdx: number, indices: ReadonlySet<number>): void {
     const c = this.circuit(circuitIdx);
@@ -1807,6 +1782,24 @@ function retireWireColors(data: CsxDocument): void {
       delete comp.attrs.color;
     }
   }
+}
+
+/**
+ * v13 retires `wire.name`. The v12 migration converts real names into tunnel
+ * ports; a stray name in an otherwise-v13 file is dropped exactly as the
+ * strict Rust loader does, rather than leaving a document the engine refuses.
+ * Returns true when something was repaired so the open can say so.
+ */
+function retireWireNames(data: CsxDocument): boolean {
+  let retired = false;
+  for (const circuit of data.circuits ?? []) {
+    for (const wire of circuit.wires ?? []) {
+      if (wire.name === undefined) continue;
+      delete wire.name;
+      retired = true;
+    }
+  }
+  return retired;
 }
 
 /**

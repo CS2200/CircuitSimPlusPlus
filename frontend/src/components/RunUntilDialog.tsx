@@ -1,4 +1,5 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
+import { useModalDialog } from "./useModalDialog";
 import type { NamedComponent, Watch } from "../ipc/types";
 import Select from "./Select";
 
@@ -83,17 +84,8 @@ export default function RunUntilDialog({
   const [error, setError] = useState<string | null>(null);
   /** Viewport position of the condition help popover (null = hidden). */
   const [help, setHelp] = useState<{ left: number; top: number } | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { onEscape: onClose });
 
   const setRow = (i: number, patch: Partial<Row>): void =>
     setRows((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -157,6 +149,7 @@ export default function RunUntilDialog({
       onClick={onClose}
     >
       <div
+        ref={cardRef}
         className="help-card run-until"
         onClick={(e) => {
           e.stopPropagation();

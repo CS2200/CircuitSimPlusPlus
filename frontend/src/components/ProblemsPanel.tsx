@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useMemo, useRef } from "react";
+import { useModalDialog } from "./useModalDialog";
 import type { LoadError } from "../ipc/types";
 import type { CircuitDocument } from "../model/document";
 import { loadErrorWhere } from "../lib/loadErrorWhere";
@@ -46,29 +47,27 @@ export default function ProblemsPanel({
   /** Apply the unanimous local width to every safe tunnel group. */
   onFixSafeTunnels?: () => void;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { active: open, onEscape: onClose });
+  const safeTunnelFixCount = useMemo(
+    () =>
+      doc.circuits.reduce(
+        (n, circuit) =>
+          n +
+          tunnelProblems(circuit, doc.circuits).filter(
+            (problem) => safeTunnelWidthTarget(problem) !== null,
+          ).length,
+        0,
+      ),
+    // `doc` mutates in place; the revision is what makes an edit observable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc, doc.revision],
+  );
 
   if (!open) return null;
   const warningCount = warnings.length + loadWarnings.length;
   const total = errors.length + warningCount;
-  const safeTunnelFixes = doc.circuits.reduce(
-    (n, circuit) =>
-      n +
-      tunnelProblems(circuit, doc.circuits).filter(
-        (problem) => safeTunnelWidthTarget(problem) !== null,
-      ).length,
-    0,
-  );
+  const safeTunnelFixes = safeTunnelFixCount;
   return (
     <div
       className="help-overlay"
@@ -77,7 +76,7 @@ export default function ProblemsPanel({
       aria-label="Circuit problems"
       onClick={onClose}
     >
-      <div className="settings-card" onClick={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="settings-card" onClick={(e) => e.stopPropagation()}>
         <div className="settings-head">
           <h2>Circuit problems</h2>
           <span className="settings-hint">

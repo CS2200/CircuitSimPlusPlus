@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type UIEvent,
 } from "react";
+import { useModalDialog } from "./useModalDialog";
 import { hexWidthFor } from "../lib/rleHex";
 import { MemoryImage } from "../lib/memoryImage";
 import { wireValueWord } from "../lib/value";
@@ -212,18 +213,8 @@ export default function MemContentsDialog({
     focusedRequest.current = focusReq.seq;
   }, [focusReq, firstRow, lastRow]);
 
-  // Escape closes without applying, like every other dialog (UI_OVERHAUL §94) —
-  // captured, so the editor's own Escape (cancel placement) does not also fire.
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { onEscape: onClose });
 
   const cellText = (addr: number): string => {
     const v = image.wordAt(addr);
@@ -306,7 +297,7 @@ export default function MemContentsDialog({
       onClick={onClose}
       onPaste={onPaste}
     >
-      <div className="help-card mem-dialog" onClick={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="help-card mem-dialog" onClick={(e) => e.stopPropagation()}>
         <h2>
           Memory contents{" "}
           <span className="prop-type">

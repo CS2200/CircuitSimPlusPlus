@@ -1,5 +1,6 @@
 import { PULSE_SPEEDS } from "../sim/pulses";
-import { useEffect, useState, type JSX } from "react";
+import { useRef, useState, type JSX } from "react";
+import { useModalDialog } from "./useModalDialog";
 import { bytesLabel } from "../lib/time";
 import { ACCENTS, THEMES, type AccentId, type ThemeId } from "../theme";
 import type { HistoryUsage } from "../model/versionStore";
@@ -139,17 +140,8 @@ export default function SettingsDialog({
   onClose: () => void;
 }) {
   const [section, setSection] = useState<SectionId>("appearance");
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalDialog(cardRef, { onEscape: onClose });
 
   const toggle = (
     label: string,
@@ -196,7 +188,11 @@ export default function SettingsDialog({
       aria-label="Settings"
       onClick={onClose}
     >
-      <div className="settings-card settings-panel" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={cardRef}
+        className="settings-card settings-panel"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="settings-head">
           <h2>Settings</h2>
           <button className="settings-close" aria-label="Close settings" onClick={onClose}>

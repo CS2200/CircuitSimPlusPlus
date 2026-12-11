@@ -5,8 +5,6 @@ import { isPinEndpoint } from "../model/csx";
 import type { PointerInfo } from "../components/CanvasHost";
 import { DocScene } from "./docScene";
 import { compLayout, pinPosition } from "./layout";
-import { tagWidth } from "./docScene";
-import { TAG_TIP } from "./shapes";
 import { copySelection, manhattanRoute, ToolMachine, type CanvasMenuState } from "./tools";
 
 const PI = (over: Partial<PointerInfo> = {}): PointerInfo => ({
@@ -309,28 +307,6 @@ describe("wiring", () => {
     expect(inspect()?.mode).toBe("hex"); // then the compact readings
     expect(inspect()?.mode).toBe("unsigned");
     expect(inspect()?.mode).toBe("bin"); // and around again
-  });
-
-  it("shift+click a tunnel's TAG reads the tunnel it hides (§56)", () => {
-    const { doc, sync, tool, connect } = bareTool();
-    doc.addComponent(0, {
-      type: "wiring.constant",
-      pos: [10, 10],
-      attrs: { value: "1", bitsize: 4 },
-    });
-    doc.addComponent(0, { type: "wiring.probe", pos: [20, 10], attrs: { bitsize: 4 } });
-    sync();
-    const out = pinPosition(doc.circuit(0).components[0], "out")!;
-    connect(out, { x: 20, y: 11 });
-    doc.setWireName(0, 0, "T");
-    sync();
-
-    // The tag lies along the wire, just east of the pin the point aims back at
-    // (§91) — that body is the handle a HIDDEN route has to answer on.
-    const handle = { x: out.x + TAG_TIP + tagWidth("T") / 2, y: out.y };
-    tool.down(handle, PI({ shiftKey: true }));
-    tool.up(PI({ shiftKey: true }));
-    expect(tool.overlay().wireInfo).toMatchObject({ wireIdx: 0, mode: "bin" });
   });
 
   it("a 1-bit source leaves a probe's default width alone", () => {
@@ -703,23 +679,6 @@ describe("hover + info + double-click", () => {
     expect(tool.overlay().hoverHit).toBeNull();
     tool.hover({ x: 15, y: 12 }); // over and.out pin
     expect(tool.overlay().hoverHit).toMatchObject({ kind: "pin", pin: "out" });
-  });
-
-  it("hovering a tunnel tag targets the wire it names (UI_OVERHAUL §91)", () => {
-    const { doc, tool, sync } = setup();
-    tool.down({ x: 15, y: 12 }, PI());
-    tool.up(PI());
-    tool.down({ x: 20, y: 11 }, PI());
-    tool.up(PI());
-    doc.setWireName(0, 0, "BUS_A");
-    sync();
-
-    // The tag lies along the wire east of its pin end (15, 12) — that is the handle.
-    tool.hover({ x: 16.5, y: 12 });
-    expect(tool.overlay().hoverHit).toMatchObject({ kind: "wire", wireIdx: 0, label: true });
-    // Clear of the tag (and of the wire): nothing is a target there.
-    tool.hover({ x: 17, y: 9 });
-    expect(tool.overlay().hoverHit).toBeNull();
   });
 
   it("shift+click a wire shows its info card; any click dismisses it", () => {

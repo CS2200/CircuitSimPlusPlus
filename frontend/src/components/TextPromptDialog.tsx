@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useModalDialog } from "./useModalDialog";
 
 /**
  * A single-line text prompt in the app's own dialog style (UI_OVERHAUL §99).
@@ -22,22 +23,13 @@ export default function TextPromptDialog({
 }) {
   const [value, setValue] = useState(initial);
   const inputRef = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLFormElement>(null);
+  useModalDialog(cardRef, { onEscape: onCancel, initialFocusRef: inputRef });
 
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel]);
 
   return (
     <div
@@ -48,6 +40,7 @@ export default function TextPromptDialog({
       onClick={onCancel}
     >
       <form
+        ref={cardRef}
         className="settings-card confirm-card prompt-card"
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {

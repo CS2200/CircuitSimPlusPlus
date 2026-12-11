@@ -3361,6 +3361,14 @@ checks a downward wheel moves the camera in the inverted direction.
 - **Transport.** Play/pause, tick, cycle, run-to/run-until and the speed slider
   are joined by **Back** (`Ctrl+Shift+J`): one full-cycle rewind to a bounded
   checkpoint ring, restoring memories/registers/in-flight work and pausing first.
+- **One dialog contract.** Settings, Problems, Run until, close/text prompts,
+  recovery, confirm and the update nudge share `useModalDialog`: focus moves into
+  the card, Tab is trapped, Escape cancels, and focus returns to the trigger.
+  Destructive confirms focus Cancel, not the dangerous action.
+- **Wire tags are retired with wire names.** v13 has no `wire.name`; tunnel
+  ports are the visible handles. Older named wires already migrate to ports, and
+  a stray v13 name is dropped on open, so there is no legacy tag layer to click.
 
 **Acceptance:** frontend lint / unit / build green; core tests green; the load
-error E2E checks the error badge, panel, and clickable message navigation.
+error E2E checks the error badge, panel, and clickable message navigation, and
+the Settings focus test proves Tab containment plus trigger restoration.
