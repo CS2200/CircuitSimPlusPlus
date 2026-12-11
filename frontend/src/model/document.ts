@@ -17,7 +17,6 @@ import { UndoHistory, type Command, type HistoryEvent } from "./history";
 import { canonicalJson } from "./historyFile";
 import { migrateNamedWiresToTunnels } from "./tunnelMigration";
 import {
-  generatedWireSet,
   normalizeTunnelLabel,
   regenerateAllTunnelGroups,
   regenerateTunnelGroup,
@@ -819,9 +818,6 @@ export class CircuitDocument {
             ),
           }),
         ...(w.flip === true && { flip: true }),
-        // A copied tunnel keeps its label and color. Names are labels, not net
-        // merging rules, so the pasted copy does not join the original's net.
-        ...(w.color !== undefined && { color: w.color }),
       });
       if (reroute) needsRoute.push(newWires.length - 1);
     }
@@ -981,58 +977,6 @@ export class CircuitDocument {
       this.replaceCircuit(circuitIdx, next),
     );
     return true;
-  }
-
-  /**
-   * Set (or clear) one tunnel group's display colour. A group is one net, so
-   * its colour is a group property: every port carries it, and the group's
-   * local leads and generated net-side wires follow. Nothing is rerouted, so
-   * the current wire selection stays valid. One undo step.
-   */
-  setTunnelGroupColor(
-    circuitIdx: number,
-    rawLabel: string,
-    color: string | null,
-    coalesceKey?: string,
-  ): void {
-    const label = normalizeTunnelLabel(rawLabel);
-    if (label === "") return;
-    const c = this.circuit(circuitIdx);
-    const ports = new Set(
-      c.components.filter((comp) => tunnelLabel(comp) === label).map((comp) => comp.id),
-    );
-    if (ports.size === 0) return;
-    const generated = generatedWireSet(c, label);
-    let changed = false;
-    const components = c.components.map((comp) => {
-      if (!ports.has(comp.id)) return comp;
-      const current =
-        typeof comp.attrs?.color === "string" && comp.attrs.color !== "" ? comp.attrs.color : null;
-      if (current === color) return comp;
-      const attrs = { ...(comp.attrs ?? {}) };
-      if (color === null) delete attrs.color;
-      else attrs.color = color;
-      changed = true;
-      return { ...comp, attrs };
-    });
-    const wires = c.wires.map((wire, i) => {
-      const lead = [wire.a, wire.b].some(
-        (ep) => isPinEndpoint(ep) && ep.pin === "local" && ports.has(ep.comp),
-      );
-      if (!lead && !generated.has(i)) return wire;
-      if ((wire.color ?? null) === color) return wire;
-      const next: CsxWire = { ...wire };
-      if (color === null) delete next.color;
-      else next.color = color;
-      changed = true;
-      return next;
-    });
-    if (!changed) return;
-    this.exec(
-      color === null ? "clear tunnel group colour" : "tunnel group colour",
-      coalesceKey,
-      this.replaceCircuit(circuitIdx, { ...c, components, wires }),
-    );
   }
 
   /**
@@ -1409,29 +1353,6 @@ export class CircuitDocument {
   }
 
   /**
-   * Set (or clear, with `null`) a wire's cosmetic color (UI_OVERHAUL §12).
-   * Cleared wires drop the key entirely so canonical files stay clean.
-   * Consecutive edits of one wire coalesce into a single undo step.
-   */
-  setWireColor(circuitIdx: number, wireIdx: number, color: string | null): void {
-    const c = this.circuit(circuitIdx);
-    const w = c.wires[wireIdx];
-    if (w === undefined) throw new RangeError(`no wire at index ${wireIdx}`);
-    if ((w.color ?? null) === color) return;
-    const wires = c.wires.map((x, i) => {
-      if (i !== wireIdx) return x;
-      const next: CsxWire = { ...x };
-      if (color === null) delete next.color;
-      else next.color = color;
-      return next;
-    });
-    this.exec(
-      color === null ? "clear wire color" : "wire color",
-      `color:${circuitIdx}:${wireIdx}`,
-      this.replaceCircuit(circuitIdx, { ...c, wires }),
-    );
-  }
-  /**
    * Set (or clear, with `null`/`""`) a wire's NAME — the label that makes it a tunnel
    * (UI_OVERHAUL §86). Cleared wires drop the key entirely so canonical files stay
    * clean. Consecutive edits of one wire coalesce into a single undo step.
@@ -1567,6 +1488,9 @@ export class CircuitDocument {
  * used to be).
  */
 function migrate(data: CsxDocument): void {
+  // Wire/tunnel colours are retired: old files still load, and the editor
+  // never carries the field into a save.
+  retireWireColors(data);
   let version = data.version as number;
   if (version === 2) {
     dropDelayModel(data);
@@ -1634,6 +1558,19 @@ function migrate(data: CsxDocument): void {
  */
 function migrateTunnels(data: CsxDocument): void {
   migrateNamedWiresToTunnels(data);
+}
+
+/** Drop the retired cosmetic colour fields before the editor uses the document. */
+function retireWireColors(data: CsxDocument): void {
+  for (const circuit of data.circuits ?? []) {
+    for (const wire of circuit.wires ?? []) {
+      delete (wire as { color?: string }).color;
+    }
+    for (const comp of circuit.components ?? []) {
+      if (comp.type !== "wiring.tunnel" || comp.attrs === undefined) continue;
+      delete comp.attrs.color;
+    }
+  }
 }
 
 /**

@@ -79,9 +79,9 @@ function compareFields(before: CsxComponent, after: CsxComponent): FieldChange[]
   return out;
 }
 
-/** Wire identity: both endpoints, the drawn path, and an explicit colour. */
+/** Wire identity: both endpoints and the drawn path. */
 function wireKey(wire: CsxWire): string {
-  return JSON.stringify([wire.a, wire.b, wire.points, wire.color ?? null]);
+  return JSON.stringify([wire.a, wire.b, wire.points]);
 }
 
 function diffCircuit(prev: CsxCircuit, next: CsxCircuit, out: VersionDiff): void {

@@ -52,7 +52,6 @@ fn wire(i: usize) -> Wire {
             [(i % 70) as f64, (i % 50) as f64],
             [(i % 70) as f64 + 0.5, (i % 50) as f64],
         ],
-        color: None,
         name: None,
         midpoints: vec![],
         flip: false,

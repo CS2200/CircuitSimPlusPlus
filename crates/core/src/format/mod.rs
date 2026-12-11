@@ -214,11 +214,6 @@ pub struct Wire {
     /// before fractional support stay byte-identical.
     #[serde(default, with = "wire_points")]
     pub points: Vec<[f64; 2]>,
-    /// Optional cosmetic stroke color (`#rrggbb`, docs/format-v2.md §2).
-    /// Purely presentational: the engine ignores it beyond round-tripping
-    /// it. Omitted when unset so uncolored files stay byte-identical.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
     /// v12-only tunnel label. Retired in v13: migration moves it to
     /// `wiring.tunnel` components, and v13 serialization never emits it.
     #[serde(default, skip_serializing)]
@@ -711,6 +706,10 @@ fn migrate(v: &mut Json) {
     let Some(mut version) = v.get("version").and_then(Json::as_u64) else {
         return; // no `version` field at all — `validate` reports that
     };
+    // Wire/tunnel colours are retired (the editor no longer offers them and
+    // the format no longer carries them). Drop the field before deserializing
+    // so old files still open; new writes never emit it.
+    retire_wire_colors(v);
     let start = version;
     if version == 2 {
         drop_delay_model(v);
@@ -765,6 +764,38 @@ fn migrate(v: &mut Json) {
     }
     if version != start {
         v["version"] = Json::from(version);
+    }
+}
+
+/// Retire the cosmetic `color` fields: `wire.color` and a tunnel port's
+/// `attrs.color`. They are display-only and the editor no longer offers a
+/// choice, so a file that still carries one loads cleanly and saves without it.
+/// Other components (`misc.text`, `io.led`) keep their `attrs.color`.
+fn retire_wire_colors(v: &mut Json) {
+    let Some(circuits) = v.get_mut("circuits").and_then(Json::as_array_mut) else {
+        return;
+    };
+    for circuit in circuits {
+        if let Some(wires) = circuit.get_mut("wires").and_then(Json::as_array_mut) {
+            for wire in wires {
+                if let Some(obj) = wire.as_object_mut() {
+                    obj.remove("color");
+                }
+            }
+        }
+        if let Some(components) = circuit.get_mut("components").and_then(Json::as_array_mut) {
+            for comp in components {
+                let Some(obj) = comp.as_object_mut() else {
+                    continue;
+                };
+                if obj.get("type").and_then(Json::as_str) != Some("wiring.tunnel") {
+                    continue;
+                }
+                if let Some(attrs) = obj.get_mut("attrs").and_then(Json::as_object_mut) {
+                    attrs.remove("color");
+                }
+            }
+        }
     }
 }
 
@@ -1169,7 +1200,9 @@ pub fn save_history_atomic_with_mode_outcome(
     autosave: bool,
     label: Option<&str>,
 ) -> Result<SaveOutcome, Vec<LoadError>> {
-    let mut doc: Document = serde_json::from_value(document.clone())
+    let mut value = document.clone();
+    retire_wire_colors(&mut value);
+    let mut doc: Document = serde_json::from_value(value)
         .map_err(|e| vec![parse_error(format!("invalid document: {e}"))])?;
     // A save must always produce a file the loader can reopen. Repair or drop
     // elements that validation rejects (and report them as warnings) rather
@@ -1265,7 +1298,9 @@ pub fn save_json_atomic_debug(
 /// editor's “Check circuit” action uses this; it includes netlist-level errors
 /// (bitsize mismatches, hierarchy) when parsing/validation succeeds.
 pub fn validate_document_json(document: &Json) -> Vec<LoadError> {
-    let doc: Document = match serde_json::from_value(document.clone()) {
+    let mut value = document.clone();
+    retire_wire_colors(&mut value);
+    let doc: Document = match serde_json::from_value(value) {
         Ok(doc) => doc,
         Err(e) => return vec![parse_error(format!("invalid document: {e}"))],
     };
@@ -1298,7 +1333,9 @@ pub fn canonical_document(document: &Json) -> Result<String, Vec<LoadError>> {
 pub fn canonical_document_lenient(
     document: &Json,
 ) -> Result<(String, Vec<LoadError>), Vec<LoadError>> {
-    let doc: Document = match serde_json::from_value(document.clone()) {
+    let mut value = document.clone();
+    retire_wire_colors(&mut value);
+    let doc: Document = match serde_json::from_value(value) {
         Ok(d) => d,
         Err(e) => {
             return Err(vec![parse_error(format!("invalid document: {e}"))]);
@@ -1784,26 +1821,18 @@ mod tests {
         assert!(load_document(v1.as_bytes()).is_err());
     }
 
-    /// Wire colors (docs/format-v2.md §2): purely cosmetic, absent when
-    /// unset (so uncolored files stay byte-identical) and round-tripped
-    /// when set.
+    /// Retired wire/tunnel colours load but are dropped on save.
     #[test]
-    fn wire_color_is_optional_and_roundtrips() {
+    fn retired_wire_color_is_dropped() {
         let text = to_canonical_json(&sample_doc());
-        assert!(
-            !text.contains("\"color\""),
-            "uncolored wires must not emit color"
-        );
-
         let mut v: Json = serde_json::from_str(&text).unwrap();
         v["circuits"][0]["wires"][0]["color"] = Json::String("#ff0000".into());
         let colored = format!("{}\n", serde_json::to_string_pretty(&v).unwrap());
 
-        let doc = load_document(colored.as_bytes()).expect("a colored wire must load");
+        let doc = load_document(colored.as_bytes()).expect("a colored wire must still load");
         let out = to_canonical_json(&doc);
-        assert!(out.contains("\"color\": \"#ff0000\""), "{out}");
-        let reparsed = load_document(out.as_bytes()).expect("canonical color must reload");
-        assert_eq!(reparsed, doc);
+        assert!(!out.contains("\"color\""), "{out}");
+        assert_eq!(load_document(out.as_bytes()).unwrap(), doc);
     }
 
     #[test]
@@ -1882,7 +1911,6 @@ mod tests {
                 pin: "in".into(),
             }),
             points: vec![[0.0, 0.0]; n],
-            color: None,
             midpoints: vec![],
             flip: false,
         };

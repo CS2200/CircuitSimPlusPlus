@@ -221,14 +221,13 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
     ],
   },
   {
-    title: "Wire colors & warnings",
+    title: "Wire states & warnings",
     rows: [
       ["Gray", "0 / low"],
       ["Green", "1 / high"],
       ["Blue", "Z / floating (nothing driving the net)"],
       ["Red", "X / contention (two drivers fighting), or a blocking error"],
       ["Yellow", "warning — dangling input, open wire end, tunnel context"],
-      ["Cyan / purple / pink", "your own wire colour (Inspector → Color)"],
       ["Thick wire", "multi-bit bus; thickness follows the pin width"],
       ["Pulsing halo + badge", "width mismatch — the circuit cannot load until fixed"],
       ["Colorblind patterns", "Settings → Canvas: low dotted, Z dashed, X dash-dot"],

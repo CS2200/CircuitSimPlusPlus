@@ -57,27 +57,6 @@ export function tunnelPorts(circuit: CsxCircuit, label: string): CsxComponent[] 
   return circuit.components.filter((c) => tunnelLabel(c) === label);
 }
 
-export interface TunnelLead {
-  /** The group label, or "" for an ungrouped port. */
-  label: string;
-  portId: string;
-}
-
-/**
- * The tunnel port whose `local` pin `wireIdx` attaches to, if any. A tunnel's
- * local lead is structural: its colour belongs to the group, not to one wire.
- */
-export function tunnelLeadOf(circuit: CsxCircuit, wireIdx: number): TunnelLead | null {
-  const wire = circuit.wires[wireIdx];
-  if (wire === undefined) return null;
-  for (const ep of [wire.a, wire.b]) {
-    if (!isPinEndpoint(ep) || ep.pin !== "local") continue;
-    const comp = circuit.components.find((c) => c.id === ep.comp);
-    if (comp?.type === "wiring.tunnel") return { label: tunnelLabel(comp), portId: comp.id };
-  }
-  return null;
-}
-
 /** Every non-empty tunnel label in a circuit, in component order. */
 export function tunnelLabels(circuit: CsxCircuit): string[] {
   const out: string[] = [];
@@ -495,20 +474,10 @@ export function regenerateTunnelGroup(
   if (ports.length < 2) return stripped;
   const wires = [...stripped.wires];
   const at = ports.map((p) => netPosition(p, geom));
-  const colorOf = (comp: CsxComponent): string | undefined => {
-    const color = comp.attrs?.color;
-    return typeof color === "string" && color !== "" ? color : undefined;
-  };
-  const wire = (
-    a: CsxEndpoint,
-    b: CsxEndpoint,
-    points: [number, number][],
-    color: string | undefined,
-  ): CsxWire => ({
+  const wire = (a: CsxEndpoint, b: CsxEndpoint, points: [number, number][]): CsxWire => ({
     a,
     b,
     points,
-    ...(color !== undefined && { color }),
   });
   if (ports.length === 2) {
     wires.push(
@@ -516,7 +485,6 @@ export function regenerateTunnelGroup(
         { comp: ports[0].id, pin: "net" },
         { comp: ports[1].id, pin: "net" },
         safePath(at[0], at[1]),
-        colorOf(ports[0]),
       ),
     );
     return { ...stripped, wires };
@@ -529,7 +497,6 @@ export function regenerateTunnelGroup(
       { comp: ports[0].id, pin: "net" },
       { comp: ports[1].id, pin: "net" },
       safePath(at[0], at[1]),
-      colorOf(ports[0]),
     ),
   );
   const mid: [number, number] = [(at[0][0] + at[1][0]) / 2, (at[0][1] + at[1][1]) / 2];
@@ -539,7 +506,6 @@ export function regenerateTunnelGroup(
         { comp: ports[i].id, pin: "net" },
         { join: { wire: hub, segment: 0 } },
         safePath(at[i], mid),
-        colorOf(ports[i]),
       ),
     );
   }
@@ -649,18 +615,6 @@ export function turnTunnelGroupPlain(
     });
   }
 
-  const color =
-    (typeof ports[0]?.attrs?.color === "string" && ports[0].attrs.color !== ""
-      ? ports[0].attrs.color
-      : undefined) ??
-    (() => {
-      for (const i of affected) {
-        const c = circuit.wires[i]?.color;
-        if (c !== undefined) return c;
-      }
-      return undefined;
-    })();
-
   const remaining = removeWiresAndCascade(circuit.wires, affected);
   const components = circuit.components.filter((c) => !portIds.has(c.id));
   const pins = [...terminals.values()].filter((t) => t.pin !== undefined);
@@ -689,7 +643,6 @@ export function turnTunnelGroupPlain(
           ? { comp: terminal.pin.comp, pin: terminal.pin.pin }
           : { free: terminal.at },
       points: safePath(root.at, terminal.at),
-      ...(color !== undefined && { color }),
     });
   }
   return { ...circuit, components, wires };
@@ -811,9 +764,6 @@ export function wireNetToTunnel(
   // not a useful tunnel conversion.
   if (terminals.length < 2) return null;
 
-  const color =
-    selected.color ??
-    net.wires.map((i) => circuit.wires[i]?.color).find((c): c is string => c !== undefined);
   const width = Math.max(1, Math.round(bits));
   const used = new Set(circuit.components.map((c) => c.id));
   const ports: CsxComponent[] = [];
@@ -830,7 +780,6 @@ export function wireNetToTunnel(
     const rot = OPPOSITE[facing];
     const id = freeTunnelId(used);
     const attrs: Record<string, unknown> = { label, bitsize: width };
-    if (color !== undefined) attrs.color = color;
     ports.push({ id, type: "wiring.tunnel", pos: portPosForLocal(local, rot), rot, attrs });
     portIds.push(id);
     leads.push({
@@ -840,7 +789,6 @@ export function wireNetToTunnel(
           ? { comp: terminal.compId, pin: terminal.pin }
           : { free: terminal.at },
       points: [local, [terminal.at[0], terminal.at[1]]],
-      ...(color !== undefined && { color }),
     });
   }
 

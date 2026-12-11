@@ -6,14 +6,14 @@ import { expect, test, type Page } from "@playwright/test";
  *    (a drag-release used to commit nothing, leaving the gesture in routing
  *    mode so every later click bent the phantom wire — the reported "clicking
  *    a wire re-routes it" bug);
- *  - the Inspector's wire section: color swatches + a width control that
- *    edits the net's driving component `bitsize` (format-v2 §5.2).
+ *  - the Inspector's wire section: no manual width or colour control; both
+ *    are inferred from the parts the wire joins (format-v2 §5.2).
  */
 
 interface CsxDoc {
   circuits: {
     components: { id: string; type: string; attrs?: Record<string, unknown> }[];
-    wires: { color?: string; points: [number, number][] }[];
+    wires: { points: [number, number][] }[];
   }[];
 }
 
@@ -84,7 +84,7 @@ test("drag-wiring: releasing on the target pin commits the wire", async ({ page 
   expect(JSON.stringify(d.circuits[0].wires[0].points)).toBe(settled);
 });
 
-test("wire section: color swatch (no manual width)", async ({ page }) => {
+test("wire section: no manual width or colour picker", async ({ page }) => {
   await placeParts(page);
 
   // Wire AND.out (5,1.5) → NOT.in (10,1); then select it on a segment interior.
@@ -102,15 +102,9 @@ test("wire section: color swatch (no manual width)", async ({ page }) => {
   const delayRow = page.locator(".inspector-row").filter({ hasText: "Delay" });
   await expect(delayRow).toBeVisible();
   await expect(delayRow).toContainText(/[0-9]/);
-
-  // Color: a swatch sets the wire's own color (format-v2 §2 `color`).
-  // State/error hues are reserved, so the presets are identity colours only.
-  await page.getByRole("button", { name: "Wire color #b478e6" }).click();
-  expect((await doc(page)).circuits[0].wires[0].color).toBe("#b478e6");
-  // …and "Default" clears it again.
-  await page.getByRole("button", { name: "Default color" }).click();
-  expect((await doc(page)).circuits[0].wires[0].color).toBeUndefined();
-  await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
+  // Custom wire colours are retired: there is no Color row or swatch.
+  await expect(page.locator(".inspector-row").filter({ hasText: "Color" })).toHaveCount(0);
+  await expect(page.locator(".wire-swatch")).toHaveCount(0);
 });
 
 test("Convert to Tunnels replaces a selected wire's net with a named group", async ({ page }) => {
@@ -141,16 +135,6 @@ test("Convert to Tunnels replaces a selected wire's net with a named group", asy
   // One new port is selected, so the group actions are right there.
   await expect(page.locator(".inspector-id")).toHaveText("Tunnel");
   await expect(page.getByRole("button", { name: "Rename all in group…" })).toBeVisible();
-
-  // Colour is a group property: one swatch paints every port, lead and link.
-  await page.getByRole("button", { name: "Wire color #4dd0e1" }).click();
-  const coloured = (await doc(page)).circuits[0];
-  expect(
-    coloured.components
-      .filter((x) => x.type === "wiring.tunnel")
-      .every((x) => x.attrs?.color === "#4dd0e1"),
-  ).toBe(true);
-  expect(coloured.wires.every((w) => w.color === "#4dd0e1")).toBe(true);
 
   // Selecting the new port must not frame it: the camera stays put.
   expect(

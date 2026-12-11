@@ -130,8 +130,8 @@ keys are rejected per-type (a typo'd attr is an error, never silently ignored).
 
 - `namePos` (optional, UI_OVERHAUL §28): which side of the body a part's `name` label is
   drawn on, reusing the compass letters of `rot`. **Purely presentational** — the engine
-  ignores it beyond round-tripping it — and omitted when unset (like a wire's `color`), so
-  files written before it existed stay byte-identical.
+  ignores it beyond round-tripping it — and omitted when unset, so files written before it
+  existed stay byte-identical.
 
 ### Wire and endpoints
 
@@ -144,7 +144,6 @@ keys are rejected per-type (a typo'd attr is an error, never silently ignored).
     [30, 11],
     [30, 21],
   ], // drawn polyline, a → b
-  "color": "#ff0000", // optional cosmetic stroke (§6)
   "midpoints": [[30, 11]], // optional user-chosen bends (v10)
   "flip": true, // optional corner preference: X "turn early" (v11)
 }
@@ -158,20 +157,14 @@ anything), so a partially drawn wire is harmless until it is later attached:
 { "a": { "comp": "c17", "pin": "out" }, "b": { "free": [30, 21] } }
 ```
 
-- `color` (optional, UI_OVERHAUL §12): a `"#rrggbb"` string the UI may set
-  per wire to override the renderer's state/bus colors. **Purely
-  presentational** — the engine ignores it beyond round-tripping it — and it
-  is **omitted when unset**, so uncolored files stay byte-identical (§6
-  exception to "every field always emitted").
-
 - `midpoints` (optional, v10): the interior points a person planted while
   drawing the wire — absolute grid coordinates, ordered `a` → `b`. They are
   **provenance, not connectivity**: the engine ignores them beyond
   round-tripping, and the editor uses them so a move/rotate re-routes the wire
   *through* these points instead of discarding the user's deliberate bends.
-  Omitted when empty (like `color`), so wires with no user bends stay
-  byte-identical. Each should be a vertex of `points`; the editor drops any that
-  a later edit removes.
+  Omitted when empty, so wires with no user bends stay byte-identical. Each
+  should be a vertex of `points`; the editor drops any that a later edit
+  removes.
 
 - `flip` (optional, v11): `true` when the wire was drawn with the X "turn early"
   corner preference rather than the default "turn late". **Provenance, not
@@ -235,7 +228,7 @@ delay attribute**: timing is unit-wide, from the published delay table (§6).
 | `wiring.clock`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `wiring.reset`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `wiring.splitter`                         | `bus` + one per `splits` key                                       | `busBits` (required): the width of the `bus` pin. `splits` (required): object mapping pin name → array of bus bit indices (index 0 of each array = that pin's LSB). Every mapped bit must be `< busBits`, and a bus bit may be **left unmapped** (a splitter can tap a subset of a bus); the same bit mapped to two pins is an error. It is plumbing in **both** directions, as in CircuitSim CE's `Splitter.valueChanged`: a bus change drives every slice from the value received on the bus (what *other* parts drive there), and a slice change drives the bus with the bits the splitter has assembled plus that slice's bits. Conflict is never decided inside the part — the net merge reports it                                                                                                                                                                                                                                            |
-| `wiring.tunnel`                           | `local`, `net` (both `InOut`, same width)                          | `label` (absent/empty = ungrouped), `bitsize` (1), `color` (unset). A zero-delay two-pin short; `local` is user copper, `net` is generated group wiring. All ports with one non-empty upper-cased label form a tunnel group; a free-ended or too-sparse group is not converted by migration. |
+| `wiring.tunnel`                           | `local`, `net` (both `InOut`, same width)                          | `label` (absent/empty = ungrouped), `bitsize` (1). A zero-delay two-pin short; `local` is user copper, `net` is generated group wiring. All ports with one non-empty upper-cased label form a tunnel group; a free-ended or too-sparse group is not converted by migration. |
 | `wiring.probe`                            | `in`                                                               | `bitsize` (1), `radix` ("unsigned" \| "signed" \| "hex" \| "bin" \| "dec") — display-only                                                                                                                                                                                                                                                                                                                                          |
 | `debug.breakpoint`                        | `in`, `en`                                                         | `bitsize` (1), `value` ("0") — hex string, must fit `bitsize`; `radix` ("hex" \| "bin" \| "dec") — display-only. The run **pauses** when `in` becomes `value` while `en` is a driven `1` (§9)                                                                                                                                                                                                                                  |
 | `plexers.mux`                             | `in0`..`in{2^sel−1}`, `sel`, `out`                                 | `bitsize` (1), `selectBits` (1; 1..=8)                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -310,9 +303,9 @@ Machine-written files use exactly one byte layout:
 
 - 2-space indent; object keys sorted (recursively); array order preserved (`components`,
   `wires`, `points`, …); every field always emitted (defaults are explicit, e.g. `"name":
-""`, `"points": []`); single trailing newline. The one exception is the
-  optional cosmetic `wire.color` (§2): omitted when unset so uncolored files
-  stay byte-identical.
+""`, `"points": []`); single trailing newline. Optional presentation/provenance fields
+  (`namePos`, `midpoints`, `flip`, tunnel `label`) are omitted when unset so files stay
+  byte-identical.
 
 Saving twice is byte-identical; parsing and re-saving is byte-identical. This is what makes
 student circuits diff-friendly in git.
@@ -676,7 +669,6 @@ the schema constrains common shapes only.
               "properties": {
                 "a": { "$ref": "#/$defs/endpoint" },
                 "b": { "$ref": "#/$defs/endpoint" },
-                "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
                 "points": {
                   "type": "array",
                   "default": [],

@@ -46,11 +46,9 @@ import {
   normalizeTunnelLabel,
   safeTunnelWidthTarget,
   tunnelLabel,
-  tunnelLeadOf,
   tunnelPorts,
   tunnelProblems,
 } from "../editor/tunnels";
-import { WIRE_COLOR_PRESETS, isReservedWireColor } from "../render/wireColors";
 import { wireValueWord } from "../lib/value";
 
 /**
@@ -316,40 +314,11 @@ export default function InspectorPanel({
     comp === undefined && wireIdx !== null && circuit !== undefined
       ? { idx: wireIdx, info: wireInfo(circuit, wireIdx, (c) => compPins(c, sheetCircuits)) }
       : null;
-  const wireColor =
-    wire !== null && circuit !== undefined ? (circuit.wires[wire.idx]?.color ?? null) : null;
   /** The wire's drawn path length in grid units — its delay is per-path. */
   const wireLength =
     wire !== null && circuit !== undefined ? pathLength(circuit.wires[wire.idx]?.points ?? []) : 0;
-  /** A tunnel's local lead is structural: its colour belongs to the group. */
-  const tunnelLead =
-    wire !== null && circuit !== undefined ? tunnelLeadOf(circuit, wire.idx) : null;
-  const tunnelLeadPort =
-    tunnelLead !== null && circuit !== undefined
-      ? circuit.components.find((c) => c.id === tunnelLead.portId)
-      : undefined;
-  const tunnelLeadColor =
-    typeof tunnelLeadPort?.attrs?.color === "string" && tunnelLeadPort.attrs.color !== ""
-      ? tunnelLeadPort.attrs.color
-      : null;
-  const tunnelColor =
-    comp !== undefined &&
-    comp.type === "wiring.tunnel" &&
-    typeof comp.attrs?.color === "string" &&
-    comp.attrs.color !== ""
-      ? comp.attrs.color
-      : null;
 
   if (comp === undefined && wire !== null) {
-    const groupColor = tunnelLead !== null && tunnelLead.label !== "" ? tunnelLeadColor : wireColor;
-    const setColor = (color: string | null) => {
-      if (tunnelLead !== null && tunnelLead.label !== "") {
-        doc.setTunnelGroupColor(circuitIdx, tunnelLead.label, color);
-      } else {
-        doc.setWireColor(circuitIdx, wire.idx, color);
-      }
-      onEdit();
-    };
     const convertToTunnels = async () => {
       if (circuit === undefined) return;
       const current = circuit.wires[wire.idx]?.name ?? "";
@@ -399,39 +368,6 @@ export default function InspectorPanel({
             ⚠ Width mismatch — this wire joins pins of different widths (
             {wire.info.widths.join(", ")} bits). A wire's width comes from the parts it connects;
             resize them so their widths agree.
-          </p>
-        )}
-        <div className="inspector-row">
-          <span>Color</span>
-          <div className="wire-colors">
-            <button
-              className={`wire-swatch default${groupColor === null ? " active" : ""}`}
-              aria-label="Default color"
-              title="Default (state colors)"
-              onClick={() => setColor(null)}
-            />
-            {WIRE_COLOR_PRESETS.map((c) => (
-              <button
-                key={c}
-                className={`wire-swatch${groupColor === c ? " active" : ""}`}
-                style={{ background: c }}
-                aria-label={`Wire color ${c}`}
-                title={c}
-                onClick={() => setColor(c)}
-              />
-            ))}
-          </div>
-        </div>
-        {tunnelLead !== null && tunnelLead.label !== "" && (
-          <p className="inspector-note" data-note="tunnel-lead-color">
-            This lead belongs to tunnel group <strong>{tunnelLead.label}</strong> — its colour
-            applies to the whole group.
-          </p>
-        )}
-        {groupColor !== null && isReservedWireColor(groupColor) && (
-          <p className="inspector-note" data-note="wire-color-reserved">
-            ⚠ This colour is reserved for wire states and diagnostics, so it flashes. Pick an
-            identity colour above to keep this wire’s own colour steady.
           </p>
         )}
         <div className="inspector-buttons inspector-buttons-full">
@@ -966,39 +902,6 @@ export default function InspectorPanel({
 
       {comp.type === "wiring.tunnel" && tunnelLabel(comp) !== "" && (
         <>
-          <div className="inspector-row">
-            <span>Color</span>
-            <div className="wire-colors">
-              <button
-                className={`wire-swatch default${tunnelColor === null ? " active" : ""}`}
-                aria-label="Default color"
-                title="Default (state colors)"
-                onClick={() => {
-                  doc.setTunnelGroupColor(circuitIdx, tunnelLabel(comp), null);
-                  onEdit();
-                }}
-              />
-              {WIRE_COLOR_PRESETS.map((c) => (
-                <button
-                  key={c}
-                  className={`wire-swatch${tunnelColor === c ? " active" : ""}`}
-                  style={{ background: c }}
-                  aria-label={`Wire color ${c}`}
-                  title={c}
-                  onClick={() => {
-                    doc.setTunnelGroupColor(circuitIdx, tunnelLabel(comp), c);
-                    onEdit();
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          {tunnelColor !== null && isReservedWireColor(tunnelColor) && (
-            <p className="inspector-note" data-note="wire-color-reserved">
-              ⚠ This colour is reserved for wire states and diagnostics, so it flashes. Pick an
-              identity colour above to keep this group’s colour steady.
-            </p>
-          )}
           <div className="inspector-buttons inspector-buttons-full">
             <button
               className="secondary"

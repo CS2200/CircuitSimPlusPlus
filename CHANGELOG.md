@@ -32,23 +32,24 @@ stand in for a changelog.
   clone time deliberately get no history rather than copying a huge memory image
   every cycle. Back pauses first, like a single step.
 
-- **The warning and wire-colour story is visible in the app.** The `?` panel
-  now has a Wire colors & warnings section (low/high/Z/X, yellow warnings,
-  identity colours, bus weight, and the width-mismatch halo), and the status
-  bar carries a yellow warning count. Clicking it opens the full warnings list
-  with Go actions and a safe width fix when the intended bus width is
-  unambiguous. A colorblind pattern mode (View or Settings → Canvas) makes low
-  dotted, Z dashed, and X dash-dot. The memory editor also says when an autoload
-  file will override the fallback image on Reset, and has a Go-to-address jump
-  for large memories.
+- **The warning and wire-state story is visible in the app.** The `?` panel
+  now has a Wire states & warnings section (low/high/Z/X, yellow warnings, bus
+  weight, and the width-mismatch halo), and the status bar carries a yellow
+  warning count. Clicking it opens the full warnings list with Go actions and a
+  safe width fix when the intended bus width is unambiguous. A colorblind
+  pattern mode (View or Settings → Canvas) makes low dotted, Z dashed, and X
+  dash-dot. The memory editor also says when an autoload file will override the
+  fallback image on Reset, and has a Go-to-address jump for large memories.
+
+### Removed
+
+- **Custom wire and tunnel colours.** Wires no longer carry a user-chosen
+  stroke colour, and a tunnel port no longer carries one either. Wires always
+  use the state colours (low/high/Z/X) and the single bus identity colour.
+  Old files that still contain `wire.color` or a tunnel's `attrs.color` load
+  normally; the retired fields are dropped on save and from history.
 
 ### Fixed
-
-- **A tunnel group has one colour.** Colouring a tunnel's local lead now
-  applies to the whole group — every port, lead and generated link — and a
-  tunnel port offers the same swatches. The hidden net side is generated, not
-  user copper: drag a port (or **Select all ports**) to move the group, or use
-  **Turn group plain** to route the copper directly.
 
 - **A memory autoload file now shows up in the Inspector.** After a reset (or a
   load), the Contents row and hex editor read the engine's restored image
@@ -82,13 +83,6 @@ stand in for a changelog.
   blocking netlist error, so its badge/flash stays red, as do contention/X,
   invalid tunnels, and load failures. Timing setup/hold markers keep their
   distinct amber.
-- **Wire overrides cannot impersonate states or diagnostics.** The Inspector
-  now offers only identity hues (cyan/purple/pink); red, amber/yellow, blue,
-  green, and grey are reserved for X/contention, warnings, Z, high, and low
-  (plus the violation marker). Wire state colours keep old CircuitSim's order:
-  low is grey, high green, contention/X red, and Z blue. A file that already
-  carries a reserved custom colour still draws it, but the wire flashes (and
-  the Inspector says why) so it reads as a warning rather than a normal colour.
 
 ## [0.6.0] - 2026-12-08
 

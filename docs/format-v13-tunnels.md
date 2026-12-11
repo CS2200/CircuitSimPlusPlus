@@ -103,8 +103,7 @@ New component type:
   "pos": [20, 10],
   "attrs": {
     "label": "BUS_A",
-    "bitsize": 8,
-    "color": "#e5534b"
+    "bitsize": 8
   }
 }
 ```
@@ -115,7 +114,6 @@ Attributes:
 |-----------|----------|---------|
 | `label`   | no       | tunnel-group name; empty/omitted means ungrouped |
 | `bitsize` | no       | width of both pins; default 1 |
-| `color`   | no       | optional display colour; local lead and generated connector inherit it |
 
 Pins:
 
@@ -352,16 +350,12 @@ Then:
 - create the generated net-side network for the new ports;
 - write one undoable migration step.
 
-### 8.5 Width and color
+### 8.5 Width
 
 - `bitsize` is one value for the group: the widest declared pin width on the old
   electrical net. If the net has conflicting widths, use the widest and leave the
   normal mismatch warning in place. If no pin declares a width, use 1.
 - Every port in the group uses that width.
-- Each port takes the colour of the old wire that produced it. If several old wires
-  share a deduplicated attachment point, the first old wire in document order wins.
-- Local leads and generated connectors inherit the port colour. The hub stays
-  neutral.
 - User midpoints and `flip` are dropped; the generated network is routed
   automatically.
 
@@ -494,7 +488,7 @@ two labels, the repair acts on the entire connected component, not on one label.
 - it must never emit a join–join wire;
 - prune any dangling generated stubs that are no longer needed, so the result does
   not immediately produce open-end warnings;
-- preserve connectivity and colour;
+- preserve connectivity;
 - one undo step.
 
 The result is the group's physical network as plain wires, not necessarily the
@@ -515,7 +509,7 @@ it leaves the group unchanged and reports why.
 
 ### Copy/paste
 
-- Copying tunnel ports copies their `label`, `bitsize`, and `color`.
+- Copying tunnel ports copies their `label` and `bitsize`.
 - Paste joins the destination group with the same non-empty label; if the destination
   has no such group, a new one is created.
 - Generated net-side wires are **not** copied; the destination regenerates them. This

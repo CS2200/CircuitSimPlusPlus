@@ -1521,7 +1521,6 @@ function baseFields(type: string): AttrField[] {
           group: "Tunnel",
         },
         BITSIZE_FIELD,
-        { key: "color", label: "Color", kind: "color", group: "Tunnel" },
       ];
     case "debug.breakpoint":
       // The same two knobs as a constant's readout — how wide the watched value

@@ -27,7 +27,6 @@ interface Group {
   fallback: boolean;
   label?: string;
   width: number;
-  color?: string;
 }
 
 type LocalAttach =
@@ -40,14 +39,13 @@ interface PortPlan {
   pos: [number, number];
   local: Point;
   net: Point;
-  color?: string;
   attach: LocalAttach;
 }
 
 interface Plan {
   ports: PortPlan[];
   tapEndpoint: Map<string, number>;
-  crossLinks: { a: number; b: number; color?: string }[];
+  crossLinks: { a: number; b: number }[];
 }
 
 class UnionFind {
@@ -186,12 +184,9 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
         base,
         fallback: false,
         width: netWidths.get(wireNet[i]) ?? 1,
-        color: wire.color,
       });
     }
-    const g = groups[gi];
-    if (g.wires.length === 0) g.color = wire.color;
-    g.wires.push(i);
+    groups[gi].wires.push(i);
   });
   if (groups.length === 0) {
     for (const w of oldWires) delete w.name;
@@ -261,7 +256,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
       label: groups[port.group].label ?? "",
       bitsize: groups[port.group].width,
     };
-    if (port.color !== undefined) attrs.color = port.color;
     components.push({
       id: portIds[pi],
       type: "wiring.tunnel",
@@ -332,7 +326,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
         [port.local.x, port.local.y],
         [at.x, at.y],
       ],
-      ...(port.color !== undefined && { color: port.color }),
     });
   });
 
@@ -347,7 +340,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
         [pa.local.x, pa.local.y],
         [pb.local.x, pb.local.y],
       ],
-      ...(link.color !== undefined && { color: link.color }),
     });
   }
 
@@ -370,7 +362,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
           [pa.net.x, pa.net.y],
           [pb.net.x, pb.net.y],
         ],
-        ...(pa.color !== undefined && { color: pa.color }),
       });
       return;
     }
@@ -387,7 +378,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
         [pa.net.x, pa.net.y],
         [pb.net.x, pb.net.y],
       ],
-      ...(pa.color !== undefined && { color: pa.color }),
     });
     const joinAt = { x: (pa.net.x + pb.net.x) / 2, y: (pa.net.y + pb.net.y) / 2 };
     for (const pi of ports.slice(2)) {
@@ -399,7 +389,6 @@ function migrateCircuit(circuit: CsxCircuit, circuits: readonly CsxCircuit[]): v
           [port.net.x, port.net.y],
           [joinAt.x, joinAt.y],
         ],
-        ...(port.color !== undefined && { color: port.color }),
       });
     }
   });
@@ -454,7 +443,6 @@ function planPorts(
     group: number,
     at: Point,
     offsetX: number,
-    color: string | undefined,
     attach: LocalAttach,
     pos?: [number, number],
   ): number => {
@@ -465,7 +453,6 @@ function planPorts(
       pos: p,
       local: localPin(p),
       net: netPin(p),
-      ...(color !== undefined && { color }),
       attach,
     });
     return pi;
@@ -482,7 +469,7 @@ function planPorts(
           if (ci < 0) return;
           const key = `${gi}|${ci}|${ep.pin}`;
           if (pinPorts.has(key)) return;
-          const pi = addPort(gi, at, -2, wire.color, {
+          const pi = addPort(gi, at, -2, {
             kind: "pin",
             comp: ep.comp,
             pin: ep.pin,
@@ -498,12 +485,12 @@ function planPorts(
             if (pg === undefined) return;
             let child = crossPorts.get(`${keyBase}|${gi}`);
             if (child === undefined) {
-              child = addPort(gi, at, -3, wire.color, { kind: "direct" });
+              child = addPort(gi, at, -3, { kind: "direct" });
               crossPorts.set(`${keyBase}|${gi}`, child);
             }
             let parentPort = crossPorts.get(`${keyBase}|${pg}`);
             if (parentPort === undefined) {
-              parentPort = addPort(pg, at, -1, groups[pg].color, { kind: "direct" });
+              parentPort = addPort(pg, at, -1, { kind: "direct" });
               crossPorts.set(`${keyBase}|${pg}`, parentPort);
             }
             if (
@@ -513,17 +500,13 @@ function planPorts(
                   (l.a === child && l.b === parentPort) || (l.a === parentPort && l.b === child),
               )
             ) {
-              plan.crossLinks.push({
-                a: child,
-                b: parentPort,
-                ...(wire.color !== undefined && { color: wire.color }),
-              });
+              plan.crossLinks.push({ a: child, b: parentPort });
             }
           } else {
             const key = `${gi}|${keyBase}`;
             if (joinPorts.has(key)) return;
             const mid = segmentMidpoint(oldWires, parent, ep.join.segment) ?? at;
-            const pi = addPort(gi, mid, -2, wire.color, {
+            const pi = addPort(gi, mid, -2, {
               kind: "join",
               parentWire: parent,
               segment: ep.join.segment,
@@ -550,7 +533,7 @@ function planPorts(
       const key = `${parent}|${ep.join.segment}|${pointKey(at)}`;
       let pi = tapPorts.get(key);
       if (pi === undefined) {
-        pi = addPort(gi, at, -3, wire.color, { kind: "direct" });
+        pi = addPort(gi, at, -3, { kind: "direct" });
         tapPorts.set(key, pi);
       }
       plan.tapEndpoint.set(edgeKey(wi, end), pi);

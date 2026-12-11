@@ -54,6 +54,45 @@ describe("CircuitDocument.create/fromJson", () => {
     expect(back.toJson()).toBe(doc.toJson());
   });
 
+  it("drops retired wire and tunnel colours on load", () => {
+    const v13 = {
+      format: CSX_FORMAT,
+      version: CSX_VERSION,
+      name: "old",
+      notice: DEFAULT_NOTICE,
+      settings: { clockHz: 1, delayTable: DEFAULT_DELAY_TABLE },
+      circuits: [
+        {
+          name: "main",
+          components: [
+            { id: "c1", type: "wiring.constant", pos: [0, 0], attrs: { value: "1" } },
+            { id: "c2", type: "wiring.probe", pos: [10, 0] },
+            {
+              id: "t1",
+              type: "wiring.tunnel",
+              pos: [4, 0],
+              attrs: { label: "BUS", color: "#00ff00" },
+            },
+          ],
+          wires: [
+            {
+              a: { comp: "c1", pin: "out" },
+              b: { comp: "c2", pin: "in" },
+              points: [
+                [3, 1],
+                [10, 1],
+              ],
+              color: "#ff0000",
+            },
+          ],
+        },
+      ],
+    };
+    const doc = CircuitDocument.fromJson(JSON.stringify(v13));
+    expect((doc.circuit(0).wires[0] as { color?: string }).color).toBeUndefined();
+    expect(doc.circuit(0).components.find((c) => c.id === "t1")?.attrs?.color).toBeUndefined();
+  });
+
   it("rejects wrong format/version", () => {
     expect(() => CircuitDocument.fromJson(`{"format":"sim","version":1}`)).toThrow("format");
     const bad = { format: CSX_FORMAT, version: 99, circuits: [] };

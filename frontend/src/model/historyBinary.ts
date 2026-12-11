@@ -358,12 +358,10 @@ function writeWire(w: Writer, wire: CsxWire, table: StringTable): void {
   writeEndpoint(w, wire.b, table);
   writePoints(w, wire.points);
   let mask = 0;
-  if (wire.color !== undefined) mask |= 1;
   if (wire.name !== undefined) mask |= 2;
   if (wire.midpoints !== undefined) mask |= 4;
   if (wire.flip === true) mask |= 8;
   w.u8(mask);
-  if (wire.color !== undefined) writeRequiredString(w, wire.color, table);
   if (wire.name !== undefined) writeRequiredString(w, wire.name, table);
   if (wire.midpoints !== undefined) writePoints(w, wire.midpoints);
   if (wire.flip === true) w.u8(1);
@@ -375,7 +373,9 @@ function readWire(r: Reader, table: readonly string[]): CsxWire {
   const points = readPoints(r);
   const mask = r.u8();
   const wire: CsxWire = { a, b, points };
-  if (mask & 1) wire.color = readRequiredString(r, table);
+  // Bit 1 was the retired wire colour. Consume its string so older history
+  // files still decode.
+  if (mask & 1) readRequiredString(r, table);
   if (mask & 2) wire.name = readRequiredString(r, table);
   if (mask & 4) wire.midpoints = readPoints(r);
   if (mask & 8) wire.flip = true;
@@ -454,24 +454,28 @@ function readComponentPatch(r: Reader, table: readonly string[]): FieldPatch {
   return patch;
 }
 
+// `color` stays in the slot list only so older history files keep their bit
+// positions; it is never written and its value is discarded on read.
+const WIRE_PATCH_FIELDS = ["a", "b", "points", "color", "name", "midpoints", "flip"] as const;
+
 function writeWirePatch(w: Writer, patch: FieldPatch, table: StringTable): void {
-  const fields = ["a", "b", "points", "color", "name", "midpoints", "flip"] as const;
   let mask = 0;
-  fields.forEach((field, i) => {
-    if (field in patch) mask |= 1 << i;
+  WIRE_PATCH_FIELDS.forEach((field, i) => {
+    if (field !== "color" && field in patch) mask |= 1 << i;
   });
   w.vu(mask);
-  for (const field of fields) {
-    if (field in patch) writeValue(w, patch[field], table);
+  for (const field of WIRE_PATCH_FIELDS) {
+    if (field !== "color" && field in patch) writeValue(w, patch[field], table);
   }
 }
 
 function readWirePatch(r: Reader, table: readonly string[]): FieldPatch {
-  const fields = ["a", "b", "points", "color", "name", "midpoints", "flip"] as const;
   const mask = r.vu();
   const patch: FieldPatch = {};
-  fields.forEach((field, i) => {
-    if (mask & (1 << i)) patch[field] = readValue(r, table);
+  WIRE_PATCH_FIELDS.forEach((field, i) => {
+    if ((mask & (1 << i)) === 0) return;
+    const value = readValue(r, table);
+    if (field !== "color") patch[field] = value;
   });
   return patch;
 }

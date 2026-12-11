@@ -142,7 +142,6 @@ struct Group {
     fallback: bool,
     label: Option<String>,
     width: u32,
-    color: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +180,6 @@ struct PortPlan {
     pos: [i32; 2],
     local: Point,
     net: Point,
-    color: Option<String>,
     attach: LocalAttach,
 }
 
@@ -190,7 +188,7 @@ struct Plan {
     /// `(old kept wire, endpoint index)` → port index for a tap onto a group wire.
     tap_endpoint: BTreeMap<(usize, usize), usize>,
     /// Port pairs for joins between two converted groups.
-    cross_links: Vec<(usize, usize, Option<String>)>,
+    cross_links: Vec<(usize, usize)>,
 }
 
 impl Plan {
@@ -275,15 +273,10 @@ fn migrate_circuit(
                 fallback: false,
                 label: None,
                 width: net_widths.get(&wire_net[i]).copied().unwrap_or(1),
-                color: None,
             });
             groups.len() - 1
         });
-        let g = &mut groups[gi];
-        if g.wires.is_empty() {
-            g.color = wire.color.clone();
-        }
-        g.wires.push(i);
+        groups[gi].wires.push(i);
     }
     if groups.is_empty() {
         return;
@@ -391,9 +384,6 @@ fn migrate_circuit(
             Json::String(groups[port.group].label.clone().unwrap_or_default()),
         );
         attrs.insert("bitsize".to_string(), Json::from(groups[port.group].width));
-        if let Some(color) = &port.color {
-            attrs.insert("color".to_string(), Json::String(color.clone()));
-        }
         components.push(Component {
             id: port_ids[pi].clone(),
             type_: "wiring.tunnel".to_string(),
@@ -495,7 +485,6 @@ fn migrate_circuit(
             a,
             b,
             points: vec![[port.local.x, port.local.y], [at.x, at.y]],
-            color: port.color.clone(),
             name: None,
             midpoints: Vec::new(),
             flip: false,
@@ -503,7 +492,7 @@ fn migrate_circuit(
     }
 
     // ---- Plain links between ports that belonged to two converted groups.
-    for (a, b, color) in &plan.cross_links {
+    for (a, b) in &plan.cross_links {
         let (pa, pb) = (&plan.ports[*a], &plan.ports[*b]);
         new_wires.push(Wire {
             a: Endpoint::Pin(PinEndpoint {
@@ -515,7 +504,6 @@ fn migrate_circuit(
                 pin: "local".to_string(),
             }),
             points: vec![[pa.local.x, pa.local.y], [pb.local.x, pb.local.y]],
-            color: color.clone(),
             name: None,
             midpoints: Vec::new(),
             flip: false,
@@ -550,7 +538,6 @@ fn migrate_circuit(
                     pin: "net".to_string(),
                 }),
                 points: vec![[pa.net.x, pa.net.y], [pb.net.x, pb.net.y]],
-                color: pa.color.clone(),
                 name: None,
                 midpoints: Vec::new(),
                 flip: false,
@@ -573,7 +560,6 @@ fn migrate_circuit(
                 pin: "net".to_string(),
             }),
             points: vec![[pa.net.x, pa.net.y], [pb.net.x, pb.net.y]],
-            color: pa.color.clone(),
             name: None,
             midpoints: Vec::new(),
             flip: false,
@@ -596,7 +582,6 @@ fn migrate_circuit(
                     },
                 }),
                 points: vec![[port.net.x, port.net.y], [join_at.x, join_at.y]],
-                color: port.color.clone(),
                 name: None,
                 midpoints: Vec::new(),
                 flip: false,
@@ -682,7 +667,6 @@ fn plan_ports(
                                 pos,
                                 local: local_pin(pos),
                                 net: net_pin(pos),
-                                color: wire.color.clone(),
                                 attach: LocalAttach::Pin {
                                     comp: p.comp.clone(),
                                     pin: p.pin.clone(),
@@ -710,7 +694,6 @@ fn plan_ports(
                                         pos,
                                         local: local_pin(pos),
                                         net: net_pin(pos),
-                                        color: wire.color.clone(),
                                         attach: LocalAttach::Direct,
                                     });
                                     cross_ports.insert((key.0, key.1, key.2, gi), pi);
@@ -727,20 +710,18 @@ fn plan_ports(
                                         pos,
                                         local: local_pin(pos),
                                         net: net_pin(pos),
-                                        color: groups[pg].color.clone(),
                                         attach: LocalAttach::Direct,
                                     });
                                     cross_ports.insert((key.0, key.1, key.2, pg), pi);
                                     pi
                                 };
                             if child != parent_port
-                                && !plan.cross_links.iter().any(|(a, b, _)| {
+                                && !plan.cross_links.iter().any(|(a, b)| {
                                     (*a == child && *b == parent_port)
                                         || (*a == parent_port && *b == child)
                                 })
                             {
-                                plan.cross_links
-                                    .push((child, parent_port, wire.color.clone()));
+                                plan.cross_links.push((child, parent_port));
                             }
                         } else {
                             let mid =
@@ -756,7 +737,6 @@ fn plan_ports(
                                     pos,
                                     local: local_pin(pos),
                                     net: net_pin(pos),
-                                    color: wire.color.clone(),
                                     attach: LocalAttach::Join {
                                         parent_wire: parent,
                                         segment: j.join.segment,
@@ -800,7 +780,6 @@ fn plan_ports(
                     pos,
                     local: local_pin(pos),
                     net: net_pin(pos),
-                    color: wire.color.clone(),
                     attach: LocalAttach::Direct,
                 });
                 tap_ports.insert(key, pi);

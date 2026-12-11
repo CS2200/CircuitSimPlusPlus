@@ -364,40 +364,6 @@ describe("canvas diagnostics", () => {
     expect(scene.hasWarning()).toBe(false); // the X marks it; no blink
   });
 
-  it("keeps the canvas animating for a reserved custom wire colour", () => {
-    const d = CircuitDocument.create();
-    const k = d.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
-    d.addWire(0, {
-      a: { comp: k, pin: "out" },
-      b: { free: [7, 1] },
-      points: [
-        [3, 1],
-        [7, 1],
-      ],
-    });
-    d.setWireColor(0, 0, "#e5534b");
-    const scene = new DocScene();
-    scene.sync(d, 0);
-    expect(scene.hasWarning()).toBe(true);
-  });
-
-  it("does not animate a custom identity wire colour", () => {
-    const d = CircuitDocument.create();
-    const k = d.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
-    d.addWire(0, {
-      a: { comp: k, pin: "out" },
-      b: { free: [7, 1] },
-      points: [
-        [3, 1],
-        [7, 1],
-      ],
-    });
-    d.setWireColor(0, 0, "#b478e6");
-    const scene = new DocScene();
-    scene.sync(d, 0);
-    expect(scene.hasWarning()).toBe(false);
-  });
-
   it("wraps a long diagnostic sentence for the hover card", () => {
     const lines = wrapCardText("Width mismatch: this net joins 1-bit and 8-bit pins.");
     expect(lines.join(" ")).toBe("Width mismatch: this net joins 1-bit and 8-bit pins.");

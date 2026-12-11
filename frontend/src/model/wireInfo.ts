@@ -5,9 +5,8 @@ import { deriveNets } from "./nets";
 /**
  * Wire facts the Inspector needs (UI_OVERHAUL §12/§17): buses have no width
  * of their own — width is a property of the driving pin (format-v2 §5.2). So
- * a wire's width control edits the source component's `bitsize`, and the
- * color is a wire-level property. `widths` reports the declared widths across
- * the whole net so a mismatch can be surfaced.
+ * a wire's width comes from the parts it joins. `widths` reports the declared
+ * widths across the whole net so a mismatch can be surfaced.
  *
  * Pure: the caller injects the pin resolver (the editor's catalog owns
  * rendering geometry; the model stays catalog-free).

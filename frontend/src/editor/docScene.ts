@@ -16,7 +16,6 @@ import { polylinePath, rectPath, roundRectPath, roundedPath, wirePath } from "..
 import type { BodyStyle, PathCmd, Renderer } from "../render/renderer";
 import { UniformGrid } from "../render/spatial";
 import type { Theme } from "../render/theme";
-import { isReservedWireColor } from "../render/wireColors";
 import { wireStateDash } from "../render/wirePatterns";
 import type { WireValue } from "../ipc/types";
 import { formatValue, type ValueMode } from "../sim/controller";
@@ -58,11 +57,10 @@ import {
  * changes — editing-scale circuits make rebuilds sub-millisecond.
  *
  * Wire coloring: before data flows, every wire shows a DULL version of its
- * identity color (its custom color, else its net's bus hue) — never flat grey.
- * Once a sim session is loaded (U5) the `sim` draw argument supplies per-wire
- * values and the TRUE color comes in (state colors; buses keep rainbow hues
- * unless X/Z). Selection/hover/net-extent highlights layer on top.
- * (UI_OVERHAUL §35.)
+ * identity color (the net's bus hue) — never flat grey. Once a sim session is
+ * loaded (U5) the `sim` draw argument supplies per-wire values and the TRUE
+ * color comes in (state colors; buses keep the bus hue unless X/Z).
+ * Selection/hover/net-extent highlights layer on top. (UI_OVERHAUL §35.)
  */
 
 /** Sim state overlay for one draw pass (U5/U7). */
@@ -1312,8 +1310,6 @@ export class DocScene {
   private wireBits: number[] = [];
   /** Declared-width disagreement per wire (UI_OVERHAUL §17). */
   private wireMismatch: boolean[] = [];
-  /** Wires whose custom colour is reserved for a state/diagnostic (flashes). */
-  private reservedColorWires: boolean[] = [];
   /** Generated tunnel net-side wires, hidden unless their group is inspected. */
   private generatedWires = new Set<number>();
   private generatedByLabel = new Map<string, Set<number>>();
@@ -1494,12 +1490,6 @@ export class DocScene {
       const net = netId !== undefined ? this.nets.nets[netId] : undefined;
       return inferNetBits(net, this.layouts).conflict.length > 0;
     });
-    // A custom colour that collides with a state/error hue is not a safe
-    // identity: flash it and keep the canvas animating so it reads as the
-    // reserved signal it resembles, not as deliberate styling (§12).
-    this.reservedColorWires = c.wires.map(
-      (w) => typeof w.color === "string" && isReservedWireColor(w.color),
-    );
     // Pins left dangling on a part that IS wired up (see `danglingPins`).
     // Computed HERE, before the draw, so `hasWarning()` can already tell the
     // host to keep animating — computing it during the draw left the blink
@@ -1841,7 +1831,6 @@ export class DocScene {
     return (
       this.tunnelInvalid.size > 0 ||
       this.tunnelWidthRest.size > 0 ||
-      this.reservedColorWires.some(Boolean) ||
       this.warnings.some((w) => w.kind !== "open-wire")
     );
   }
@@ -2118,7 +2107,7 @@ export class DocScene {
     // (high/low/X/Z); a bus keeps the theme's bus colour unless it is X/Z, since
     // one colour cannot express a mixed-width value, and buses are told apart by
     // WEIGHT and position instead. Idle wires are a dull tint of that colour,
-    // not grey (UI_OVERHAUL §35). A wire's own `color` attr overrides both.
+    // not grey (UI_OVERHAUL §35).
     const wireIds = this.wireIndex.queryRect(visible);
     // Tunnels under inspection (UI_OVERHAUL §91): the wire whose TAG is under the
     // pointer — its route must not be hidden by the pass below — and the names it
@@ -2162,52 +2151,34 @@ export class DocScene {
       const revealed =
         selected || overlay.wireInfo?.wireIdx === i || hoveredTag === i || revealedGenerated.has(i);
       if ((name !== "" || generated) && !revealed) continue;
-      const custom = this.wires[i]?.color ?? null;
       const bits = Math.max(1, this.wireBits[i]);
       const isBus = bits > 1;
       const simVal = sim?.valueForWire(i);
       const state = simVal === undefined ? null : wireValueState(simVal);
-      const contested = state === "x";
-      // The wire's identity: a user-chosen colour (UI_OVERHAUL §12), else the
-      // theme's ONE bus colour. It used to cycle five rainbow hues keyed by the
-      // DERIVED net id, which made a bus-heavy sheet look like confetti — and
-      // the colours reshuffled whenever nets were renumbered (adding a wire).
-      // Identity is opt-in now; buses are told apart by weight and position.
-      const identity = custom ?? theme.bus[0];
+      // Every bus shares the theme's ONE bus colour; identity comes from weight
+      // and position, not from a user-chosen stroke.
+      const identity = theme.bus[0];
       let stroke: string;
       if (simVal === undefined) {
-        // No data yet: a dull version of the identity colour, so a drawn wire is
+        // No data yet: a dull version of the bus colour, so a drawn wire is
         // tinted rather than flat grey, and the true colour can "light up" when
         // data flows (UI_OVERHAUL §35).
         stroke = dullColor(theme, identity);
-      } else if (custom !== null && !contested) {
-        // A user-chosen colour wins over the state colours — except contention,
-        // which stays red because it is an error signal.
-        stroke = custom;
       } else {
         stroke = isBus && state !== "x" && state !== "z" ? identity : theme.wire[state!];
       }
       // Thickness ∝ width (UI_OVERHAUL §12/§15): sqrt-ish growth, so 8/16/32
       // bit buses read as clearly different weights beside a 1-bit wire.
       const width = wireWidthForBits(bits);
-      // A reserved state/error colour is not an identity colour: flash it
-      // (hard on/off, 180 ms) so a red/amber/blue wire cannot impersonate an
-      // X, a warning, or a low level (§12). The canvas is kept animating by
-      // `hasWarning`, and without a clock it stays steadily visible.
-      const reserved = this.reservedColorWires[i] === true;
-      const flashOn = overlay.now === undefined || Math.floor(overlay.now / 180) % 2 === 0;
-      const flashAlpha = reserved && !flashOn ? 0.28 : 1;
-      const flashWidth = reserved && flashOn ? 1.35 : 1;
       // Optional non-colour state encoding (Settings → Canvas). Solid high is
       // the norm; low becomes dotted, Z dashed, and X dash-dot, so a student
       // can read the state even when the palette's hues are not distinguishable.
       const stateDash =
         overlay.wirePatterns === true && state !== null ? wireStateDash(state) : null;
       // Halos nest: mismatch (widest) → selection → core. A width mismatch
-      // BLINKS in the wire's OWN color (UI_OVERHAUL §42) — a pulsing glow rather
-      // than a fixed amber ring — while the canvas is animating (§19); selection
-      // is an accent halo under the core so a color you just picked shows
-      // immediately (§15).
+      // BLINKS in the wire's own colour (UI_OVERHAUL §42) — a pulsing glow
+      // rather than a fixed amber ring — while the canvas is animating (§19);
+      // selection is an accent halo under the core.
       if (this.wireMismatch[i]) {
         // A width mismatch FLASHES — a hard on/off blink, not a smooth pulse —
         // so it reads as an error rather than an animation (UI decision). The
@@ -2230,16 +2201,16 @@ export class DocScene {
           this.wirePaths[i],
           {
             stroke,
-            lineWidth: (selected ? width * 1.25 : width) * flashWidth,
-            alpha: 0.95 * flashAlpha,
+            lineWidth: selected ? width * 1.25 : width,
+            alpha: 0.95,
           },
           TUNNEL_DASH,
         );
       } else {
         const style = {
           stroke,
-          lineWidth: (selected ? width * 1.25 : width) * flashWidth,
-          alpha: flashAlpha,
+          lineWidth: selected ? width * 1.25 : width,
+          alpha: 1,
         };
         if (stateDash !== null && stateDash.length > 0) {
           renderer.drawDashedPath(this.wirePaths[i], style, stateDash);

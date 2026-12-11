@@ -284,7 +284,7 @@ function applyArray<T, P>(
 // -----------------------------------------------------------------------------
 
 const COMPONENT_FIELDS = ["type", "pos", "rot", "name", "namePos", "attrs"] as const;
-const WIRE_FIELDS = ["a", "b", "points", "color", "name", "midpoints", "flip"] as const;
+const WIRE_FIELDS = ["a", "b", "points", "name", "midpoints", "flip"] as const;
 
 function diffComponent(before: CsxComponent, after: CsxComponent): FieldPatch | null {
   return fieldPatch(before, after, COMPONENT_FIELDS);

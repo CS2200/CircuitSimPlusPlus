@@ -3358,36 +3358,6 @@ body.resizing-panel * {
   font-size: var(--fs-sm);
 }
 
-.wire-colors {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  max-width: 9.5rem;
-}
-
-.wire-swatch {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.wire-swatch:hover {
-  transform: translateY(-1px);
-}
-
-.wire-swatch.active {
-  box-shadow:
-    0 0 0 2px var(--surface-1),
-    0 0 0 4px var(--accent);
-}
-
-.wire-swatch.default {
-  background: linear-gradient(135deg, var(--wire-low), var(--wire-high) 55%, var(--wire-z));
-}
-
 /* The empty dock's multi-selection nudge (§94). */
 .inspector-empty {
   padding: 30px 8px 16px;

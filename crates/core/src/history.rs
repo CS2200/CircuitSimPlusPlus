@@ -101,8 +101,6 @@ pub struct WirePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<[f64; 2]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub color: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midpoints: Option<Vec<[f64; 2]>>,
@@ -378,9 +376,6 @@ fn diff_wire(before: &Wire, after: &Wire) -> Option<WirePatch> {
     if before.points != after.points {
         patch.points = Some(after.points.clone());
     }
-    if before.color != after.color {
-        patch.color = Some(after.color.clone());
-    }
     if before.name != after.name {
         patch.name = Some(after.name.clone());
     }
@@ -610,9 +605,6 @@ fn apply_wire(before: &Wire, patch: Option<&WirePatch>) -> Wire {
         }
         if let Some(v) = &p.points {
             out.points = v.clone();
-        }
-        if let Some(v) = &p.color {
-            out.color = v.clone();
         }
         if let Some(v) = &p.name {
             out.name = v.clone();
@@ -1124,9 +1116,6 @@ fn collect_component_strings(comp: &Component, counts: &mut BTreeMap<String, usi
 fn collect_wire_strings(wire: &Wire, counts: &mut BTreeMap<String, usize>) {
     collect_endpoint_strings(&wire.a, counts);
     collect_endpoint_strings(&wire.b, counts);
-    if let Some(color) = &wire.color {
-        collect_string(color, counts);
-    }
     if let Some(name) = &wire.name {
         collect_string(name, counts);
     }
@@ -1171,9 +1160,6 @@ fn collect_wire_patch_strings(patch: &WirePatch, counts: &mut BTreeMap<String, u
     }
     if let Some(v) = &patch.b {
         collect_endpoint_strings(v, counts);
-    }
-    if let Some(Some(v)) = &patch.color {
-        collect_string(v, counts);
     }
     if let Some(Some(v)) = &patch.name {
         collect_string(v, counts);
@@ -1729,9 +1715,6 @@ fn write_wire(table: &StringTable, w: &mut Writer, wire: &Wire) -> Result<(), Hi
     write_endpoint(table, w, &wire.b)?;
     write_points(w, &wire.points);
     let mut mask = 0u8;
-    if wire.color.is_some() {
-        mask |= 1;
-    }
     if wire.name.is_some() {
         mask |= 2;
     }
@@ -1742,9 +1725,6 @@ fn write_wire(table: &StringTable, w: &mut Writer, wire: &Wire) -> Result<(), Hi
         mask |= 8;
     }
     w.u8(mask);
-    if let Some(color) = &wire.color {
-        table.write_required(w, color)?;
-    }
     if let Some(name) = &wire.name {
         table.write_required(w, name)?;
     }
@@ -1762,11 +1742,11 @@ fn read_wire(table: &[String], r: &mut Reader<'_>) -> Result<Wire, HistoryError>
     let b = read_endpoint(table, r)?;
     let points = read_points(r)?;
     let mask = r.u8()?;
-    let color = if mask & 1 != 0 {
-        Some(read_string(table, r)?)
-    } else {
-        None
-    };
+    // Bit 1 was the retired wire colour. Consume its string so history files
+    // written before the field was removed still decode.
+    if mask & 1 != 0 {
+        let _ = read_string(table, r)?;
+    }
     let name = if mask & 2 != 0 {
         Some(read_string(table, r)?)
     } else {
@@ -1782,7 +1762,6 @@ fn read_wire(table: &[String], r: &mut Reader<'_>) -> Result<Wire, HistoryError>
         a,
         b,
         points,
-        color,
         name,
         midpoints,
         flip,
@@ -1984,9 +1963,6 @@ fn write_wire_patch(
     if patch.points.is_some() {
         mask |= 4;
     }
-    if patch.color.is_some() {
-        mask |= 8;
-    }
     if patch.name.is_some() {
         mask |= 16;
     }
@@ -2006,9 +1982,6 @@ fn write_wire_patch(
     if let Some(v) = &patch.points {
         write_points(w, v);
     }
-    if let Some(v) = &patch.color {
-        write_optional_string(table, w, v.as_deref())?;
-    }
     if let Some(v) = &patch.name {
         write_optional_string(table, w, v.as_deref())?;
     }
@@ -2023,6 +1996,11 @@ fn write_wire_patch(
 
 fn read_wire_patch(table: &[String], r: &mut Reader<'_>) -> Result<WirePatch, HistoryError> {
     let mask = r.u8()?;
+    // Bit 8 was the retired wire colour. Consume its string so history files
+    // written before the field was removed still decode.
+    if mask & 8 != 0 {
+        let _ = read_optional_string(table, r)?;
+    }
     Ok(WirePatch {
         a: if mask & 1 != 0 {
             Some(read_endpoint(table, r)?)
@@ -2036,11 +2014,6 @@ fn read_wire_patch(table: &[String], r: &mut Reader<'_>) -> Result<WirePatch, Hi
         },
         points: if mask & 4 != 0 {
             Some(read_points(r)?)
-        } else {
-            None
-        },
-        color: if mask & 8 != 0 {
-            Some(read_optional_string(table, r)?)
         } else {
             None
         },
@@ -2834,7 +2807,6 @@ mod tests {
             a: pin("c1", "out"),
             b: pin("c2", "in0"),
             points: vec![[5.0, 4.0], [7.5, 4.0], [7.5, 3.0], [10.0, 3.0]],
-            color: Some("#ff0000".into()),
             name: None,
             midpoints: vec![],
             flip: true,
@@ -2916,7 +2888,6 @@ mod tests {
             a: pin("c1", "out"),
             b: Endpoint::Free(FreeEndpoint { free: [4.5, 2.0] }),
             points: vec![[2.0, 3.0], [4.5, 2.0]],
-            color: None,
             name: None,
             midpoints: vec![[3.0, 2.75]],
             flip: false,
