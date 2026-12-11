@@ -199,6 +199,11 @@ stand in for a changelog.
   verifies IPC field parity across `api.rs`/`types.ts`/`ipc.md`, the format
   version, package versions, changelog links and the shared Playwright pin.
   Rust is pinned to 1.100.0 in `rust-toolchain.toml` and CI.
+- **The app shell is split into tested pieces.** `App.tsx` no longer owns
+  settings persistence, the problem list, version-history state or the menu
+  tree: `useSettings`, `useCircuitProblems`, `useVersionHistory`,
+  `buildMenus`, `StatusBar`, `TunnelDiagnostics`, and the grouped `SimBar` /
+  Settings props keep each concern (and its tests) in one place.
 
 ## [0.6.0] - 2026-12-08
 

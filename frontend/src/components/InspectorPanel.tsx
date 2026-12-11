@@ -42,13 +42,8 @@ import Select from "./Select";
 import { formatRadixValue, parseRadixValue } from "../lib/radix";
 import CompIcon, { PaletteGroupIcon } from "./CompIcon";
 import CircuitTree from "./CircuitTree";
-import {
-  normalizeTunnelLabel,
-  safeTunnelWidthTarget,
-  tunnelLabel,
-  tunnelPorts,
-  tunnelProblems,
-} from "../editor/tunnels";
+import TunnelDiagnostics from "./TunnelDiagnostics";
+import { normalizeTunnelLabel, tunnelLabel, tunnelPorts } from "../editor/tunnels";
 import { wireValueWord } from "../lib/value";
 
 /**
@@ -608,25 +603,6 @@ export default function InspectorPanel({
     return f;
   });
 
-  const tunnelIssues =
-    comp.type === "wiring.tunnel"
-      ? tunnelProblems(doc.circuit(circuitIdx), doc.circuits).filter((p) =>
-          p.compIds.includes(comp.id),
-        )
-      : [];
-  const tunnelWidthIssue = tunnelIssues.find(
-    (p) => p.expected !== undefined && p.widths !== undefined,
-  );
-  // If every connected local pin agrees (e.g. all 32-bit), the useful fix is to
-  // move the tunnel group to THAT width. With mixed local widths, fall back to
-  // the group's declared majority and let the student fix the odd part.
-  const tunnelTarget =
-    tunnelWidthIssue !== undefined ? safeTunnelWidthTarget(tunnelWidthIssue) : null;
-  const selectedPortWidths = tunnelWidthIssue?.widths?.find((w) => w.compId === comp.id);
-  const mismatchedLocalPins = (selectedPortWidths?.localPins ?? []).filter(
-    (p) => tunnelWidthIssue?.expected !== undefined && p.bits !== tunnelWidthIssue.expected,
-  );
-
   const unnamed =
     ADDRESSABLE.has(comp.type) && comp.type !== "wiring.probe" && (comp.name ?? "") === "";
   /** The waveform traces named probes; an unnamed one is a deliberate (temporary) state. */
@@ -853,53 +829,13 @@ export default function InspectorPanel({
         </Fragment>
       ))}
 
-      {tunnelIssues.map((problem) => (
-        <p
-          key={problem.message}
-          className="inspector-note"
-          data-note={problem.expected !== undefined ? "tunnel-width" : "tunnel-invalid"}
-        >
-          ⚠ {problem.message}
-        </p>
-      ))}
-      {mismatchedLocalPins.length > 0 && onLocatePin !== undefined && (
-        <div className="inspector-buttons inspector-buttons-full">
-          {mismatchedLocalPins.map((pin) => (
-            <button
-              key={`${pin.compId}:${pin.pin}`}
-              className="secondary"
-              title="Highlight the pin at the other end of this connection"
-              onClick={() => onLocatePin(pin.compId, pin.pin)}
-            >
-              Show {pin.compId}.{pin.pin} ({pin.bits}-bit)
-            </button>
-          ))}
-        </div>
-      )}
-      {tunnelWidthIssue?.expected !== undefined && tunnelWidthIssue.widths !== undefined && (
-        <button
-          className="secondary"
-          title="Set every port in this tunnel group to one width (one undo step)"
-          onClick={() => {
-            const target = tunnelTarget ?? tunnelWidthIssue.expected!;
-            const key = `tunnel-width:${circuitIdx}:${tunnelWidthIssue.label}`;
-            for (const w of tunnelWidthIssue.widths!) {
-              const port = doc.circuit(circuitIdx).components.find((c) => c.id === w.compId);
-              if (port === undefined || port.attrs?.bitsize === target) continue;
-              doc.updateComponent(
-                circuitIdx,
-                port.id,
-                { attrs: { ...(port.attrs ?? {}), bitsize: target } },
-                key,
-              );
-            }
-            onEdit();
-          }}
-        >
-          Make every tunnel port {tunnelTarget ?? tunnelWidthIssue.expected}-bit
-        </button>
-      )}
-
+      <TunnelDiagnostics
+        doc={doc}
+        circuitIdx={circuitIdx}
+        comp={comp}
+        onEdit={onEdit}
+        onLocatePin={onLocatePin}
+      />
       {comp.type === "wiring.tunnel" && tunnelLabel(comp) !== "" && (
         <>
           <div className="inspector-buttons inspector-buttons-full">

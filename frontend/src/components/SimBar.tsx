@@ -33,29 +33,8 @@ const DECADE_EXPS = new Set([0, 10, 20, 30]);
  * the editor changed since the last load (the engine holds its own snapshot,
  * so edits are invisible to it until a command re-syncs).
  */
-export default function SimBar({
-  ctl,
-  doc,
-  onReset,
-  pathOn,
-  onTogglePath,
-  hzExp,
-  onHzExp,
-  waveOpen = false,
-  onToggleWave,
-  onLocateError,
-  errorWhere,
-  onLocateHalt,
-  onLocateShort,
-  onCommandError,
-  repairs = null,
-  onSaveRepairs,
-  onKeepOriginalRepairs,
-}: {
-  ctl: SimController;
-  doc: CircuitDocument;
-  /** Reset = engine reset + autoload re-applies (DESIGN.md §5.2). */
-  onReset: () => Promise<void>;
+/** Transport/view state the bar shares with the Simulation and View menus. */
+export interface SimBarTransport {
   /** Critical-path highlight toggle state (U7). */
   pathOn: boolean;
   onTogglePath: () => void;
@@ -66,9 +45,13 @@ export default function SimBar({
   /** The waveform viewer is showing (§96: its toggle lives here, beside Play). */
   waveOpen?: boolean;
   onToggleWave?: () => void;
+}
+
+/** Jump targets / reporting for the errors shown in the banner. */
+export interface SimBarProblems {
   /** Jump to the part a load error names (§100); absent = no Fix buttons. */
   onLocateError?: (err: LoadError) => void;
-  /** Human “where” for an error (part/pin + grid position), from the document. */
+  /** Human "where" for an error (part/pin + grid position), from the document. */
   errorWhere?: (err: LoadError) => string | null;
   /** Click a fatal halt: open the root sheet and select the part it names. */
   onLocateHalt?: () => void;
@@ -76,13 +59,38 @@ export default function SimBar({
   onLocateShort?: () => void;
   /** Mirror transport-command failures into the App's unified problem list. */
   onCommandError?: (message: string | null) => void;
-  /** Repairs/drops the editor loader had to make on open/reload. */
-  repairs?: readonly string[] | null;
+}
+
+/** Repairs/drops the editor loader had to make on open/reload. */
+export interface SimBarRepairs {
+  items: readonly string[] | null;
   /** Write the repaired document (the student chose the cleaned copy). */
-  onSaveRepairs?: () => void;
+  onSave?: () => void;
   /** Put the pre-repair document back in the editor; the file stays untouched. */
-  onKeepOriginalRepairs?: () => void;
+  onKeepOriginal?: () => void;
+}
+
+export default function SimBar({
+  ctl,
+  doc,
+  onReset,
+  transport,
+  problems,
+  repairs,
+}: {
+  ctl: SimController;
+  doc: CircuitDocument;
+  /** Reset = engine reset + autoload re-applies (DESIGN.md §5.2). */
+  onReset: () => Promise<void>;
+  transport: SimBarTransport;
+  problems: SimBarProblems;
+  repairs?: SimBarRepairs;
 }) {
+  const { pathOn, onTogglePath, hzExp, onHzExp, waveOpen = false, onToggleWave } = transport;
+  const { onLocateError, errorWhere, onLocateHalt, onLocateShort, onCommandError } = problems;
+  const repairItems = repairs?.items ?? null;
+  const onSaveRepairs = repairs?.onSave;
+  const onKeepOriginalRepairs = repairs?.onKeepOriginal;
   useSyncExternalStore(ctl.store.subscribe, ctl.store.getVersion.bind(ctl.store));
   const s = ctl.store;
   // The core's bitsize error names the first pin on a merged net; the tunnel
@@ -198,12 +206,12 @@ export default function SimBar({
     loadErrors.length,
     cmdError,
     s.contendedNets.size,
-    repairs?.length ?? 0,
+    repairItems?.length ?? 0,
   ]);
   const [dismissedBanner, setDismissedBanner] = useState<string | null>(null);
   // A pending repair is a decision, so it always shows; ordinary notices can be
   // dismissed until the problem changes.
-  const hasRepairs = repairs !== null && repairs.length > 0;
+  const hasRepairs = repairItems !== null && repairItems.length > 0;
   const bannerUp =
     hasRepairs ||
     ((s.halted !== null ||
@@ -365,7 +373,7 @@ export default function SimBar({
         >
           {/* A pending repair is a decision, not a notice: no dismiss button
               until the student saves the cleaned copy or keeps the original. */}
-          {repairs === null && (
+          {repairItems === null && (
             <button
               type="button"
               className="sim-banner-close"
@@ -380,14 +388,14 @@ export default function SimBar({
               <CloseIcon />
             </button>
           )}
-          {repairs !== null && repairs.length > 0 && (
+          {repairItems !== null && repairItems.length > 0 && (
             <div className="sim-load-errors sim-repairs">
               <span>
-                🔧 Repaired {repairs.length} item{repairs.length === 1 ? "" : "s"} on load — the
-                file on disk is untouched until you choose:
+                🔧 Repaired {repairItems.length} item{repairItems.length === 1 ? "" : "s"} on load —
+                the file on disk is untouched until you choose:
               </span>
               <ul>
-                {repairs.map((message, i) => (
+                {repairItems.map((message, i) => (
                   <li key={i}>{message}</li>
                 ))}
               </ul>

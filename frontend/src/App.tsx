@@ -8,7 +8,6 @@ import {
   type CSSProperties,
   type DragEvent,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { PULSE_MS } from "./sim/pulses";
 import AppHeader from "./components/AppHeader";
 import StressCanvas from "./components/StressCanvas";
@@ -31,7 +30,9 @@ import {
 } from "./components/icons";
 import InspectorPanel from "./components/InspectorPanel";
 import TimingPanel from "./components/TimingPanel";
-import MenuBar, { type MenuDef } from "./components/MenuBar";
+import MenuBar from "./components/MenuBar";
+import { buildMenus } from "./menus";
+import type { MenuDef } from "./components/MenuBar";
 
 import HistoryDrawer from "./components/HistoryDrawer";
 import WaveformView from "./components/WaveformView";
@@ -60,9 +61,8 @@ import { dedupeProblems } from "./lib/problems";
 import { runtimeProblems } from "./lib/runtimeProblems";
 import { pushToast, type Toast } from "./lib/toasts";
 import { newDocKey, recoveryStore, type RecoveryMeta } from "./model/recovery";
-import { historyStore, type HistoryUsage, type VersionMeta } from "./model/versionStore";
+import { historyStore } from "./model/versionStore";
 import { breakpointWatches, defaultSignals, namedValueBits, type WaveSignal } from "./sim/waveform";
-import { diffDocuments, highlightIds } from "./model/versionDiff";
 import {
   PALETTE,
   compPins,
@@ -97,44 +97,12 @@ import {
   statFile,
 } from "./files";
 import { isMacOS } from "./lib/env";
-import { relativeAge } from "./lib/time";
 import { scopeHue } from "./lib/scope";
 import { instantiators, usedByText } from "./lib/subcircuit";
 import { DEFAULT_PANEL_WIDTHS, loadPanelWidth, savePanelWidth, type PanelId } from "./panels";
-import {
-  loadBoolPref,
-  loadBoundedNumPref,
-  PREF_AUTOSAVE,
-  PREF_AUTOSAVE_FILE,
-  PREF_CLASSIC_NAV,
-  PREF_INVERT_TOUCHPAD,
-  PREF_INVERT_ZOOM,
-  PREF_DEFAULT_BITS,
-  PREF_DEFAULT_HZ,
-  PREF_DEFAULT_INPUTS,
-  PREF_PAUSE_ON_UNKNOWN,
-  PREF_GRID,
-  PREF_PULSES,
-  PREF_PULSE_SPEED,
-  PREF_SHOW_PERF,
-  PREF_SHOW_VALUES,
-  PREF_TUNNEL_WIRING,
-  PREF_TIME_24H,
-  PREF_UPDATE_CHECK,
-  PREF_WIRE_PATTERNS,
-  saveBoolPref,
-  saveNumPref,
-} from "./prefs";
-import {
-  DEFAULT_ACCENT,
-  DEFAULT_THEME,
-  loadAccentPref,
-  loadThemePref,
-  saveAccentPref,
-  saveThemePref,
-  type AccentId,
-  type ThemeId,
-} from "./theme";
+import { useSettings } from "./useSettings";
+import { useCircuitProblems } from "./useCircuitProblems";
+import { useVersionHistory } from "./useVersionHistory";
 import type { CompId, TimingUpdate, WireValue } from "./ipc/types";
 
 /** Stable empty selection while no status report has arrived yet. */
@@ -305,50 +273,40 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
 ];
 
 export default function App() {
-  // Theme is a persisted per-machine preference (UI_OVERHAUL §2); Dark is the
-  // default for fresh installs (OLED's true-black canvas hides wire strokes on
-  // some displays — see docs/bugs.md).
-  const [theme, setTheme] = useState<ThemeId>(loadThemePref);
-  // Appearance/behavior preferences (Settings): accent color, canvas pulse
-  // animation, startup update check — per machine, all persisted.
-  const [accent, setAccent] = useState<AccentId>(loadAccentPref);
-  const [pulsesOn, setPulsesOn] = useState(() => loadBoolPref(PREF_PULSES, true));
-  const [pulseSpeed, setPulseSpeed] = useState(() =>
-    loadBoundedNumPref(PREF_PULSE_SPEED, 100, 10, 300),
-  );
-  const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
-  /** Colorblind-friendly dash patterns for wire states (off by default). */
-  const [wirePatterns, setWirePatterns] = useState(() => loadBoolPref(PREF_WIRE_PATTERNS, false));
-  /** Reveal the generated net-side wiring of every tunnel group (normally hidden). */
-  const [showTunnelWiring, setShowTunnelWiring] = useState(() =>
-    loadBoolPref(PREF_TUNNEL_WIRING, false),
-  );
-  /** Classic navigation: plain scroll pans, pinch/Ctrl+scroll zooms (on by default). */
-  const [classicNav, setClassicNav] = useState(() => loadBoolPref(PREF_CLASSIC_NAV, true));
-  /** Trackpad inversion (Settings → Canvas). */
-  const [invertTouchpad, setInvertTouchpad] = useState(() =>
-    loadBoolPref(PREF_INVERT_TOUCHPAD, false),
-  );
-  const [invertZoom, setInvertZoom] = useState(() => loadBoolPref(PREF_INVERT_ZOOM, false));
-  /** Clock timestamps: 24-hour (default) or `h:MM AM/PM` (Settings → Appearance). */
-  const [time24h, setTime24h] = useState(() => loadBoolPref(PREF_TIME_24H, true));
-  // Canvas readouts / overlays (Settings → Canvas).
-  const [showValues, setShowValues] = useState(() => loadBoolPref(PREF_SHOW_VALUES, true));
-  const [showPerf, setShowPerf] = useState(() => loadBoolPref(PREF_SHOW_PERF, false));
-  // Placement seeds (Settings → Editing) and the transport's start speed.
-  const [defaultBits, setDefaultBits] = useState(() =>
-    loadBoundedNumPref(PREF_DEFAULT_BITS, 1, 1, 32),
-  );
-  const [defaultInputs, setDefaultInputs] = useState(() =>
-    loadBoundedNumPref(PREF_DEFAULT_INPUTS, 2, 2, 32),
-  );
-  // Whether a newly placed memory part shows its clock / reset pin
-  // (UI_OVERHAUL §93). Off by default: the pins are opt-in, so a fresh
-  // schematic is not covered in clock/reset stubs.
-  const [pauseOnUnknown, setPauseOnUnknown] = useState(() =>
-    loadBoolPref(PREF_PAUSE_ON_UNKNOWN, false),
-  );
-  const [updateCheckOn, setUpdateCheckOn] = useState(() => loadBoolPref(PREF_UPDATE_CHECK, true));
+  // Settings/appearance state and persistence live in one hook (useSettings),
+  // so this file does not carry 20 useState calls plus 20 write effects.
+  const { values: settings, set: setSetting, setters, reset: resetSettings } = useSettings();
+  const {
+    theme,
+    accent,
+    pulsesOn,
+    pulseSpeed,
+    gridOn,
+    wirePatterns,
+    showTunnelWiring,
+    classicNav,
+    invertTouchpad,
+    invertZoom,
+    showValues,
+    showPerf,
+    defaultBits,
+    defaultInputs,
+    updateCheckOn,
+    autosaveOn,
+    autosaveFileOn,
+  } = settings;
+  // The transport/menu call sites still use this name for the slider exponent.
+  const hzExp = settings.defaultHz;
+  const {
+    setPulsesOn,
+    setGridOn,
+    setWirePatterns,
+    setShowTunnelWiring,
+    setShowValues,
+    setShowPerf,
+    setDefaultHz,
+  } = setters;
+  const setHzExp = setDefaultHz;
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const stress = params.has("stress");
   const [stressScene] = useState(() => (stress ? StressScene.generate() : null));
@@ -379,10 +337,6 @@ export default function App() {
   // Autosave (autosave, phase 1; every change since §44): a crash-recovery copy
   // written as you edit, plus — for named files, opt-out — an atomic rewrite of
   // the file. Timing lives in model/autosave.ts.
-  const [autosaveOn, setAutosaveOn] = useState(() => loadBoolPref(PREF_AUTOSAVE, true));
-  const [autosaveFileOn, setAutosaveFileOn] = useState(() =>
-    loadBoolPref(PREF_AUTOSAVE_FILE, true),
-  );
   const [saveState, setSaveState] = useState<SaveState>({ kind: "new" });
   /**
    * A load repaired/dropped something. The panel lets the student save the
@@ -395,22 +349,8 @@ export default function App() {
     path: string | null;
   } | null>(null);
   const pendingRepairsRef = useRef<typeof pendingRepairs>(null);
-  /** "Check circuit" results (the full problem list, not just the banner's 3). */
-  const [problemsOpen, setProblemsOpen] = useState(false);
-  const [problems, setProblems] = useState<LoadError[]>([]);
-  const [problemsChecking, setProblemsChecking] = useState(false);
-  /** Document revision whose validation produced `problems`; edits invalidate it. */
-  const problemsRevision = useRef<number | null>(null);
-  /** Newest Check Circuit request; older overlapping requests must not stop its spinner. */
-  const checkSequence = useRef(0);
   /** Last transport command error (Surfaced in SimBar and the unified list). */
   const [commandError, setCommandError] = useState<string | null>(null);
-  useEffect(() => {
-    if (problemsRevision.current !== null && problemsRevision.current !== doc.revision) {
-      problemsRevision.current = null;
-      setProblems([]);
-    }
-  }, [doc.revision]);
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -418,13 +358,7 @@ export default function App() {
     name: string;
     resolve: (choice: CloseChoice) => void;
   } | null>(null);
-  // Version history (autosave phase 3): the dialog's own little state.
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [waveOpen, setWaveOpen] = useState(false);
-  const [versions, setVersions] = useState<VersionMeta[]>([]);
-  const [historySelectedId, setHistorySelectedId] = useState<string | null>(null);
-  const [historyPreview, setHistoryPreview] = useState<string | null>(null);
-  const [historyUsage, setHistoryUsage] = useState<HistoryUsage | null>(null);
   // Palette activity rail (UI_OVERHAUL §8): which component group the body shows.
   const [paletteGroup, setPaletteGroup] = useState<string>(PALETTE[0].group);
   /** Palette search text (UI_OVERHAUL §94); non-empty replaces the group view with matches. */
@@ -600,8 +534,6 @@ export default function App() {
     },
     [historyTarget],
   );
-  // Sim clock speed; lifted from SimBar so the Simulation menu shares it.
-  const [hzExp, setHzExp] = useState(() => loadBoundedNumPref(PREF_DEFAULT_HZ, 10, 0, 30)); // hz = 10^(exp/10)
   /**
    * Circuits whose TAB is closed (§99), by name. Closing a tab never deletes the
    * circuit: it stays in the file and in the Circuits explorer, which reopens it.
@@ -687,17 +619,6 @@ export default function App() {
     [commandError],
   );
 
-  /**
-   * One list for the status badge and the Problems panel: live load errors,
-   * runtime faults, command failures, and the last explicit Check Circuit
-   * result. Deduped because a load error can appear in both live engine state
-   * and a validation run.
-   */
-  const allErrors = useMemo(
-    () => dedupeProblems([...liveLoadErrors, ...runtimeErrors, ...commandErrors, ...problems]),
-    [liveLoadErrors, runtimeErrors, commandErrors, problems],
-  );
-
   // Palette rail groups (UI_OVERHAUL §8): Subcircuits only exists while the
   // document has more than one circuit; if the active group disappears the
   // body falls back to the first group. Computed inline — the document is
@@ -709,95 +630,6 @@ export default function App() {
   // rail group — a definition list and its explorer were two answers to one thing.
   const paletteGroups = [...PALETTE.map((g) => g.group), "Subcircuits"];
   const activePaletteGroup = paletteGroups.includes(paletteGroup) ? paletteGroup : PALETTE[0].group;
-
-  // Preference persistence (best-effort; non-fatal without storage).
-  useEffect(() => {
-    saveThemePref(theme);
-    // Mirror onto <html> too (index.html sets it before first paint), so the
-    // page background and native widgets follow a theme picked in Settings.
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-  useEffect(() => {
-    saveAccentPref(accent);
-  }, [accent]);
-  useEffect(() => {
-    saveBoolPref(PREF_PULSES, pulsesOn);
-    saveNumPref(PREF_PULSE_SPEED, pulseSpeed);
-  }, [pulsesOn, pulseSpeed]);
-  useEffect(() => {
-    saveBoolPref(PREF_GRID, gridOn);
-  }, [gridOn]);
-  useEffect(() => {
-    saveBoolPref(PREF_WIRE_PATTERNS, wirePatterns);
-  }, [wirePatterns]);
-  useEffect(() => {
-    saveBoolPref(PREF_CLASSIC_NAV, classicNav);
-  }, [classicNav]);
-  useEffect(() => {
-    saveBoolPref(PREF_INVERT_TOUCHPAD, invertTouchpad);
-  }, [invertTouchpad]);
-  useEffect(() => {
-    saveBoolPref(PREF_INVERT_ZOOM, invertZoom);
-  }, [invertZoom]);
-  useEffect(() => {
-    saveBoolPref(PREF_TIME_24H, time24h);
-  }, [time24h]);
-  useEffect(() => {
-    saveBoolPref(PREF_SHOW_VALUES, showValues);
-  }, [showValues]);
-  useEffect(() => {
-    saveBoolPref(PREF_SHOW_PERF, showPerf);
-  }, [showPerf]);
-  useEffect(() => {
-    saveBoolPref(PREF_TUNNEL_WIRING, showTunnelWiring);
-  }, [showTunnelWiring]);
-  useEffect(() => {
-    saveNumPref(PREF_DEFAULT_BITS, defaultBits);
-  }, [defaultBits]);
-  useEffect(() => {
-    saveNumPref(PREF_DEFAULT_INPUTS, defaultInputs);
-  }, [defaultInputs]);
-  useEffect(() => {
-    saveBoolPref(PREF_PAUSE_ON_UNKNOWN, pauseOnUnknown);
-    // A load or reset rebuilds the engine, so the *adapter* re-sends this after one
-    // (`ipc/tauri.ts`'s `reapplyPrefs`); here it just has to reach the engine now.
-    void getCore().api.setPauseOnUnknown(pauseOnUnknown);
-  }, [pauseOnUnknown]);
-  useEffect(() => {
-    saveNumPref(PREF_DEFAULT_HZ, hzExp);
-  }, [hzExp]);
-  useEffect(() => {
-    saveBoolPref(PREF_UPDATE_CHECK, updateCheckOn);
-  }, [updateCheckOn]);
-  useEffect(() => {
-    saveBoolPref(PREF_AUTOSAVE, autosaveOn);
-  }, [autosaveOn]);
-  useEffect(() => {
-    saveBoolPref(PREF_AUTOSAVE_FILE, autosaveFileOn);
-  }, [autosaveFileOn]);
-
-  const resetSettings = useCallback(() => {
-    setTheme(DEFAULT_THEME);
-    setAccent(DEFAULT_ACCENT);
-    setPulsesOn(true);
-    setPulseSpeed(100);
-    setGridOn(false);
-    setWirePatterns(false);
-    setShowTunnelWiring(false);
-    setClassicNav(true);
-    setInvertTouchpad(false);
-    setInvertZoom(false);
-    setTime24h(true);
-    setShowValues(true);
-    setShowPerf(false);
-    setDefaultBits(1);
-    setDefaultInputs(2);
-    setPauseOnUnknown(false);
-    setHzExp(10);
-    setUpdateCheckOn(true);
-    setAutosaveOn(true);
-    setAutosaveFileOn(true);
-  }, []);
 
   // Inspector (UI_OVERHAUL §3.2): exactly one selected component — or one
   // selected wire — drives the right dock. The Watch tab is retired for now
@@ -913,6 +745,28 @@ export default function App() {
     setToasts((t) => pushToast(t, { id: Date.now() + Math.random(), text }));
   }, []);
 
+  // "Check Circuit" results + their document-revision guard (UI_OVERHAUL §100).
+  const circuitProblems = useCircuitProblems({ doc, docRef, sim, toast });
+  const {
+    problems,
+    open: problemsOpen,
+    setOpen: setProblemsOpen,
+    checking: problemsChecking,
+    check: checkCircuit,
+    reset: resetProblems,
+  } = circuitProblems;
+
+  /**
+   * One list for the status badge and the Problems panel: live load errors,
+   * runtime faults, command failures, and the last explicit Check Circuit
+   * result. Deduped because a load error can appear in both live engine state
+   * and a validation run.
+   */
+  const allErrors = useMemo(
+    () => dedupeProblems([...liveLoadErrors, ...runtimeErrors, ...commandErrors, ...problems]),
+    [liveLoadErrors, runtimeErrors, commandErrors, problems],
+  );
+
   /** Warn once when a saved file's history crosses the soft size threshold. */
   const maybeWarnLargeHistory = useCallback(
     (path: string) => {
@@ -956,28 +810,6 @@ export default function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion is a deliberate cache-buster: the store mutates in place, which the rule cannot see
   }, [waveOpen, doc, sheet, sim.store.wireToNet, simVersion]);
-
-  /**
-   * Open the waveform viewer (§96). It used to refuse until the sim had run
-   * ("load a circuit and run the sim first"), which hid the feature exactly
-   * when someone went looking for it: now it loads the circuit itself and opens
-   * on an empty trace that says to press Tick or Play.
-   *
-   * The viewer is shown **immediately** and the circuit is synced in the
-   * background (the viewer subscribes to the store, so its default rows appear
-   * as soon as the load lands). Syncing first and only then flipping the state
-   * made the button feel dead for the length of a load, and — worse — a second
-   * press started a *second* open whose late resolution re-opened the viewer
-   * after the user had already closed it. That is the "stuck in the waveform"
-   * report: the toggle must be synchronous.
-   */
-  const openWaveform = useCallback(() => {
-    setHistoryOpen(false);
-    setWaveOpen(true);
-    void sim.resync(doc).then((ok) => {
-      if (!ok) toast("The circuit does not load yet — the banner has the details");
-    });
-  }, [sim, doc, toast]);
 
   /** Click a toast to dismiss: bulge briefly, then remove it. */
   const dismissToast = useCallback((id: number) => {
@@ -1109,15 +941,13 @@ export default function App() {
       setPendingRepairs(null); // a different document must not inherit them
       pendingRepairsRef.current = null;
       // Problems and command failures belong to the old document.
-      problemsRevision.current = null;
-      setProblems([]);
+      resetProblems();
       setCommandError(null);
-      setProblemsOpen(false);
       // A new document has no observed run: do not briefly show the old
       // file's Timing table while the new load lands.
       sim.store.forgetTiming();
     },
-    [setFilePathNow, sim],
+    [setFilePathNow, sim, resetProblems],
   );
 
   /** Ask a yes/no question in the app's own dialog; resolves true on confirm. */
@@ -1134,6 +964,64 @@ export default function App() {
       }),
     [],
   );
+
+  // Version history (drawer state, preview, restore/rename/verify/compact).
+  const {
+    versions,
+    historyOpen,
+    setHistoryOpen,
+    historySelectedId,
+    setHistorySelectedId,
+    historyPreview,
+    historyUsage,
+    previewLabel,
+    versionDiff,
+    diffHighlight,
+    openHistory,
+    closeHistory,
+    restoreVersion,
+    renameVersion,
+    verifyHistory,
+    compactHistory,
+    clearHistory,
+  } = useVersionHistory({
+    doc,
+    sim,
+    adoptDoc,
+    setSaveState,
+    toast,
+    historyTarget,
+    filePathRef,
+    recordWriteStat,
+    askConfirm,
+    settingsOpen,
+    setWaveOpen,
+    initDoc,
+    realPathOf,
+    compactWarnedRef,
+  });
+
+  /**
+   * Open the waveform viewer (§96). It used to refuse until the sim had run
+   * ("load a circuit and run the sim first"), which hid the feature exactly
+   * when someone went looking for it: now it loads the circuit itself and opens
+   * on an empty trace that says to press Tick or Play.
+   *
+   * The viewer is shown **immediately** and the circuit is synced in the
+   * background (the viewer subscribes to the store, so its default rows appear
+   * as soon as the load lands). Syncing first and only then flipping the state
+   * made the button feel dead for the length of a load, and — worse — a second
+   * press started a *second* open whose late resolution re-opened the viewer
+   * after the user had already closed it. That is the "stuck in the waveform"
+   * report: the toggle must be synchronous.
+   */
+  const openWaveform = useCallback(() => {
+    setHistoryOpen(false);
+    setWaveOpen(true);
+    void sim.resync(doc).then((ok) => {
+      if (!ok) toast("The circuit does not load yet — the banner has the details");
+    });
+  }, [sim, doc, toast, setHistoryOpen]);
 
   /** Ask for one line of text in the app's own dialog; resolves null on cancel. */
   const askText = useCallback(
@@ -1175,7 +1063,7 @@ export default function App() {
     diskConflictRef.current = false;
     setSaveState({ kind: "new" });
     toast("New circuit");
-  }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast]);
+  }, [confirmDiscard, adoptDoc, discardRecovery, sim, toast, setHistoryOpen, setHistorySelectedId]);
 
   const onOpen = useCallback(async () => {
     if (!(await confirmDiscard())) return;
@@ -1236,7 +1124,16 @@ export default function App() {
     void load.then((ok) => {
       if (ok) toast(`Opened ${opened.name}`);
     });
-  }, [confirmDiscard, adoptDoc, discardRecovery, recordWriteStat, sim, toast]);
+  }, [
+    confirmDiscard,
+    adoptDoc,
+    discardRecovery,
+    recordWriteStat,
+    sim,
+    toast,
+    setHistoryOpen,
+    setHistorySelectedId,
+  ]);
 
   const doSave = useCallback(
     async (path: string) => {
@@ -1753,39 +1650,6 @@ export default function App() {
     [recoveries],
   );
 
-  // ---- version history (File ▸ Version history…) ----
-
-  /** Reload the dialog's list + usage (also used after every action). */
-  const refreshHistory = useCallback(async () => {
-    try {
-      const [list, usage] = await Promise.all([
-        historyStore().list(historyTarget()),
-        historyStore().usage(),
-      ]);
-      setVersions(list);
-      setHistoryUsage(usage);
-      setHistorySelectedId((cur) =>
-        cur !== null && list.some((v) => v.id === cur) ? cur : (list[0]?.id ?? null),
-      );
-    } catch {
-      toast("Version history is unavailable");
-    }
-  }, [historyTarget, toast]);
-
-  const openHistory = useCallback(async () => {
-    // The two full views are exclusive: history over a hidden canvas is fine,
-    // history *behind* a waveform is not a state anyone wants to return to.
-    setWaveOpen(false);
-    setHistoryOpen(true);
-    await refreshHistory();
-  }, [refreshHistory]);
-
-  /** Close the drawer and drop the preview (the canvas returns to the live doc). */
-  const closeHistory = useCallback(() => {
-    setHistoryOpen(false);
-    setHistorySelectedId(null);
-  }, []);
-
   /**
    * Show/hide the Timing tab. Opening it closes the full-canvas views first —
    * the table lives on the dock, so it would otherwise be hidden behind them.
@@ -1802,199 +1666,6 @@ export default function App() {
     closeHistory();
     setDockTab("timing");
   }, [timingTabVisible, closeHistory]);
-
-  /** The version the drawer has selected. */
-  const selectedVersion = useMemo(
-    () => versions.find((v) => v.id === historySelectedId) ?? null,
-    [versions, historySelectedId],
-  );
-
-  /** "5 min ago · Added the ALU" for the preview banner. */
-  const previewLabel = useMemo(() => {
-    if (selectedVersion === null) return "an older version";
-    const when = relativeAge(selectedVersion.at_ms);
-    return selectedVersion.label !== "" ? `${when} · ${selectedVersion.label}` : when;
-  }, [selectedVersion]);
-
-  /** How the previewed version differs from the open document (§38). */
-  const versionDiff = useMemo(() => {
-    if (!historyOpen || historyPreview === null) return null;
-    try {
-      return diffDocuments(doc, CircuitDocument.fromJson(historyPreview));
-    } catch {
-      return null;
-    }
-  }, [historyOpen, historyPreview, doc]);
-
-  // §76: the parts this version adds or changes — the preview outlines them on
-  // the canvas. Removals show only in the list (the part is not in the version).
-  const diffHighlight = useMemo(
-    () => (versionDiff === null ? [] : highlightIds(versionDiff)),
-    [versionDiff],
-  );
-
-  // The preview follows the selection (read on demand — versions can be large).
-  useEffect(() => {
-    if (!historyOpen || historySelectedId === null) return;
-    let cancelled = false;
-    void historyStore()
-      .read(historyTarget(), historySelectedId)
-      .then((text) => {
-        if (!cancelled) setHistoryPreview(text);
-      })
-      .catch(() => {
-        if (!cancelled) setHistoryPreview(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [historyOpen, historySelectedId, historyTarget]);
-
-  // Settings shows the footprint; refresh it whenever that dialog opens.
-  useEffect(() => {
-    if (!settingsOpen) return;
-    void historyStore()
-      .usage()
-      .then(setHistoryUsage)
-      .catch(() => undefined);
-  }, [settingsOpen]);
-
-  /** Restore a version: it becomes the new head; history is never rewritten. */
-  const restoreVersion = useCallback(
-    async (id: string) => {
-      const target = historyTarget();
-      const text = await historyStore()
-        .read(target, id)
-        .catch(() => null);
-      if (text === null) {
-        toast("That version is no longer available");
-        void refreshHistory();
-        return;
-      }
-      let restored: CircuitDocument;
-      try {
-        restored = initDoc(CircuitDocument.fromJson(text));
-      } catch (err) {
-        toast(`Could not restore: ${err instanceof Error ? err.message : String(err)}`);
-        return;
-      }
-      const version = versions.find((v) => v.id === id);
-      const label =
-        version?.label !== undefined && version.label !== "" ? version.label : "version";
-      if (target.path === null) {
-        try {
-          await historyStore().snapshot(
-            target,
-            JSON.parse(text) as unknown,
-            `Restored ${label}`,
-            Date.now(),
-            0,
-          );
-        } catch {
-          /* best-effort */
-        }
-      }
-      // Comes back dirty: the snapshot is unsaved work until the next save.
-      restored.markDirty();
-      setSaveState({ kind: "dirty" });
-      const restoredPath = realPathOf(filePathRef.current);
-      adoptDoc(restored, restoredPath);
-      // A file-backed restore still resolves relative memory autoloads from the
-      // document's directory; `load` would use the process CWD instead.
-      void (restoredPath !== null ? sim.loadEditedAt(restored, restoredPath) : sim.load(restored));
-      setHistoryOpen(false);
-      setHistorySelectedId(null);
-      toast(`Restored ${label}`);
-    },
-    [historyTarget, versions, adoptDoc, sim, toast, refreshHistory],
-  );
-
-  /** Save a version to a new file (Tauri: dialog + engine write; browser: download). */
-  /** Rename a version in place (the drawer's click-the-name edit, §38). */
-  const renameVersion = useCallback(
-    (id: string, label: string) => {
-      const target = historyTarget();
-      void historyStore()
-        .name(target, id, label)
-        .then(async (ok) => {
-          if (!ok) {
-            toast("That version is no longer available");
-            return;
-          }
-          if (target.path !== null) await recordWriteStat(target.path);
-          await refreshHistory();
-        })
-        .catch((err) => toast(`Could not rename: ${String(err)}`));
-    },
-    [historyTarget, recordWriteStat, refreshHistory, toast],
-  );
-
-  const verifyHistory = useCallback(async () => {
-    const path = realPathOf(filePathRef.current);
-    if (path === null) {
-      toast("Verify needs a saved file — use File ▸ Save first");
-      return;
-    }
-    try {
-      const report = await invoke<{
-        ok: boolean;
-        states: number;
-        events: number;
-        blocks: number;
-        errors: string[];
-        recovered_from_truncation: boolean;
-      }>("history_verify", { path });
-      toast(
-        report.ok
-          ? `History verified: ${report.states} states, ${report.events} events${report.recovered_from_truncation ? " (recovered tail)" : ""}`
-          : `History problem: ${report.errors[0] ?? "unknown error"}`,
-      );
-    } catch (err) {
-      toast(`Could not verify history: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [toast]);
-
-  const compactHistory = useCallback(async () => {
-    const path = realPathOf(filePathRef.current);
-    if (path === null) {
-      toast("Compaction needs a saved file — use File ▸ Save first");
-      return;
-    }
-    try {
-      const backup = await invoke<string>("history_compact", { path });
-      compactWarnedRef.current = null;
-      await recordWriteStat(path);
-      toast(`History compacted (backup: ${baseName(backup)})`);
-      await refreshHistory();
-    } catch (err) {
-      toast(`Could not compact history: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [recordWriteStat, refreshHistory, toast]);
-
-  const clearHistory = useCallback(async () => {
-    if (
-      !(await askConfirm(
-        "Clear this file's version history?",
-        "The circuit is unchanged. For a saved file, old states stay in the .csx but are hidden; for an unsaved document, its scratch history is removed.",
-        "Clear history",
-      ))
-    ) {
-      return;
-    }
-    const target = historyTarget();
-    const cleared = await historyStore()
-      .clear(target)
-      .catch(() => false);
-    if (cleared && target.path !== null) await recordWriteStat(target.path);
-    await refreshHistory();
-    toast(
-      cleared
-        ? target.path !== null
-          ? "Version history hidden (old states stay in the .csx)"
-          : "Scratch version history cleared"
-        : "Version history is already empty",
-    );
-  }, [askConfirm, historyTarget, recordWriteStat, refreshHistory, toast]);
 
   /** Re-read the file from disk, discarding in-editor changes (conflict escape). */
   const reloadFromDisk = useCallback(async () => {
@@ -2266,7 +1937,7 @@ export default function App() {
         }),
       );
     },
-    [doc, switchSheet],
+    [doc, switchSheet, setHistoryOpen],
   );
 
   /** The banner's human “where”: sheet + part/pin + grid position. */
@@ -2299,38 +1970,6 @@ export default function App() {
   }, [doc, locateLoadError, rootCircuitName, sim, switchSheet]);
 
   /**
-   * Check Circuit: validate the live document without loading it into the
-   * engine, so a running simulation is never reset just to look for problems.
-   * The results panel can be rechecked after each fix.
-   */
-  const checkCircuit = useCallback(async () => {
-    setProblemsOpen(true);
-    setProblemsChecking(true);
-    const seq = ++checkSequence.current;
-    const targetDoc = doc;
-    const revision = doc.revision;
-    try {
-      const engineErrors = await sim.validate(doc);
-      // An edit or a file swap during validation makes this result a snapshot
-      // of a document that no longer exists; discard it rather than publishing
-      // stale errors against the wrong component indices.
-      if (docRef.current !== targetDoc || targetDoc.revision !== revision) return;
-      // Tunnel rows replace the core's first-pin bitsize error; unrelated core
-      // errors still remain. Tunnel-group structure is an editor concern, so it
-      // belongs in the same panel.
-      problemsRevision.current = revision;
-      setProblems(mergeTunnelLoadErrors(engineErrors, doc));
-    } catch (err) {
-      if (docRef.current !== targetDoc || targetDoc.revision !== revision) return;
-      problemsRevision.current = null;
-      toast(`Check failed: ${err instanceof Error ? err.message : String(err)}`);
-      setProblems([]);
-    } finally {
-      if (checkSequence.current === seq) setProblemsChecking(false);
-    }
-  }, [doc, sim, toast]);
-
-  /**
    * Problems panel bulk action: for every tunnel group whose local leads all
    * agree on one width, set every port to that width in one undo step per
    * group. Mixed groups (where the student must choose a side) are left alone.
@@ -2353,22 +1992,25 @@ export default function App() {
   }, [doc, checkCircuit]);
 
   /** Focus the part/pin/wire a live warning names (current sheet). */
-  const locateWarning = useCallback((warning: SceneWarning) => {
-    setProblemsOpen(false);
-    if (
-      warning.kind === "dangling-pin" &&
-      warning.compId !== undefined &&
-      warning.pin !== undefined
-    ) {
-      editorRef.current?.highlightPin(warning.compId, warning.pin);
-      return;
-    }
-    if (warning.wireIdx !== undefined) {
-      editorRef.current?.selectWire(warning.wireIdx);
-      return;
-    }
-    if (warning.compId !== undefined) editorRef.current?.select([warning.compId]);
-  }, []);
+  const locateWarning = useCallback(
+    (warning: SceneWarning) => {
+      setProblemsOpen(false);
+      if (
+        warning.kind === "dangling-pin" &&
+        warning.compId !== undefined &&
+        warning.pin !== undefined
+      ) {
+        editorRef.current?.highlightPin(warning.compId, warning.pin);
+        return;
+      }
+      if (warning.wireIdx !== undefined) {
+        editorRef.current?.selectWire(warning.wireIdx);
+        return;
+      }
+      if (warning.compId !== undefined) editorRef.current?.select([warning.compId]);
+    },
+    [setProblemsOpen],
+  );
 
   /**
    * Safe width fix: only when the warning names an unambiguous width (the
@@ -2450,177 +2092,104 @@ export default function App() {
 
   // ---- menus ----
 
-  const menus: MenuDef[] = useMemo(() => {
-    return [
-      {
-        label: "File",
-        items: [
-          { label: "New Circuit", onSelect: onNew },
-          { label: "Open…", shortcut: "Ctrl+O", onSelect: () => void onOpen() },
-          { kind: "sep" },
-          { label: "Save", shortcut: "Ctrl+S", onSelect: onSave },
-          { label: "Save As…", shortcut: "Ctrl+Shift+S", onSelect: onSaveAs },
-          { label: "Export view as PNG…", onSelect: () => void exportCanvasPng() },
-          {
-            label: "Reload from disk",
-            disabled: realPathOf(filePath) === null,
-            onSelect: () => void reloadFromDisk(),
-          },
-          { kind: "sep" },
-          { label: "Version history…", shortcut: "Ctrl+Alt+H", onSelect: () => void openHistory() },
-          { kind: "sep" },
-          { label: "Settings…", onSelect: () => setSettingsOpen(true) },
-        ],
-      },
-      {
-        label: "Edit",
-        items: [
-          {
-            label: "Undo",
-            shortcut: "Ctrl+Z",
-            disabled: status?.canUndo === false,
-            onSelect: () => editorRef.current?.undo(),
-          },
-          {
-            label: "Redo",
-            shortcut: "Ctrl+Shift+Z",
-            disabled: status?.canRedo === false,
-            onSelect: () => editorRef.current?.redo(),
-          },
-          { kind: "sep" },
-          {
-            label: "Cut",
-            shortcut: "Ctrl+X",
-            disabled: (status?.selection ?? 0) === 0,
-            onSelect: () => editorRef.current?.cut(),
-          },
-          {
-            label: "Copy",
-            shortcut: "Ctrl+C",
-            disabled: (status?.selection ?? 0) === 0,
-            onSelect: () => editorRef.current?.copy(),
-          },
-          { label: "Paste", shortcut: "Ctrl+V", onSelect: () => editorRef.current?.paste() },
-          { kind: "sep" },
-          {
-            label: "Select All",
-            shortcut: "Ctrl+A",
-            onSelect: () => editorRef.current?.selectAll(),
-          },
-        ],
-      },
-      {
-        label: "Circuit",
-        items: [
-          {
-            label: "Check Circuit…",
-            onSelect: () => void checkCircuit(),
-          },
-        ],
-      },
-      // The Simulation menu is retired for now (UI_OVERHAUL §15): the sim
-      // transport bar owns step/reset/run-to, the speed slider owns the clock
-      // (the Hz preset list was redundant), and the T_obs chip toggles the
-      // critical-path highlight.
-      // The Subcircuits menu is retired too (UI_OVERHAUL §16): a new subcircuit
-      // is the tab strip's "+" and renaming is a double-click on its tab.
-      {
-        label: "View",
-        items: [
-          {
-            label: "Waveform viewer",
-            shortcut: "Ctrl+Alt+W",
-            checked: waveOpen,
-            onSelect: () => (waveOpen ? setWaveOpen(false) : void openWaveform()),
-          },
-          { kind: "sep" },
-          {
-            label: "Show grid",
-            checked: gridOn,
-            onSelect: () => setGridOn(!gridOn),
-          },
-          {
-            label: "Colorblind wire patterns",
-            checked: wirePatterns,
-            onSelect: () => setWirePatterns(!wirePatterns),
-          },
-          {
-            label: "Show live values",
-            checked: showValues,
-            onSelect: () => setShowValues(!showValues),
-          },
-          {
-            label: "Show tunnel wiring",
-            checked: showTunnelWiring,
-            onSelect: () => setShowTunnelWiring(!showTunnelWiring),
-          },
-          {
-            label: "Animate signal pulses",
-            checked: pulsesOn,
-            onSelect: () => setPulsesOn(!pulsesOn),
-          },
-          {
-            label: "Show performance overlay",
-            checked: showPerf,
-            onSelect: () => setShowPerf(!showPerf),
-          },
-          { kind: "sep" },
-          // Duplicates the T_obs chip's click on purpose: the chip is the live
-          // value, the menu item is the discoverable switch (§28).
-          {
-            label: "Highlight critical path",
-            checked: pathOn,
-            onSelect: togglePathHighlight,
-            disabled: timingPaths.length === 0,
-          },
-          {
-            label: "Critical paths (DTA)",
-            shortcut: "Ctrl+Alt+P",
-            checked: timingTabVisible,
-            onSelect: toggleTimingTab,
-          },
-        ],
-      },
-      {
-        label: "Help",
-        items: [
-          { label: "Keyboard shortcuts", shortcut: "?", onSelect: () => setShowHelp(true) },
-          { label: "About CircuitSim++", onSelect: () => setShowAbout(true) },
-        ],
-      },
-    ];
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the mutable store
-  }, [
-    doc,
-    filePath,
-    sheet,
-    pathOn,
-    status,
-    onNew,
-    onOpen,
-    onSave,
-    onSaveAs,
-    onNewSheet,
-    onRenameSheet,
-    onReset,
-    openHistory,
-    reloadFromDisk,
-    gridOn,
-    wirePatterns,
-    showValues,
-    showTunnelWiring,
-    pulsesOn,
-    showPerf,
-    togglePathHighlight,
-    toggleTimingTab,
-    timingPaths.length,
-    timingTabVisible,
-    sim,
-    simVersion,
-    checkCircuit,
-    waveOpen,
-    openWaveform,
-  ]);
+  // Editor actions used by the menu tree, kept outside the memo so the React
+  // compiler does not read the editor ref while building the menu object.
+  const menuUndo = useCallback(() => editorRef.current?.undo(), []);
+  const menuRedo = useCallback(() => editorRef.current?.redo(), []);
+  const menuCut = useCallback(() => editorRef.current?.cut(), []);
+  const menuCopy = useCallback(() => editorRef.current?.copy(), []);
+  const menuPaste = useCallback(() => editorRef.current?.paste(), []);
+  const menuSelectAll = useCallback(() => editorRef.current?.selectAll(), []);
+
+  const menus: MenuDef[] = useMemo(
+    // `buildMenus` only stores these callbacks as event handlers; several close
+    // over refs (the editor handle, the path guard) by design.
+    () =>
+      // eslint-disable-next-line react-hooks/refs
+      buildMenus({
+        canReload: realPathOf(filePath) !== null,
+        canUndo: status?.canUndo !== false,
+        canRedo: status?.canRedo !== false,
+        selection: status?.selection ?? 0,
+        waveOpen,
+        gridOn,
+        wirePatterns,
+        showValues,
+        showTunnelWiring,
+        pulsesOn,
+        showPerf,
+        pathOn,
+        hasTimingPaths: timingPaths.length > 0,
+        timingTabVisible,
+        onNew,
+        onOpen: () => void onOpen(),
+        onSave,
+        onSaveAs,
+        onExportPng: () => void exportCanvasPng(),
+        onReload: () => void reloadFromDisk(),
+        onOpenHistory: () => void openHistory(),
+        onOpenSettings: () => setSettingsOpen(true),
+        onUndo: menuUndo,
+        onRedo: menuRedo,
+        onCut: menuCut,
+        onCopy: menuCopy,
+        onPaste: menuPaste,
+        onSelectAll: menuSelectAll,
+        onCheckCircuit: () => void checkCircuit(),
+        onToggleWave: () => (waveOpen ? setWaveOpen(false) : void openWaveform()),
+        onToggleGrid: () => setGridOn(!gridOn),
+        onToggleWirePatterns: () => setWirePatterns(!wirePatterns),
+        onToggleShowValues: () => setShowValues(!showValues),
+        onToggleTunnelWiring: () => setShowTunnelWiring(!showTunnelWiring),
+        onTogglePulses: () => setPulsesOn(!pulsesOn),
+        onToggleShowPerf: () => setShowPerf(!showPerf),
+        onTogglePathHighlight: togglePathHighlight,
+        onToggleTimingTab: toggleTimingTab,
+        onShowShortcuts: () => setShowHelp(true),
+        onShowAbout: () => setShowAbout(true),
+      }),
+    [
+      status,
+      filePath,
+      waveOpen,
+      gridOn,
+      wirePatterns,
+      showValues,
+      showTunnelWiring,
+      pulsesOn,
+      showPerf,
+      pathOn,
+      timingPaths.length,
+      timingTabVisible,
+      onNew,
+      onOpen,
+      onSave,
+      onSaveAs,
+      exportCanvasPng,
+      reloadFromDisk,
+      openHistory,
+      checkCircuit,
+      openWaveform,
+      togglePathHighlight,
+      toggleTimingTab,
+      setGridOn,
+      setPulsesOn,
+      setShowPerf,
+      setShowTunnelWiring,
+      setShowValues,
+      setWirePatterns,
+      setWaveOpen,
+      setSettingsOpen,
+      setShowHelp,
+      setShowAbout,
+      menuUndo,
+      menuRedo,
+      menuCut,
+      menuCopy,
+      menuPaste,
+      menuSelectAll,
+    ],
+  );
   // DEV hook: e2e reads the document JSON through this.
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -2968,20 +2537,30 @@ export default function App() {
               ctl={sim}
               doc={doc}
               onReset={onReset}
-              pathOn={pathOn}
-              onTogglePath={togglePathHighlight}
-              hzExp={hzExp}
-              onHzExp={setHzExp}
-              waveOpen={waveOpen}
-              onToggleWave={() => (waveOpen ? setWaveOpen(false) : void openWaveform())}
-              onLocateError={locateLoadError}
-              errorWhere={errorWhere}
-              onLocateHalt={locateRuntimeHalt}
-              onLocateShort={locateRuntimeShort}
-              onCommandError={setCommandError}
-              repairs={pendingRepairs?.messages ?? null}
-              onSaveRepairs={() => void saveNow(false)}
-              onKeepOriginalRepairs={() => void keepOriginalRepairs()}
+              transport={{
+                pathOn,
+                onTogglePath: togglePathHighlight,
+                hzExp,
+                onHzExp: setHzExp,
+                waveOpen,
+                onToggleWave: () => (waveOpen ? setWaveOpen(false) : void openWaveform()),
+              }}
+              problems={{
+                onLocateError: locateLoadError,
+                errorWhere,
+                onLocateHalt: locateRuntimeHalt,
+                onLocateShort: locateRuntimeShort,
+                onCommandError: setCommandError,
+              }}
+              repairs={
+                pendingRepairs === null
+                  ? undefined
+                  : {
+                      items: pendingRepairs.messages,
+                      onSave: () => void saveNow(false),
+                      onKeepOriginal: () => void keepOriginalRepairs(),
+                    }
+              }
             />
           ) : undefined
         }
@@ -3459,49 +3038,12 @@ export default function App() {
       {showAbout && <AboutCard onClose={() => setShowAbout(false)} />}
       {settingsOpen && (
         <SettingsDialog
-          theme={theme}
-          accent={accent}
-          pulsesOn={pulsesOn}
-          gridOn={gridOn}
-          classicNav={classicNav}
-          invertTouchpad={invertTouchpad}
-          invertZoom={invertZoom}
-          time24h={time24h}
-          autosaveOn={autosaveOn}
-          autosaveFileOn={autosaveFileOn}
-          showValues={showValues}
-          showPerf={showPerf}
-          wirePatterns={wirePatterns}
-          defaultBits={defaultBits}
-          defaultInputs={defaultInputs}
-          pauseOnUnknown={pauseOnUnknown}
-          onPauseOnUnknown={setPauseOnUnknown}
-          defaultHz={hzExp}
-          updateCheckOn={updateCheckOn}
-          onTheme={setTheme}
-          onAccent={setAccent}
-          onPulses={setPulsesOn}
-          onGrid={setGridOn}
-          onClassicNav={setClassicNav}
-          onInvertTouchpad={setInvertTouchpad}
-          onInvertZoom={setInvertZoom}
-          onTime24h={setTime24h}
-          onAutosave={setAutosaveOn}
-          onAutosaveFile={setAutosaveFileOn}
-          onShowValues={setShowValues}
-          onShowPerf={setShowPerf}
-          onWirePatterns={setWirePatterns}
-          onDefaultBits={setDefaultBits}
-          onDefaultInputs={setDefaultInputs}
-          onDefaultHz={setHzExp}
-          onUpdateCheck={setUpdateCheckOn}
+          values={settings}
+          onChange={setSetting}
           historyUsage={historyUsage}
           onClearHistory={() => void clearHistory()}
           onReset={resetSettings}
           onClose={() => setSettingsOpen(false)}
-
-          pulseSpeed={pulseSpeed}
-          onPulseSpeed={setPulseSpeed}
         />
       )}
       {closeAsk !== null && <ClosePrompt name={closeAsk.name} onChoose={closeAsk.resolve} />}

@@ -2,9 +2,10 @@ import { PULSE_SPEEDS } from "../sim/pulses";
 import { useRef, useState, type JSX } from "react";
 import { useModalDialog } from "./useModalDialog";
 import { bytesLabel } from "../lib/time";
-import { ACCENTS, THEMES, type AccentId, type ThemeId } from "../theme";
+import { ACCENTS, THEMES } from "../theme";
 import type { HistoryUsage } from "../model/versionStore";
 import Select from "./Select";
+import type { SettingsValues } from "../useSettings";
 
 /**
  * Settings panel (UI_OVERHAUL §25): a sectioned settings dialog — a nav
@@ -38,107 +39,44 @@ const HZ_CHOICES = [
 ];
 
 export default function SettingsDialog({
-  theme,
-  accent,
-  pulsesOn,
-  gridOn,
-  classicNav,
-  invertTouchpad,
-  invertZoom,
-  time24h,
-  autosaveOn,
-  autosaveFileOn,
-  pulseSpeed,
-  onPulseSpeed,
-  showValues,
-  showPerf,
-  wirePatterns,
-  defaultBits,
-  defaultInputs,
-  pauseOnUnknown,
-  defaultHz,
-  updateCheckOn,
+  values,
+  onChange,
   historyUsage,
   onClearHistory,
-  onTheme,
-  onAccent,
-  onPulses,
-  onGrid,
-  onClassicNav,
-  onInvertTouchpad,
-  onInvertZoom,
-  onTime24h,
-  onAutosave,
-  onAutosaveFile,
-  onShowValues,
-  onShowPerf,
-  onWirePatterns,
-  onDefaultBits,
-  onDefaultInputs,
-  onPauseOnUnknown,
-  onDefaultHz,
-  onUpdateCheck,
   onReset,
   onClose,
 }: {
-  theme: ThemeId;
-  accent: AccentId;
-  pulsesOn: boolean;
-  gridOn: boolean;
-  /** Classic navigation: scroll pans, pinch/Ctrl+scroll zooms. */
-  classicNav: boolean;
-  /** Flip both trackpad pan axes. */
-  invertTouchpad: boolean;
-  /** Flip the pinch / Ctrl+scroll zoom direction. */
-  invertZoom: boolean;
-  /** Timestamps: 24-hour (default) or `h:MM AM/PM`. */
-  time24h: boolean;
-  onTime24h: (v: boolean) => void;
-  /** Autosave: crash-recovery copy + (named docs) periodic file write. */
-  autosaveOn: boolean;
-  /** Autosave rewrites the real `.csx` for named documents (default on). */
-  autosaveFileOn: boolean;
-  /** Pulse speed as a percentage (100 = normal, UI_OVERHAUL §70). */
-  pulseSpeed: number;
-  onPulseSpeed: (v: number) => void;
-  showValues: boolean;
-  showPerf: boolean;
-  /** Colorblind-friendly dash patterns for wire states. */
-  wirePatterns: boolean;
-  /** Bit width seeded on newly placed parts. */
-  defaultBits: number;
-  /** Gate input count seeded on newly placed gates. */
-  defaultInputs: number;
-  /** Pause the run when a component reads an unknown/floating value. */
-  pauseOnUnknown: boolean;
-  onPauseOnUnknown: (v: boolean) => void;
-  /** Default clock-speed exponent (hz = 10^(exp/10)). */
-  defaultHz: number;
-  updateCheckOn: boolean;
+  values: SettingsValues;
+  /** Apply one field; the dialog never owns the state itself. */
+  onChange: <K extends keyof SettingsValues>(key: K, value: SettingsValues[K]) => void;
   /** Version-history footprint, or null while it is loading. */
   historyUsage: HistoryUsage | null;
   onClearHistory: () => void;
-  onTheme: (id: ThemeId) => void;
-  onAccent: (id: AccentId) => void;
-  onPulses: (v: boolean) => void;
-  onGrid: (v: boolean) => void;
-  onClassicNav: (v: boolean) => void;
-  onInvertTouchpad: (v: boolean) => void;
-  onInvertZoom: (v: boolean) => void;
-  onAutosave: (v: boolean) => void;
-  onAutosaveFile: (v: boolean) => void;
-  onShowValues: (v: boolean) => void;
-  onShowPerf: (v: boolean) => void;
-  onWirePatterns: (v: boolean) => void;
-  onDefaultBits: (v: number) => void;
-  onDefaultInputs: (v: number) => void;
-
-  onDefaultHz: (v: number) => void;
-  onUpdateCheck: (v: boolean) => void;
-  /** Back to the shipped defaults (theme, accent, toggles). */
+  /** Back to the shipped defaults (theme, accent, toggles, seeds, autosave). */
   onReset: () => void;
   onClose: () => void;
 }) {
+  const {
+    theme,
+    accent,
+    pulsesOn,
+    gridOn,
+    classicNav,
+    invertTouchpad,
+    invertZoom,
+    time24h,
+    autosaveOn,
+    autosaveFileOn,
+    pulseSpeed,
+    showValues,
+    showPerf,
+    wirePatterns,
+    defaultBits,
+    defaultInputs,
+    pauseOnUnknown,
+    defaultHz,
+    updateCheckOn,
+  } = values;
   const [section, setSection] = useState<SectionId>("appearance");
   const cardRef = useRef<HTMLDivElement>(null);
   useModalDialog(cardRef, { onEscape: onClose });
@@ -147,7 +85,7 @@ export default function SettingsDialog({
     label: string,
     hint: string,
     checked: boolean,
-    onChange: (v: boolean) => void,
+    onToggle: (v: boolean) => void,
     disabled = false,
   ): JSX.Element => (
     <label className="settings-toggle">
@@ -159,7 +97,7 @@ export default function SettingsDialog({
         type="checkbox"
         checked={checked}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
+        onChange={(e) => onToggle(e.target.checked)}
       />
     </label>
   );
@@ -232,7 +170,7 @@ export default function SettingsDialog({
                         role="radio"
                         aria-checked={theme === t.id}
                         title={t.blurb}
-                        onClick={() => onTheme(t.id)}
+                        onClick={() => onChange("theme", t.id)}
                       >
                         {/* A miniature of the workspace in that theme: canvas,
                          *  a panel strip, an accent mark and a lit wire. */}
@@ -290,7 +228,7 @@ export default function SettingsDialog({
                                   "linear-gradient(90deg, var(--accent) 50%, var(--grid) 50%)",
                               }
                         }
-                        onClick={() => onAccent(a.id)}
+                        onClick={() => onChange("accent", a.id)}
                       >
                         {accent === a.id ? "✓" : ""}
                       </button>
@@ -300,7 +238,7 @@ export default function SettingsDialog({
                     "24-hour clock",
                     "Timestamps read 14:32; turn this off for 2:32 PM.",
                     time24h,
-                    onTime24h,
+                    (v) => onChange("time24h", v),
                   )}
                 </section>
               </>
@@ -313,59 +251,59 @@ export default function SettingsDialog({
                   "Show grid",
                   "Coarse groups of cells that stay evenly spaced as you zoom.",
                   gridOn,
-                  onGrid,
+                  (v) => onChange("gridOn", v),
                 )}
                 {toggle(
                   "Enable classic controls",
                   "Two-finger scroll pans the canvas; pinch or Ctrl+scroll zooms. " +
                     "Turn this off to make the wheel always zoom.",
                   classicNav,
-                  onClassicNav,
+                  (v) => onChange("classicNav", v),
                 )}
                 {toggle(
                   "Invert touchpad",
                   "Flip both two-finger scroll axes if panning feels backwards.",
                   invertTouchpad,
-                  onInvertTouchpad,
+                  (v) => onChange("invertTouchpad", v),
                   !classicNav,
                 )}
                 {toggle(
                   "Invert zoom direction",
                   "Pinch or Ctrl+scroll outward to zoom out instead of in.",
                   invertZoom,
-                  onInvertZoom,
+                  (v) => onChange("invertZoom", v),
                 )}
                 {toggle(
                   "Show live values",
                   "Clocks, pins, registers and I/O read out their current value.",
                   showValues,
-                  onShowValues,
+                  (v) => onChange("showValues", v),
                 )}
                 {toggle(
                   "Colorblind wire patterns",
                   "Low is dotted, Z dashed, and X dash-dot, so wire states stay " +
                     "readable without relying on colour.",
                   wirePatterns,
-                  onWirePatterns,
+                  (v) => onChange("wirePatterns", v),
                 )}
                 {choose(
                   "Pulse speed",
                   "How fast a value travels along a wire — longer is calmer.",
                   pulseSpeed,
                   PULSE_SPEEDS.map((s) => ({ value: s, label: s === 100 ? "Normal" : `${s}%` })),
-                  onPulseSpeed,
+                  (v) => onChange("pulseSpeed", v),
                 )}
                 {toggle(
                   "Animate signal pulses",
                   "Values travelling along wires glow as the simulation runs.",
                   pulsesOn,
-                  onPulses,
+                  (v) => onChange("pulsesOn", v),
                 )}
                 {toggle(
                   "Show performance overlay",
                   "Frame rate and render time in the canvas corner.",
                   showPerf,
-                  onShowPerf,
+                  (v) => onChange("showPerf", v),
                 )}
               </section>
             )}
@@ -378,14 +316,14 @@ export default function SettingsDialog({
                   "Seeded when you place a part that has a width.",
                   defaultBits,
                   BIT_CHOICES.map((b) => ({ value: b, label: `${b} bit${b === 1 ? "" : "s"}` })),
-                  onDefaultBits,
+                  (v) => onChange("defaultBits", v),
                 )}
                 {choose(
                   "Default gate inputs",
                   "Seeded when you place an AND/OR/XOR family gate.",
                   defaultInputs,
                   INPUT_CHOICES.map((n) => ({ value: n, label: `${n} inputs` })),
-                  onDefaultInputs,
+                  (v) => onChange("defaultInputs", v),
                 )}
                 {toggle(
                   "Stop when a part reads an unknown value",
@@ -393,7 +331,7 @@ export default function SettingsDialog({
                     "editor stops on the first one and names the part and pin — press play " +
                     "to continue from there.",
                   pauseOnUnknown,
-                  onPauseOnUnknown,
+                  (v) => onChange("pauseOnUnknown", v),
                 )}
               </section>
             )}
@@ -416,7 +354,7 @@ export default function SettingsDialog({
                           },
                         ]),
                   ].sort((a, b) => a.value - b.value),
-                  onDefaultHz,
+                  (v) => onChange("defaultHz", v),
                 )}
                 <p className="settings-hint">
                   Everything else about running a circuit — play, tick, run-to, reset — lives in the
@@ -432,13 +370,13 @@ export default function SettingsDialog({
                   "Autosave",
                   "Keeps a crash-recovery copy as you edit — the first change after a pause is written at once.",
                   autosaveOn,
-                  onAutosave,
+                  (v) => onChange("autosaveOn", v),
                 )}
                 {toggle(
                   "Also save the file automatically",
                   "Named files only, written atomically. Save As… is still available.",
                   autosaveFileOn,
-                  onAutosaveFile,
+                  (v) => onChange("autosaveFileOn", v),
                   !autosaveOn,
                 )}
                 <p className="settings-hint">
@@ -459,7 +397,7 @@ export default function SettingsDialog({
                   "Check for updates on launch",
                   "Asks GitHub once per launch; failures are silent.",
                   updateCheckOn,
-                  onUpdateCheck,
+                  (v) => onChange("updateCheckOn", v),
                 )}
               </section>
             )}
