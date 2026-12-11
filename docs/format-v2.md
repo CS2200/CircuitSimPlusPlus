@@ -1,4 +1,4 @@
-# `.csx` — CircuitSim++ File Format v5 (normative)
+# `.csx` — CircuitSim++ File Format v13 (normative; filename historical)
 
 > The file name is historical (`format-v2.md`); this document specifies the
 > **current** format, version 13.
@@ -181,9 +181,10 @@ anything), so a partially drawn wire is harmless until it is later attached:
   the app loader is the compatibility boundary. `misc.text` and `io.led` keep
   their own `attrs.color` — those are part properties, not wire colours.
 
-- Every wire has exactly two endpoints; **at least one endpoint is a pin or a free end** (the
-  other may be a junction onto another wire's segment). A junction renders as a dot; a free end
-  renders as an X. Two junctions would be a wire connecting nothing, so that is rejected.
+- Every wire has exactly two endpoints. An endpoint may be a pin, a free end, or a junction onto
+  another wire's segment. A join–join wire is a valid **bridge** between the two parent wire
+  nodes; a wire with any pin/free anchor is equally valid. A junction renders as a dot; a free
+  end renders as an X.
 - `free` is the hanging end's drawn `[x, y]` coordinate in grid units. It is the only endpoint
   that carries no connectivity — the engine gives it no net.
 - `join.wire` is an index into the circuit's `wires` array. A wire may not join itself.
@@ -202,6 +203,11 @@ anything), so a partially drawn wire is harmless until it is later attached:
   getting there, and the pin reference is the truth: a symbol's size is a rendering convention
   this format does not fix, so an app whose symbols changed size since the file was written
   re-lays those ends out on load.
+- The editor materializes a junction's meeting point as a vertex on the parent polyline (and
+  reseats `join.segment`) when a branch is created and when an older file is opened. This is
+  geometry-only: no wire is split, no net changes, and no format version bump is needed. The
+  editor also rounds non-pin points to whole grid units on open, while the format itself still
+  accepts fractional coordinates for hand-authored/legacy files.
 - Fan-out = multiple wires sharing one source pin. Buses have no width of their own — width
   is a property of the driving pin (§5.2).
 - Wires/junctions are scoped to their circuit; cross-hierarchy connection happens only
@@ -236,7 +242,7 @@ delay attribute**: timing is unit-wide, from the published delay table (§6).
 | `wiring.constant`                         | `out`                                                              | `bitsize` (1), `value` ("0") — hex string, must fit `bitsize`; `radix` ("hex" \| "bin" \| "dec") — display-only                                                                                                                                                                                                                                                                                                                    |
 | `wiring.clock`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `wiring.reset`                            | `out`                                                              | —                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `wiring.resistor`                         | `a`, `b` (both `InOut`, same width)                                | `bitsize` (1) — a two-terminal passive: each side copies the other side's drive when that side is actually driven, so a floating wire is pulled to a supply/value while two driven sides merge/report a short like any drivers                                                                                                                                                                                                  |
+| `wiring.resistor`                         | `a`, `b` (both `InOut`, same width)                                | `bitsize` (1) — a two-terminal passive pull: a floating side is pulled to the other side's driven value; it never fights an active driver, so two driven sides leave the resistor driving nothing                                                                                                                                                                                                                  |
 | `wiring.splitter`                         | `bus` + one per `splits` key                                       | `busBits` (required): the width of the `bus` pin. `splits` (required): object mapping pin name → array of bus bit indices (index 0 of each array = that pin's LSB). Every mapped bit must be `< busBits`, and a bus bit may be **left unmapped** (a splitter can tap a subset of a bus); the same bit mapped to two pins is an error. It is plumbing in **both** directions, as in CircuitSim CE's `Splitter.valueChanged`: a bus change drives every slice from the value received on the bus (what *other* parts drive there), and a slice change drives the bus with the bits the splitter has assembled plus that slice's bits. Conflict is never decided inside the part — the net merge reports it                                                                                                                                                                                                                                            |
 | `wiring.tunnel`                           | `local`, `net` (both `InOut`, same width)                          | `label` (absent/empty = ungrouped), `bitsize` (1). A zero-delay two-pin short; `local` is user copper, `net` is generated group wiring. All ports with one non-empty upper-cased label form a tunnel group; a free-ended or too-sparse group is not converted by migration. |
 | `wiring.probe`                            | `in`                                                               | `bitsize` (1), `radix` ("unsigned" \| "signed" \| "hex" \| "bin" \| "dec") — display-only                                                                                                                                                                                                                                                                                                                                          |
@@ -298,8 +304,8 @@ Checks, in order:
    allowed — `value` fits
    `bitsize`, `contents` parses as RLE-hex within the depth limit).
 4. Per wire: endpoint comp refs resolve; pin names resolve (including subcircuit pins against
-   the target circuit's named pins); joins resolve (wire exists, not self, segment in range);
-   at least one pin or free endpoint (join–join wires are rejected); a wire carrying `name` is
+   the target circuit's named pins); joins resolve (wire exists, not self, segment in range).
+   Join–join bridges and pin/free-anchored wires are both valid; a wire carrying `name` is
    rejected — v13 retired wire names in favour of `wiring.tunnel` ports.
 5. Subcircuit hierarchy acyclic; nesting depth ≤ 64.
 
@@ -346,7 +352,7 @@ and address memories by hierarchical name (see §9 "Named access" and docs/autog
 `bitsize` ≤ 32 (the course word size; derived pin widths may exceed it — a 32-bit
 multiplier's `out` is 64 bits); gate `inputs` ≤ 32; `selectBits`/`inputBits` ≤ 8;
 memory `depth` ≤ 2²⁰;
-split pins ≤ 64; splitter bus bits < 32; hierarchy depth ≤ 64; post-flatten instance cap
+split pins ≤ 64; splitter bus bits ≤ 32; hierarchy depth ≤ 64; post-flatten instance cap
 ~1M (enforced in B3). These bound corrupt files, not students — no real course circuit comes
 close.
 
@@ -509,6 +515,7 @@ split is in `docs/bugs.md`.
 | mux                             | `sel` always; the selected data input (all of them if `sel` is `X`)                                                                                                                                          |
 | demux / decoder                 | all inputs                                                                                                                                                                                                   |
 | priority decoder                | its input lines, and only while `en_in` is enabled; `en_in` **never** consumes, so an unconnected enable means _enabled_ rather than a floating-read halt (`en_in` driven `0` disables, `X` is conservative) |
+| transistor / pass gate          | `in` only while `gate` is a **driven `1`**; `gate` itself is consumed conservatively (`Z` is an open switch, `X` is "might conduct")                                                                        |
 | arithmetic                      | all inputs                                                                                                                                                                                                   |
 | register                        | `en` always; `d` only when `en ≠ 0` and `rst ≠ 1`; an exact `1` `rst` also resets **level-sensitively**, not only at the edge (§4) — the pin is optional                                                                                          |
 | RAM                             | `addr` continuously (async read); `we` and `rst` at the edge; `din` at the edge when `we ≠ 0`; an exact `1` `rst` also clears every word **level-sensitively** (§4), so a memory that drives only `we`/`clk` keeps working                      |
@@ -516,6 +523,8 @@ split is in `docs/bugs.md`.
 | pin / probe / LED / hex display | **nothing** — they _observe_; an idle bus displaying as `Z` is legal                                                                                                                                         |
 | breakpoint                      | **nothing** — it _observes_ too, and `en` gating the watch does not make it consume                                                                                                                          |
 | splitter                        | **nothing** — it is plumbing; `Z`/`X` flow through to the eventual consumer                                                                                                                                  |
+| resistor                        | **nothing** — it is passive; each side copies the other's non-`Z` drive, and a floating side is pulled rather than consumed                                                                                  |
+| tunnel                          | **nothing** — its two pins are a zero-delay short                                                                                                                                                            |
 
 **A memory's `din` and `dout` are one-directional, and `dout` is driven continuously.** A
 memory therefore *cannot* stand in for a bidirectional port: wiring `din` and `dout` to the
@@ -534,6 +543,12 @@ its own last bus value plus the changed fanout's bits — never the net's curren
 Driving a side that already has a writer is what turned a converted benchmark CPU's
 instruction-register bus into `X`: a splitter's `bus` was a mux's `select`, its split was
 wired to a microcode control bit, and both writers disagreed.
+
+**A resistor is passive, not a wire.** A side is driven by the resistor only when that
+destination side is otherwise floating; it then copies the other side's value. A side with a
+real driver is left alone, so a pull resistor never fights an active source or poisons a shared
+supply rail. With both sides driven, the resistor drives nothing. There is no weak/strong
+modelling: the part is for pull-up/pull-down, not analog loading or deliberate shorts.
 
 **A `Z` that is still in flight is not a floating read.** A `Z` view on a net that has a
 driver pin means "this value has not arrived yet (or the driver is idle)": a combinational

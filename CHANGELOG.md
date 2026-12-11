@@ -31,8 +31,8 @@ stand in for a changelog.
   whole-grid point; dragging still box-selects, and click-click/drag routing work
   as before.
 - **A resistor part.** The Wiring group has a two-terminal `wiring.resistor`.
-  When one side floats it is pulled to whatever the other side is driven to; two
-  driven sides merge like ordinary drivers (so 1 against 0 reports a short).
+  A floating side is pulled to whatever the other side is driven to; the part
+  never fights an active driver, so two driven sides leave it driving nothing.
 - **Copper can be deliberately unused.** A wire with free space at both ends —
   and only that wire — is drawn in the neutral disconnected grey. A definite 0
   stays a signal, in a grey warmed slightly toward green.
@@ -156,6 +156,36 @@ stand in for a changelog.
   blocking netlist error, so its badge/flash stays red, as do contention/X,
   invalid tunnels, and load failures. Timing setup/hold markers keep their
   distinct amber.
+
+### Changed
+
+- **Join-to-join wires are valid bridges.** A wire may now connect two parent
+  wires directly; the editor, validator, and netlist agree. Previously the
+  editor could build one that the engine refused to open.
+- **Junction geometry is order-independent.** A branch joining a wire that
+  comes later in the file (or a chain of joins) is re-seated correctly after a
+  move or rotation, instead of being left on stale coordinates. Structural
+  junction vertices are no longer mistaken for user bends when deleting or
+  dragging a segment.
+- **Push buttons are read-only in an instance view, and full-screen views no
+  longer leak keys to the hidden canvas.** Pressing Delete/rotate while the
+  waveform or version-history view is open can no longer edit the circuit
+  behind it.
+- **Reset to defaults resets every Settings control**, and stored numeric
+  preferences are bounded so a corrupt value cannot freeze the pulse animation,
+  blank the clock-speed choice, or place an absurd part width.
+- **Restoring a version or a recovery keeps the file path**, so relative memory
+  autoloads still resolve next to the original file.
+- **Step Back at cycle 0 is a true no-op** that preserves the power-on restore
+  point, and a failed open clears the previously loaded circuit instead of
+  leaving the engine simulating the wrong file.
+- **A file the editor cannot repair now fails the open** instead of appearing
+  editable and then failing in the engine; a save also reports netlist-width
+  problems as warnings.
+- **Damaged history files recover to their actual latest state**, keep block
+  extensions and keyframes through compaction, and old containers with retired
+  tunnel colours or lowercase labels open cleanly. A crafted history file
+  returns an error instead of panicking.
 
 ## [0.6.0] - 2026-12-08
 
@@ -550,6 +580,7 @@ width, and the macOS build now carries a stable signing identity.
   publishes one GitHub Release, which the in-app update nudge reads.
 
 [Unreleased]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/CS2200/CircuitSimPlusPlus/compare/v0.4.0...v0.4.1

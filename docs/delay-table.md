@@ -162,7 +162,10 @@ Consequences, all normative:
   the **nearest** driver's path per sink (single-driver nets are exact).
 - **Junction attachment:** a junction onto segment `s` of a target wire
   attaches at the segment's **midpoint** (the format records no
-  intra-segment position).
+  intra-segment position). The editor materializes branch meeting points as
+  parent vertices on load/new-branch, so for editor-written files this is usually
+  a real vertex; the midpoint rule remains the explicit approximation for a
+  hand-authored/legacy mid-segment join.
 - **Manhattan fallback (kept from v1):** a wire with empty `points`
   contributes the Manhattan distance between its endpoint *components'*
   `pos` positions (a single straight segment). The UI always saves drawn
@@ -217,8 +220,9 @@ effective_prop(T, b) = components[T].prop + components[T].perBit × (b − 1)
 
 An instance's timing comes **only** from its type's table entry; there is no
 per-instance override (DESIGN.md §4.3). Component types absent from `components`
-(wiring pins/constants/clocks/probes/splitters, `arith.bit-extender`, `debug.breakpoint`,
-inert `io.*`) are ideal: zero delay — an observer must not perturb what it observes.
+(wiring pins/constants/clocks/resets/probes/splitters/resistors/transistors,
+`arith.bit-extender`, `debug.breakpoint`, inert `io.*`) are ideal: zero delay —
+an observer or passive must not perturb what it observes/drives.
 
 ## Validation rules
 
@@ -259,8 +263,9 @@ The JSON file is the source of truth; this table is documentation.
 
 ## mips-r2000-2um-v1: the current table (2026-10-25)
 
-`crates/core/data/mips-r2000-2um-v1.json`. **The 74LS idea is retired** — v1 and v2
-remain published so designs written against them still grade, but new work uses this.
+`crates/core/data/mips-r2000-2um-v1.json`. **The 74LS idea is retired** — the v1/v2
+tables are history only; a file naming one is retargeted to this table by the v9
+migration, so it still opens and grades under the current model.
 
 ### Why the switch
 
@@ -312,7 +317,7 @@ results.
 > **Retired in v9** alongside v1. Kept as history; not shipped.
 
 
-`crates/core/data/cs2200-74ls-v2.json`. Same regime, real parts, and every row
+`crates/core/data/cs2200-74ls-v2.json` (removed in v9). Same regime, real parts, and every row
 carries a `source` naming the part and parameter it came from — so a student can
 check any number against a datasheet instead of guessing what the grader thinks.
 

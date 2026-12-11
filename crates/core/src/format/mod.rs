@@ -1,14 +1,15 @@
-//! `.csx` file format (v4) — serde document model, canonical serializer, and
+//! `.csx` file format (v13) — serde document model, canonical serializer, and
 //! load pipeline (DESIGN.md §5; BACKEND.md task B2; `docs/format-v2.md` is
 //! the normative prose spec).
 //!
-//! Loading is `parse` → `validate` (this module's [`load_document`]); the
-//! netlist builder (task B3) continues from a validated [`Document`]. Load
-//! collects **all** errors and never panics (DESIGN.md §5.2).
+//! Loading is `parse` → `migrate` → `validate` (this module's
+//! [`load_document`]); the netlist builder (task B3) continues from a
+//! validated [`Document`]. Load collects **all** errors and never panics
+//! (DESIGN.md §5.2).
 //!
-//! Canonical serialization (§5.1): 2-space indent, recursively sorted
-//! object keys, every field always emitted, single trailing newline —
-//! saving twice is byte-identical.
+//! Canonical serialization (§5.1): 2-space indent, recursively sorted object
+//! keys, defaults emitted where the format pins them, single trailing newline
+//! — saving twice is byte-identical.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -392,20 +393,46 @@ pub struct JoinRef {
 /// v12 → v13 turns named wires into `wiring.tunnel` ports and retires
 /// `wire.name` (see [`tunnel_migration`]).
 pub fn load_document(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
-    load_document_with_repair(bytes).map(|(document, _)| document)
+    let (doc, _notices) = parse_and_migrate(bytes)?;
+    let errors = validate::validate(&doc);
+    if errors.is_empty() {
+        // Return the sealed form (current notice + recomputed digest) so the
+        // value the engine holds matches what a save would write byte-for-byte.
+        Ok(doc.sealed())
+    } else {
+        Err(errors)
+    }
+}
+
+/// As [`load_document`], but also returns **notices** for things that did not
+/// stop the load: a tunnel that fell back to plain copper during migration, or
+/// a document whose stored digest no longer matches its content. Notices are
+/// informational; the document itself is valid and sealed.
+pub fn load_document_with_notices(
+    bytes: &[u8],
+) -> Result<(Document, Vec<LoadError>), Vec<LoadError>> {
+    let (doc, notices) = parse_and_migrate(bytes)?;
+    let errors = validate::validate(&doc);
+    if errors.is_empty() {
+        Ok((doc.sealed(), notices))
+    } else {
+        Err(errors)
+    }
 }
 
 /// As [`load_document`], but reports whether an invalid self-joining wire had
 /// to be salvaged. The UI marks such a document dirty so the next save writes
 /// the repaired form (otherwise a student could submit the still-broken file
 /// after fixing it only in memory).
+///
+/// This is deliberately **not** used by the strict loader or the CLI: a broken
+/// submission must be reported, not silently repaired. The editor loader has
+/// its own repair path below.
 pub fn load_document_with_repair(bytes: &[u8]) -> Result<(Document, bool), Vec<LoadError>> {
-    let mut doc = parse_and_migrate(bytes)?;
+    let (mut doc, _notices) = parse_and_migrate(bytes)?;
     let repaired = !repair_self_joins(&mut doc).is_empty();
     let errors = validate::validate(&doc);
     if errors.is_empty() {
-        // Return the sealed form (current notice + recomputed digest) so the
-        // value the engine holds matches what a save would write byte-for-byte.
         Ok((doc.sealed(), repaired))
     } else {
         Err(errors)
@@ -425,7 +452,7 @@ pub fn load_document_with_repair(bytes: &[u8]) -> Result<(Document, bool), Vec<L
 pub fn load_document_for_editor(
     bytes: &[u8],
 ) -> Result<(Document, Json, Vec<LoadError>), Vec<LoadError>> {
-    let mut doc = parse_and_migrate(bytes)?;
+    let (mut doc, mut notices) = parse_and_migrate(bytes)?;
     // Never silently rewrite a file this build does not understand: only the
     // current format/version is safe to open and save back.
     if doc.format != FORMAT_NAME {
@@ -444,10 +471,32 @@ pub fn load_document_for_editor(
     // instead of committing to a destructive drop.
     let original = serde_json::to_value(&doc)
         .map_err(|e| vec![parse_error(format!("could not serialize document: {e}"))])?;
-    let mut notices = repair_self_joins(&mut doc);
+    // A hierarchy cycle (or a header/settings/circuit-level failure) cannot be
+    // repaired by dropping a part: refuse the open before repair can hide it.
+    let pre = validate::validate(&doc);
+    if !pre.is_empty() && pre.iter().any(|e| !editor_can_drop(e)) {
+        return Err(pre);
+    }
+    notices.extend(repair_self_joins(&mut doc));
     notices.extend(retire_wire_names(&mut doc));
     notices.extend(sanitize_invalid_elements(&mut doc));
+    // The editor may drop elements that a validation error names, but a
+    // failure in the header/settings/hierarchy cannot be fixed that way.
+    // Opening such a document would promise a saveable file we cannot build.
+    let remaining = validate::validate(&doc);
+    if !remaining.is_empty() {
+        return Err(remaining);
+    }
     Ok((doc.sealed(), original, notices))
+}
+
+/// Whether the editor may drop the element a validation error names. A
+/// hierarchy cycle is structural even when one of its side errors points at a
+/// subcircuit component; dropping the part would silently erase the design's
+/// structure rather than report the cycle.
+fn editor_can_drop(error: &LoadError) -> bool {
+    error.kind != LoadErrorKind::HierarchyCycle
+        && (error.wire_idx.is_some() || error.comp_id.is_some())
 }
 
 /// A v13 document must not carry a wire `name` (the v12 tunnel label). A file
@@ -474,22 +523,144 @@ fn retire_wire_names(doc: &mut Document) -> Vec<LoadError> {
 
 /// Parse a JSON or history-container file and run the version migrations, but
 /// do **not** validate yet. Shared by the strict and editor loaders.
-fn parse_and_migrate(bytes: &[u8]) -> Result<Document, Vec<LoadError>> {
+///
+/// A history container is not a shortcut around migration: its embedded
+/// document gets the same typed finalisation as a JSON file (retired tunnel
+/// colours dropped, tunnel labels normalised, and any old embedded version
+/// migrated). It also carries migration/tamper **notices** back to the caller.
+fn parse_and_migrate(bytes: &[u8]) -> Result<(Document, Vec<LoadError>), Vec<LoadError>> {
+    let mut notices = Vec::new();
     if crate::history_file::is_history_container(bytes) {
-        return crate::history_file::open_document(bytes)
-            .map_err(|error| vec![parse_error(format!("invalid history file: {error}"))]);
+        let mut doc = crate::history_file::open_document(bytes)
+            .map_err(|error| vec![parse_error(format!("invalid history file: {error}"))])?;
+        // Verify the stored digest against the content as written, before any
+        // migration or finalisation edit changes what the digest covers.
+        if let Some(notice) = signature_notice(&doc) {
+            notices.push(notice);
+        }
+        migrate_container(&mut doc, &mut notices)?;
+        finalize_document(&mut doc);
+        return Ok((doc, notices));
     }
     let mut raw: Json = serde_json::from_slice(bytes)
         .map_err(|e| vec![parse_error(format!("invalid .csx JSON: {e}"))])?;
+    // A file that someone edited without re-sealing still has its old digest.
+    // Verify the bytes as written; retired-field removal or migration below
+    // would otherwise hide the mismatch. (A pre-v8 file has no digest and is
+    // correctly quiet.)
+    if let Ok(probe) = serde_json::from_value::<Document>(raw.clone()) {
+        if let Some(notice) = signature_notice(&probe) {
+            notices.push(notice);
+        }
+    }
     migrate(&mut raw);
     let version = raw.get("version").and_then(Json::as_u64);
     let mut doc: Document = serde_json::from_value(raw)
         .map_err(|e| vec![parse_error(format!("invalid .csx JSON: {e}"))])?;
     if version == Some(12) {
-        let _warnings = tunnel_migration::migrate(&mut doc);
+        notices.extend(tunnel_migration_warnings(&mut doc));
     }
-    tunnel_migration::normalize_tunnel_labels(&mut doc);
-    Ok(doc)
+    finalize_document(&mut doc);
+    Ok((doc, notices))
+}
+
+/// Migrate a document that came out of a history container. The JSON loader
+/// has already done this for JSON files; a container hands us a typed
+/// [`Document`], so old versions need the raw chain applied through serde.
+fn migrate_container(
+    doc: &mut Document,
+    notices: &mut Vec<LoadError>,
+) -> Result<(), Vec<LoadError>> {
+    if doc.version == FORMAT_VERSION {
+        return Ok(());
+    }
+    // v12 is the one typed step (it reads pins/joins); it must run before a
+    // JSON round-trip because `Wire::name` is not serialized in v13.
+    if doc.version == 12 {
+        notices.extend(tunnel_migration_warnings(doc));
+        return Ok(());
+    }
+    let mut raw = serde_json::to_value(&*doc).map_err(|e| {
+        vec![parse_error(format!(
+            "could not serialize history document: {e}"
+        ))]
+    })?;
+    migrate(&mut raw);
+    let version = raw.get("version").and_then(Json::as_u64);
+    let mut migrated: Document = serde_json::from_value(raw).map_err(|e| {
+        vec![parse_error(format!(
+            "invalid history document after migration: {e}"
+        ))]
+    })?;
+    if version == Some(12) {
+        notices.extend(tunnel_migration_warnings(&mut migrated));
+    }
+    *doc = migrated;
+    Ok(())
+}
+
+/// Run the typed tunnel migration and turn its human-readable warnings into
+/// load notices (the migration itself must keep working if a caller ignores
+/// them).
+fn tunnel_migration_warnings(doc: &mut Document) -> Vec<LoadError> {
+    tunnel_migration::migrate(doc)
+        .into_iter()
+        .map(warning_notice)
+        .collect()
+}
+
+/// A non-fatal notice. A warning that begins `circuit: …` carries the circuit
+/// name so the UI can attach it to the right sheet.
+fn warning_notice(message: String) -> LoadError {
+    let circuit = message
+        .split_once(": ")
+        .map(|(prefix, _)| prefix.to_string())
+        .unwrap_or_default();
+    LoadError {
+        kind: LoadErrorKind::Other,
+        message,
+        circuit,
+        comp_id: None,
+        wire_idx: None,
+    }
+}
+
+/// A notice when a stored digest is present but does not match the content.
+/// An unsealed/old document (empty digest) is not suspicious and stays quiet.
+fn signature_notice(doc: &Document) -> Option<LoadError> {
+    if doc.signature.digest.is_empty() || verify_signature(doc) {
+        return None;
+    }
+    Some(LoadError {
+        kind: LoadErrorKind::Other,
+        message: "the document signature does not match its content; the file may have been \
+                  edited outside CircuitSim++ (the digest is an integrity check, not a signature)"
+            .to_string(),
+        circuit: String::new(),
+        comp_id: None,
+        wire_idx: None,
+    })
+}
+
+/// Shared typed finalisation applied to every loaded document: retired tunnel
+/// colours are dropped (wire colours never reach the typed model) and tunnel
+/// labels are canonicalised (trimmed, upper-case). Connectivity is untouched,
+/// so a tunnel is never dropped merely because it carried a retired colour.
+fn finalize_document(doc: &mut Document) {
+    retire_tunnel_colors(doc);
+    tunnel_migration::normalize_tunnel_labels(doc);
+}
+
+/// Drop the retired display-only `color` attribute from `wiring.tunnel`
+/// components. Other components (`misc.text`, `io.led`) keep theirs.
+fn retire_tunnel_colors(doc: &mut Document) {
+    for circuit in &mut doc.circuits {
+        for comp in &mut circuit.components {
+            if comp.type_ == "wiring.tunnel" {
+                comp.attrs.remove("color");
+            }
+        }
+    }
 }
 
 /// Salvage a wire whose endpoint joins the wire it belongs to. A saved file can
@@ -1057,9 +1228,12 @@ fn reveal_wired_control_pins(v: &mut Json) {
 /// `serde_json`'s map backing, so canonical form is stable even if some
 /// dependency enables the `preserve_order` feature.
 pub fn to_canonical_json(doc: &Document) -> String {
-    // Seal first: every written/snapshotted document carries the current notice
-    // and a digest over its own content (see `Document::sealed`).
-    canonical_text(&doc.clone().sealed())
+    // Finalise first (canonical tunnel labels, retired colours) and seal:
+    // every written/snapshotted document carries the current notice and a
+    // digest over its own canonical content (see `Document::sealed`).
+    let mut doc = doc.clone();
+    finalize_document(&mut doc);
+    canonical_text(&doc.sealed())
 }
 
 /// The canonical text of a document **as given** (no sealing). Internal seam so
@@ -1157,9 +1331,10 @@ fn temp_file_name(path: &std::path::Path) -> String {
     )
 }
 
-/// The single save implementation: parse, canonicalize, and write a document
-/// JSON value to `path` atomically. Used by `session::save_circuit` and the
-/// shell's autosave command, so both paths are byte-identical.
+/// The single save implementation: parse, canonicalize, and append a document
+/// JSON value to a history container at `path` atomically. Used by
+/// `session::save_circuit` and the shell's autosave command, so both paths are
+/// byte-identical.
 ///
 /// **A document with validation problems is still written**, and those problems
 /// come back as warnings: refusing the write means a student mid-edit loses a
@@ -1194,6 +1369,12 @@ pub fn save_history_atomic_with_mode(
 
 /// As [`save_history_atomic_with_mode`], but also returns the exact document
 /// that was written.
+///
+/// The save still succeeds (`ok`) when the document has validation or
+/// netlist-level problems: losing a student's draft is worse than writing a
+/// file the engine refuses to run. Problems ride back as warnings, and the
+/// editor adopts `SaveOutcome::document` so what is on the canvas matches what
+/// is on disk. A document that cannot be decoded at all is refused instead.
 pub fn save_history_atomic_with_mode_outcome(
     path: &str,
     document: &Json,
@@ -1209,8 +1390,21 @@ pub fn save_history_atomic_with_mode_outcome(
     // than writing a draft that is permanently unloadable. The previous clean
     // state stays in version history, so nothing is lost outright.
     let mut warnings = retire_wire_names(&mut doc);
+    finalize_document(&mut doc);
     warnings.extend(sanitize_invalid_elements(&mut doc));
-    warnings.extend(validate::validate(&doc));
+    let structural = validate::validate(&doc);
+    let structural_ok = structural.is_empty();
+    warnings.extend(structural);
+    // Structural validation is not enough to build a netlist: bitsize
+    // mismatches, hierarchy problems and unresolved subcircuit pins only show
+    // up there. Run the same seam the editor's "Check circuit" uses, but keep
+    // the write successful — the draft is still valuable and history holds the
+    // last clean save.
+    if structural_ok {
+        if let Err(net_errors) = crate::netlist::build(&doc) {
+            warnings.extend(net_errors);
+        }
+    }
     let doc = doc.sealed();
     let written = serde_json::to_value(&doc)
         .map_err(|e| vec![parse_error(format!("could not serialize document: {e}"))])?;
@@ -1300,10 +1494,12 @@ pub fn save_json_atomic_debug(
 pub fn validate_document_json(document: &Json) -> Vec<LoadError> {
     let mut value = document.clone();
     retire_wire_colors(&mut value);
-    let doc: Document = match serde_json::from_value(value) {
+    let mut doc: Document = match serde_json::from_value(value) {
         Ok(doc) => doc,
         Err(e) => return vec![parse_error(format!("invalid document: {e}"))],
     };
+    // The check must see canonical tunnel labels, exactly like a load/save.
+    finalize_document(&mut doc);
     let mut errors = validate::validate(&doc);
     if errors.is_empty() {
         if let Err(net_errors) = crate::netlist::build(&doc) {
@@ -1335,12 +1531,15 @@ pub fn canonical_document_lenient(
 ) -> Result<(String, Vec<LoadError>), Vec<LoadError>> {
     let mut value = document.clone();
     retire_wire_colors(&mut value);
-    let doc: Document = match serde_json::from_value(value) {
+    let mut doc: Document = match serde_json::from_value(value) {
         Ok(d) => d,
         Err(e) => {
             return Err(vec![parse_error(format!("invalid document: {e}"))]);
         }
     };
+    // Canonical serialization must not preserve a lower-case tunnel label that
+    // a later load would upper-case: normalise once, here.
+    finalize_document(&mut doc);
     let warnings = validate::validate(&doc);
     Ok((to_canonical_json(&doc), warnings))
 }
@@ -1682,7 +1881,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_self_join_is_repaired_to_a_free_end_on_load() {
+    fn a_saved_self_join_is_reported_by_the_strict_loader_and_repaired_by_the_editor() {
         let json = r#"{
             "format": "circuitsim-plus-plus",
             "version": 13,
@@ -1696,9 +1895,27 @@ mod tests {
                   "points": [[1, 1], [3, 3]] }
             ]}]
         }"#;
-        let (doc, repaired) = load_document_with_repair(json.as_bytes())
-            .expect("the bad self-join is salvaged on load");
-        assert!(repaired, "the loader reports that it changed the document");
+        // Strict loaders (CLI, autograder, `validate`) report the broken wire;
+        // only the editor may salvage it.
+        let errors = load_document(json.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("loops back")),
+            "{errors:?}"
+        );
+        assert!(
+            validate_document_json(&serde_json::from_str(json).unwrap())
+                .iter()
+                .any(|e| e.message.contains("loops back")),
+            "validate_document_json agrees with the load"
+        );
+
+        let (doc, original, notices) =
+            load_document_for_editor(json.as_bytes()).expect("the editor opens the file");
+        assert_eq!(
+            original["circuits"][0]["wires"].as_array().unwrap().len(),
+            1
+        );
+        assert!(!notices.is_empty(), "the repair is reported");
         let wire = &doc.circuits[0].wires[0];
         assert_eq!(wire.b, Endpoint::Free(FreeEndpoint { free: [3.0, 3.0] }));
         assert!(crate::netlist::build(&doc).is_ok());
@@ -1833,6 +2050,262 @@ mod tests {
         let out = to_canonical_json(&doc);
         assert!(!out.contains("\"color\""), "{out}");
         assert_eq!(load_document(out.as_bytes()).unwrap(), doc);
+    }
+
+    fn tunnel_component(id: &str, label: &str, color: Option<&str>) -> Component {
+        let mut attrs = Map::new();
+        attrs.insert("label".to_string(), Json::String(label.to_string()));
+        attrs.insert("bitsize".to_string(), Json::from(1));
+        if let Some(color) = color {
+            attrs.insert("color".to_string(), Json::String(color.to_string()));
+        }
+        Component {
+            id: id.to_string(),
+            type_: "wiring.tunnel".to_string(),
+            pos: [0, 0],
+            rot: Rotation::E,
+            name: String::new(),
+            name_pos: None,
+            attrs,
+        }
+    }
+
+    fn history_container_bytes(doc: Document) -> Vec<u8> {
+        let mut image = crate::history_file::HistoryFileImage::from_document(
+            doc,
+            crate::history_file::FileOptions::default(),
+        );
+        image.file.create_bytes().expect("container serializes")
+    }
+
+    fn find_tunnel<'a>(doc: &'a Document, id: &str) -> &'a Component {
+        doc.circuits
+            .iter()
+            .flat_map(|c| &c.components)
+            .find(|c| c.id == id)
+            .expect("tunnel exists")
+    }
+
+    /// P0-2: a history container is not a shortcut around the load pipeline.
+    /// A retired tunnel colour is stripped (the tunnel itself survives), and
+    /// labels are canonicalised, exactly as for JSON.
+    #[test]
+    fn history_container_gets_the_same_typed_postprocessing_as_json() {
+        let mut doc = sample_doc();
+        doc.circuits[0]
+            .components
+            .push(tunnel_component("tn0", " bus ", Some("#ff0000")));
+        let bytes = history_container_bytes(doc.sealed());
+        assert!(crate::history_file::is_history_container(&bytes));
+
+        let (loaded, notices) = load_document_with_notices(&bytes).expect("container loads");
+        assert!(
+            notices.iter().all(|n| !n.message.contains("signature")),
+            "{notices:?}"
+        );
+        let tunnel = find_tunnel(&loaded, "tn0");
+        assert!(!tunnel.attrs.contains_key("color"), "{:?}", tunnel.attrs);
+        assert_eq!(
+            tunnel.attrs.get("label"),
+            Some(&Json::String("BUS".to_string()))
+        );
+
+        // Saving the loaded document writes the canonical, colourless form.
+        let dir = std::env::temp_dir().join(format!("csim-container-post-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.csx");
+        let outcome = save_history_atomic_with_mode_outcome(
+            path.to_str().unwrap(),
+            &serde_json::to_value(&loaded).unwrap(),
+            false,
+            None,
+        )
+        .expect("container saves");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+        let reopened = crate::history_file::open_document(&std::fs::read(&path).unwrap()).unwrap();
+        let saved = find_tunnel(&reopened, "tn0");
+        assert!(!saved.attrs.contains_key("color"));
+        assert_eq!(
+            saved.attrs.get("label"),
+            Some(&Json::String("BUS".to_string()))
+        );
+
+        // The editor must not drop a tunnel merely because it carried a retired
+        // colour (opening is what lets the student save the cleaned form).
+        let (edited, _original, _notices) =
+            load_document_for_editor(&bytes).expect("the editor opens the container");
+        assert!(find_tunnel(&edited, "tn0").attrs.get("color").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P1-7: the stored digest is checked before the loader reseals. A clean
+    /// file is quiet; an edit that did not restamp the digest is reported.
+    #[test]
+    fn a_tampered_signature_is_reported_but_a_clean_file_is_quiet() {
+        let text = to_canonical_json(&sample_doc());
+        let (clean, notices) = load_document_with_notices(text.as_bytes()).unwrap();
+        assert!(verify_signature(&clean));
+        assert!(notices.is_empty(), "{notices:?}");
+
+        let mut v: Json = serde_json::from_str(&text).unwrap();
+        v["name"] = Json::String("edited outside the app".into());
+        let tampered = format!("{}\n", serde_json::to_string_pretty(&v).unwrap());
+        let (loaded, notices) = load_document_with_notices(tampered.as_bytes()).unwrap();
+        assert!(
+            notices.iter().any(|n| n.message.contains("signature")),
+            "{notices:?}"
+        );
+        // The returned document is the sealed form the engine holds.
+        assert!(verify_signature(&loaded));
+    }
+
+    /// P1-8: the editor drops fixable elements, but an unfixable failure
+    /// (hierarchy cycle, duplicate circuit, unknown delay table) still fails
+    /// to open instead of returning a document that cannot be saved.
+    #[test]
+    fn editor_load_rejects_unfixable_validation_failures() {
+        let cycle = r#"{
+            "format": "circuitsim-plus-plus", "version": 13, "name": "cycle",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [
+                { "name": "main", "components": [] },
+                { "name": "a", "components": [
+                    { "id": "s", "type": "subcircuit", "pos": [0,0], "attrs": { "circuit": "b" } }
+                ]},
+                { "name": "b", "components": [
+                    { "id": "s", "type": "subcircuit", "pos": [0,0], "attrs": { "circuit": "a" } }
+                ]}
+            ]
+        }"#;
+        let duplicate = r#"{
+            "format": "circuitsim-plus-plus", "version": 13, "name": "dup",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [] }, { "name": "main", "components": [] }]
+        }"#;
+        let bad_table = r#"{
+            "format": "circuitsim-plus-plus", "version": 13, "name": "table",
+            "settings": { "clockHz": 1, "delayTable": "no-such-table" },
+            "circuits": [{ "name": "main", "components": [] }]
+        }"#;
+        for json in [cycle, duplicate, bad_table] {
+            assert!(
+                load_document_for_editor(json.as_bytes()).is_err(),
+                "unfixable input must not open: {json}"
+            );
+        }
+    }
+
+    /// P1-10: a save runs the netlist seam (bitsize/hierarchy) and reports
+    /// those errors, even though the draft is still written.
+    #[test]
+    fn save_reports_netlist_errors_a_structural_check_would_miss() {
+        let json = json!({
+            "format": FORMAT_NAME,
+            "version": FORMAT_VERSION,
+            "name": "width",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{
+                "name": "main",
+                "components": [
+                    { "id": "a", "type": "wiring.pin", "pos": [0, 0], "name": "a" },
+                    { "id": "b", "type": "wiring.pin", "pos": [0, 0], "name": "b",
+                      "attrs": { "bitsize": 32 } }
+                ],
+                "wires": [{
+                    "a": { "comp": "a", "pin": "pin" },
+                    "b": { "comp": "b", "pin": "pin" }
+                }]
+            }]
+        });
+        // The editor's check and the save must agree on the mismatch.
+        let checked = validate_document_json(&json);
+        assert!(
+            checked
+                .iter()
+                .any(|e| e.kind == LoadErrorKind::BitsizeMismatch),
+            "{checked:?}"
+        );
+
+        let dir = std::env::temp_dir().join(format!("csim-save-width-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.csx");
+        let outcome =
+            save_history_atomic_with_mode_outcome(path.to_str().unwrap(), &json, false, None)
+                .expect("a draft with a width mismatch is still written");
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|e| e.kind == LoadErrorKind::BitsizeMismatch),
+            "save must report the netlist error: {:?}",
+            outcome.warnings
+        );
+        // `ok` is the successful write: the draft reached disk intact.
+        assert!(path.exists());
+        assert_eq!(
+            outcome.document["circuits"][0]["components"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "netlist errors are warnings, not dropped elements"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P1-17: a v12 named wire that falls back to plain copper is surfaced,
+    /// not silently discarded.
+    #[test]
+    fn tunnel_fallback_during_migration_is_a_notice() {
+        let json = r#"{
+            "format": "circuitsim-plus-plus", "version": 12, "name": "dangling",
+            "settings": { "clockHz": 1, "delayTable": "mips-r2000-2um-v1" },
+            "circuits": [{ "name": "main", "components": [
+                { "id": "c0", "type": "wiring.constant", "pos": [0, 0], "attrs": { "value": "1" } }
+            ], "wires": [
+                { "a": { "comp": "c0", "pin": "out" }, "b": { "free": [6, 1] },
+                  "points": [[3, 1], [6, 1]], "name": "DANGLING" }
+            ]}]
+        }"#;
+        let (doc, notices) = load_document_with_notices(json.as_bytes()).unwrap();
+        assert!(
+            notices.iter().any(|n| n.message.contains("DANGLING")),
+            "{notices:?}"
+        );
+        assert_eq!(doc.circuits[0].wires.len(), 1);
+        assert!(matches!(doc.circuits[0].wires[0].b, Endpoint::Free(_)));
+        // The editor reports the same fallback as a repair notice.
+        let (_doc, _original, editor_notices) = load_document_for_editor(json.as_bytes()).unwrap();
+        assert!(
+            editor_notices
+                .iter()
+                .any(|n| n.message.contains("DANGLING")),
+            "{editor_notices:?}"
+        );
+    }
+
+    /// P1-18: every serialization path canonicalises tunnel labels, so a
+    /// lower-case label cannot reach disk.
+    #[test]
+    fn lowercase_tunnel_label_saves_canonically_uppercase() {
+        let mut doc = sample_doc();
+        doc.circuits[0]
+            .components
+            .push(tunnel_component("tn0", "  bus  ", None));
+        let doc = doc.sealed();
+        assert!(to_canonical_json(&doc).contains("\"label\": \"BUS\""));
+
+        let dir = std::env::temp_dir().join(format!("csim-save-label-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.csx");
+        save_history_atomic(path.to_str().unwrap(), &serde_json::to_value(&doc).unwrap()).unwrap();
+        let saved = crate::history_file::open_document(&std::fs::read(&path).unwrap()).unwrap();
+        let tunnel = find_tunnel(&saved, "tn0");
+        assert_eq!(
+            tunnel.attrs.get("label"),
+            Some(&Json::String("BUS".to_string()))
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

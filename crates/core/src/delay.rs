@@ -692,9 +692,9 @@ impl SnapEv {
 #[derive(Debug, Clone)]
 struct CompData {
     class: Class,
-    /// Consumed input pins: (pin slot, net). For splitters: all pins.
+    /// Consumed input pins: (pin slot, net). For bidirectional parts: all pins.
     in_pins: Vec<(usize, NetId)>,
-    /// Driven pins: (pin slot, net). For splitters: all pins.
+    /// Driven pins: (pin slot, net). For bidirectional parts: all pins.
     out_pins: Vec<(usize, NetId)>,
     /// Pin slot of the component's `clk` pin, if it has one. Precomputed so a
     /// clock delivery reads it directly instead of scanning every pin's name.
@@ -997,10 +997,10 @@ pub struct CompPin {
 pub struct NetDump {
     /// Index into the engine's net list.
     pub net: usize,
-    /// The wire **name** (`Wire::name`, the old tool's tunnel) when this net carries
-    /// one — instance-qualified like the named registry (`"Opcode"`, `"c61/Opcode"`).
-    /// A name is a label, not a merging rule, so this is the first of possibly
-    /// several; the net can be found by any of them with `--label`.
+    /// A `wiring.tunnel.label` when this net carries one — instance-qualified like
+    /// the named registry (`"Opcode"`, `"c61/Opcode"`). A label is not a merging
+    /// rule, so this is the first of possibly several; the net can be found by any
+    /// of them with `--label`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub width: u32,
@@ -1409,7 +1409,11 @@ impl DelayEngine {
                         eng.pending_gen[c as usize] == 0
                             && matches!(
                                 eng.cdata[c as usize].class,
-                                Class::Comb | Class::Ram | Class::Rom
+                                Class::Comb
+                                    | Class::Splitter
+                                    | Class::Resistor
+                                    | Class::Ram
+                                    | Class::Rom
                             )
                     })
                     .collect();
@@ -3673,9 +3677,6 @@ impl DelayEngine {
                 continue;
             }
             let beh = &self.comps[c];
-            if beh.is_bidirectional() {
-                continue; // splitters/resistors consume nothing
-            }
             // Most components have no floating input at cycle close, so scan the views
             // first and only build the owned input list when there is a `Z` to substitute
             // or report. The old code cloned every input for every combinational part on
@@ -6576,7 +6577,7 @@ mod tests {
     }
 
     #[test]
-    fn resistor_pulls_a_floating_net_and_two_supplies_short() {
+    fn resistor_pulls_a_floating_net() {
         // A resistor from VCC to an otherwise-open net pulls that net high.
         let json = format!(
             r##"{{
@@ -6593,8 +6594,10 @@ mod tests {
         );
         let eng = engine(&json, 500);
         assert_eq!(eng.named_value("p"), Some(k(1, 1)), "resistor pulls high");
+    }
 
-        // VCC wired straight to GND is the canonical short: the net resolves X.
+    #[test]
+    fn vcc_wired_to_ground_is_a_short() {
         let short = format!(
             r##"{{
             "format": "circuitsim-plus-plus", "version": 3, "name": "t", {SETTINGS},
@@ -6612,6 +6615,57 @@ mod tests {
         assert!(
             eng.named_value("p").expect("probe").has_x(),
             "VCC + GND must contend"
+        );
+    }
+
+    #[test]
+    fn a_resistor_never_fights_drivers_on_either_side() {
+        // VCC and GND on opposite ends: the resistor drives nothing, so neither
+        // rail is contaminated and no false contention appears.
+        let json = format!(
+            r##"{{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t", {SETTINGS},
+            "circuits": [{{ "name": "main", "components": [
+                {{"id":"v","type":"wiring.power","pos":[0,0]}},
+                {{"id":"g","type":"wiring.ground","pos":[0,0]}},
+                {{"id":"r","type":"wiring.resistor","pos":[0,0]}},
+                {{"id":"pv","type":"wiring.probe","pos":[0,0],"name":"pv"}},
+                {{"id":"pg","type":"wiring.probe","pos":[0,0],"name":"pg"}}
+            ], "wires": [
+                {{"a":{{"comp":"v","pin":"out"}},"b":{{"comp":"r","pin":"a"}}}},
+                {{"a":{{"comp":"v","pin":"out"}},"b":{{"comp":"pv","pin":"in"}}}},
+                {{"a":{{"comp":"r","pin":"b"}},"b":{{"comp":"g","pin":"out"}}}},
+                {{"a":{{"comp":"g","pin":"out"}},"b":{{"comp":"pg","pin":"in"}}}}
+            ]}}]
+        }}"##
+        );
+        let eng = engine(&json, 500);
+        assert_eq!(eng.named_value("pv"), Some(k(1, 1)), "VCC stays high");
+        assert_eq!(eng.named_value("pg"), Some(k(1, 0)), "GND stays low");
+    }
+
+    #[test]
+    fn a_floating_resistor_still_wakes_the_downstream_gate() {
+        // If a bidirectional part never produced a first evaluation, its
+        // consumer waited on it forever and stayed at Z. The boot fixpoint must
+        // evaluate the resistor so the gate can report X (or halt when asked).
+        let json = format!(
+            r##"{{
+            "format": "circuitsim-plus-plus", "version": 3, "name": "t", {SETTINGS},
+            "circuits": [{{ "name": "main", "components": [
+                {{"id":"r","type":"wiring.resistor","pos":[0,0]}},
+                {{"id":"g","type":"gate.not","pos":[0,0]}},
+                {{"id":"p","type":"wiring.probe","pos":[0,0],"name":"p"}}
+            ], "wires": [
+                {{"a":{{"comp":"r","pin":"a"}},"b":{{"comp":"g","pin":"in"}}}},
+                {{"a":{{"comp":"g","pin":"out"}},"b":{{"comp":"p","pin":"in"}}}}
+            ]}}]
+        }}"##
+        );
+        let eng = engine(&json, 500);
+        assert!(
+            eng.named_value("p").expect("probe").has_x(),
+            "the gate must evaluate instead of staying Z"
         );
     }
 }

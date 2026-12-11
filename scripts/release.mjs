@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Local release driver — one machine per OS.
+// Optional LOCAL release fallback — one machine per OS.
 //
-// github.gatech.edu is GitHub Enterprise Server and this org has no Actions
-// runners, so CI cannot build or publish anything. Tauri desktop bundles are
-// also per-OS: a macOS .dmg needs Xcode, the Windows installer needs NSIS, the
-// Linux packages need webkit2gtk. No single machine can build all three, so
-// the three of you split it by OS and attach to one release.
+// The public GitHub mirror now builds and publishes all three bundles in CI;
+// `docs/releasing.md` is the primary procedure. This script remains for a
+// manual/offline release: Tauri desktop bundles are per-OS (macOS .dmg needs
+// Xcode, Windows NSIS, Linux webkit2gtk), so it helps split a fallback release
+// by machine.
 //
 // The release is created as a DRAFT. A draft is invisible to students and to
 // the in-app update nudge (which reads /releases/latest), so it only goes live

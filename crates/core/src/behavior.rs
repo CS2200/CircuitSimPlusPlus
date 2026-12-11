@@ -14,8 +14,8 @@
 //! `eval`/`rising_edge` take the component's **input** pins in
 //! pin-signature order (`components::pin_sigs` filtered to `dir == In`)
 //! and return **output** pin values in pin-signature order (`dir == Out`).
-//! The splitter is the exception — all its pins are bidirectional; see
-//! [`Behavior::eval_splitter`].
+//! Splitters and resistors are the exception — all their pins are
+//! bidirectional; see [`Behavior::eval_splitter`] / [`Behavior::eval_resistor`].
 //!
 //! ## The floating-consume rule (DESIGN.md §4.1)
 //!
@@ -30,12 +30,15 @@
 //! | mux | `sel` always; the selected data input (all of them if `sel` is X) |
 //! | demux / decoder | all inputs |
 //! | priority decoder | its input lines, while `en_in` is enabled; `en_in` **never** consumes, so an unconnected enable means enabled rather than a floating-read halt (DESIGN.md §6) |
+//! | transistor | `in` only while `gate` is a driven `1`; `gate` consumed conservatively |
 //! | arithmetic | all inputs |
 //! | register | `en` and `rst` always; `d` only when `en ≠ 0` and `rst ≠ 1`. `rst` is *also* read combinationally (level-sensitive reset, below) |
 //! | RAM | `addr` continuously (async read); `we`/`rst` at the edge (`din` only when `we ≠ 0`; a floating `rst` halts; reset clears to 0). `rst` is *also* level-sensitive (below) |
 //! | ROM | `addr` continuously |
 //! | pin / probe / LED / hex display | **nothing** — they *observe*; an idle bus displaying as `Z` is legal (§4.1) |
 //! | splitter | **nothing** — it is plumbing; `Z`/`X` flow through to the eventual consumer |
+//! | resistor | **nothing** — passive pull; a floating destination is driven, an active destination is left alone |
+//! | tunnel | **nothing** — its two pins are a zero-delay short |
 //!
 //! When a control input is X (mux select, buffer enable, register enable,
 //! RAM write-enable), behaviors consume *conservatively* —
@@ -1066,12 +1069,11 @@ impl Behavior {
     }
 
     /// Passive pull resolution (two-terminal resistor). `nets[i]` is what
-    /// *others* drive onto pin `i`'s net (all-`Z` = nothing). Each side copies
-    /// the other side's drive, but only when that side is actually driven, so a
-    /// floating wire is pulled to the supply/other net rather than the resistor
-    /// becoming a second writer on its own. Two driven sides simply merge like
-    /// any two drivers — a resistor between 1 and 0 is a short, which the
-    /// engine reports as `X`/contended.
+    /// *others* drive onto pin `i`'s net (all-`Z` = nothing). A side is driven
+    /// by the resistor only when that destination side is otherwise floating;
+    /// it copies the other side's value there. A side with a real driver is left
+    /// alone, so a pull resistor never fights an active source and never poisons
+    /// a shared supply rail. With both sides driven, the resistor drives nothing.
     pub fn eval_resistor<T: AsRef<Value>>(&self, nets: &[T]) -> Vec<Value> {
         let BehaviorKind::Resistor { bitsize } = &self.kind else {
             panic!("eval_resistor on non-resistor (engine bug)");
@@ -1079,15 +1081,15 @@ impl Behavior {
         debug_assert_eq!(nets.len(), 2, "resistor pin count");
         let a = nets[0].as_ref();
         let b = nets[1].as_ref();
-        let a_drive = if b.is_fully_z() {
-            Value::z(*bitsize)
-        } else {
+        let a_drive = if a.is_fully_z() {
             *b
-        };
-        let b_drive = if a.is_fully_z() {
-            Value::z(*bitsize)
         } else {
+            Value::z(*bitsize)
+        };
+        let b_drive = if b.is_fully_z() {
             *a
+        } else {
+            Value::z(*bitsize)
         };
         vec![a_drive, b_drive]
     }
@@ -2160,9 +2162,11 @@ mod tests {
             r.eval_resistor(&[Value::z(1), Value::z(1)]),
             vec![Value::z(1), Value::z(1)]
         );
-        // Both driven differently → each passes the other's drive (the merge
-        // then reports the short as X/contended).
-        assert_eq!(r.eval_resistor(&[k(1, 0), k(1, 1)]), vec![k(1, 1), k(1, 0)]);
+        // Both sides already driven → the resistor does not fight either one.
+        assert_eq!(
+            r.eval_resistor(&[k(1, 0), k(1, 1)]),
+            vec![Value::z(1), Value::z(1)]
+        );
     }
 
     #[test]

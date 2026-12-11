@@ -11,7 +11,8 @@
 //! 4. Per wire: endpoint comp refs resolve; pin names resolve (subcircuit
 //!    pins resolve against the referenced circuit's named `wiring.pin`s);
 //!    join refs resolve (target wire exists, not the wire itself, segment
-//!    in range); at least one endpoint is a pin.
+//!    in range). A join–join wire is a valid bridge between two parent wire
+//!    nodes; free ends are also valid open stops.
 //! 5. Subcircuit hierarchy acyclic and within the nesting depth cap
 //!    (§11).
 //!
@@ -250,14 +251,12 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                 wire_idx: Some(WireIdx(widx as u32)),
             });
         }
-        // A wire must land on SOMETHING at at least one end: a pin or a free
-        // (dangling) stop. Two junctions would be a wire that connects nothing.
-        let mut anchored_endpoints = 0;
+        // A join–join wire is a bridge between two parent wire nodes; both
+        // nodes exist in the netlist, so no pin/free anchor is required.
         for endpoint in [&wire.a, &wire.b] {
             if endpoint.as_free().is_some() {
-                anchored_endpoints += 1;
+                // An open stop is valid and contributes no node.
             } else if let Some((comp_id, pin)) = endpoint.as_pin() {
-                anchored_endpoints += 1;
                 match by_id.get(comp_id) {
                     None => errors.push(LoadError {
                         kind: LoadErrorKind::UnresolvedPin,
@@ -319,18 +318,6 @@ fn validate_circuit(doc: &Document, circuit: &super::Circuit, errors: &mut Vec<L
                     });
                 }
             }
-        }
-        if anchored_endpoints == 0 {
-            errors.push(LoadError {
-                kind: LoadErrorKind::UnresolvedJoin,
-                message: format!(
-                    "wire {widx} has no pin or free endpoint \
-                     (at least one endpoint must be a pin or a free end)"
-                ),
-                circuit: cname.clone(),
-                comp_id: None,
-                wire_idx: Some(WireIdx(widx as u32)),
-            });
         }
     }
 }
@@ -658,10 +645,14 @@ mod tests {
             {"a":{"comp":"c0","pin":"out"},"b":{"comp":"c1","pin":"in"}},
             {"a":{"comp":"c0","pin":"out"},"b":{"join":{"wire":1,"segment":0}}}
         ]}"#;
-        // Loading salvages a self-join (older editor could write one) to a
-        // free end instead of locking the student out of the file.
-        assert!(check(&header(circuit)).is_empty());
-        let doc = super::super::load_document(header(circuit).as_bytes()).unwrap();
+        // The strict loader reports a self-join as malformed — a submission is
+        // never silently repaired. The editor's salvage path is separate.
+        let errors = check(&header(circuit));
+        assert_eq!(kinds(&errors), vec![LoadErrorKind::UnresolvedJoin]);
+        assert!(errors[0].message.contains("loops back onto itself"));
+        let (doc, repaired) = super::super::load_document_with_repair(header(circuit).as_bytes())
+            .expect("the repair path salvages a self-join");
+        assert!(repaired);
         assert!(matches!(
             doc.circuits[0].wires[1].b,
             crate::format::Endpoint::Free(_)
@@ -697,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_with_two_join_endpoints() {
+    fn wire_with_two_join_endpoints_is_a_valid_bridge() {
         let circuit = r#"{"name":"main","components":[
             {"id":"c0","type":"wiring.clock","pos":[0,0]},
             {"id":"c1","type":"wiring.probe","pos":[5,0]},
@@ -707,9 +698,7 @@ mod tests {
             {"a":{"comp":"c0","pin":"out"},"b":{"comp":"c2","pin":"in"}},
             {"a":{"join":{"wire":0,"segment":0}},"b":{"join":{"wire":1,"segment":0}}}
         ]}"#;
-        let errors = check(&header(circuit));
-        assert_eq!(kinds(&errors), vec![LoadErrorKind::UnresolvedJoin]);
-        assert!(errors[0].message.contains("no pin or free endpoint"));
+        assert_eq!(check(&header(circuit)), Vec::new());
     }
 
     #[test]

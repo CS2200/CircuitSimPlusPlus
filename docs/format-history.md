@@ -171,8 +171,12 @@ document:
     varint wire_count
     wire:
       endpoint a, endpoint b, points, flags,
-      optional name, optional midpoints, flip
+      optional legacy name (v12 only), optional midpoints, flip
 ```
+
+`wire.name` is a **v12-legacy** field: old payloads may contain it so their
+history can still be decoded, but v13 writers never emit it (labels live on
+`wiring.tunnel` ports instead).
 
 `rotation`: `0=N, 1=E, 2=S, 3=W`. Coordinates use an integer fast path
 (`tag 0` + zigzag) or `tag 1` + f64. Endpoints: `0=pin`,

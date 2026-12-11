@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixture generator for the course-scale .csx fixtures (BACKEND.md B11).
 
-Emits JSON in format v4 (docs/format-v2.md). The fixtures are committed; this
+Emits JSON in the current format v13 (docs/format-v2.md). The fixtures are committed; this
 generator is how they were made, and how to regenerate after a format, pin or
 delay-table change:
 

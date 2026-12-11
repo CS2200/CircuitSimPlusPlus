@@ -1,10 +1,10 @@
 # History file — remaining implementation plan
 
-> **Status: implemented on `history-file-prototype`.** The wire specification is
-> [`format-history.md`](format-history.md). The live `.csx` is now the binary
+> **Status: merged and shipped in 0.6.0.** The wire specification is
+> [`format-history.md`](format-history.md). The live `.csx` is the binary
 > container: save/open/autosave, in-file history, verify, recovery, compaction,
-> JSON import and the CLI are wired. Master is not merged until the manual
-> Windows/macOS gates and the release checklist below pass.
+> JSON import and the CLI are wired. The manual platform/release checks below
+> remain the rollout checklist.
 >
 > Research and measurements: [`history-file-prototype.md`](history-file-prototype.md).
 

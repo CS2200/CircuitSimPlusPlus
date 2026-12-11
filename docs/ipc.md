@@ -1,6 +1,6 @@
 # IPC Contract — `csim-core` ↔ Tauri shell ↔ React frontend
 
-**Status:** Implemented through **v1.8** (v1.1 human-ratified 2026-10-06; v1.2 signed off
+**Status:** Implemented through **v1.9** (v1.1 human-ratified 2026-10-06; v1.2 signed off
 2026-10-18; later changelog entries are marked proposed where they still need sign-off).
 Normative. Mirrors `docs/tasks/README.md` §3; implemented in Rust by `crates/core/src/api.rs`
 and in TypeScript by `frontend/src/ipc/types.ts`. Changes require human sign-off and a
@@ -16,7 +16,10 @@ cycle 0, or when history is unavailable, it is a harmless no-op that still repor
 rewound state includes memory contents, register/queue state, in-flight propagation, and installed
 watches. Humane default: `Back` / `Ctrl+Shift+J`, pausing first. Rust: `Sim::step_back`.
 
-**Changelog v1.7 → v1.8 (proposed 2026-12-07, needs sign-off):** `timing_update.paths` replaces `timing_update.top_paths`. Each entry
+**Changelog v1.7 → v1.8 (proposed 2026-12-07, needs sign-off):** `LoadResult.pin_map` adds one
+entry per pin (`{ net, instance, circuit, comp_id, pin }`), including open pins that no wire
+touches, so the canvas can preview every terminal's live value; `LoadResult.warnings` carries
+non-fatal migration/digest notices. `timing_update.paths` replaces `timing_update.top_paths`. Each entry
 is one whole observed critical path `{ delay_ns, segments: TimingPath[] }`, longest settle first.
 `TimingPath` is unchanged, but it is now a per-circuit **run** inside a path: a path that crosses
 a subcircuit boundary still arrives as consecutive runs, and the wrapper keeps their boundaries
@@ -99,7 +102,9 @@ A bus value is `{ "v": "1fa3", "x": "0000", "z": "0000" }` — hex masks, MSB-fi
 | `sim_set_watch`            | `{ watch: Watch[] }`                                   | install stop conditions (**v1.6**); an empty array clears them                                                                                                                                                                                                                                                                       |
 | `resume`                   | `{ path: string }`                                     | —                                                                                                                                                                                                                                                                                                                                    |
 
-`LoadResult` = `{ ok, errors: LoadError[], net_map: NetMapEntry[], pin_map: PinMapEntry[], named: NamedComponent[] }`.
+`LoadResult` = `{ ok, errors: LoadError[], warnings: LoadError[], net_map: NetMapEntry[], pin_map: PinMapEntry[], named: NamedComponent[] }`.
+`warnings` carries non-fatal notices from a successful load (tunnel migration fallback,
+digest mismatch); it is empty on failure.
 `PinMapEntry` = `{ net, instance, circuit, comp_id, pin }` — **v1.8:** every pin's net, including
 open pins that no wire touches, so the canvas can preview a live value before the pin is wired.
 `comp_id` is the document-order index within `circuit`, and `instance` uses the same path as

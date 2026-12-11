@@ -1,10 +1,10 @@
 # History-in-one-file — prototype and profiling
 
-> **Status: research prototype, not wired into the app.** The production file
-> format and IPC are unchanged. This document records the experiment behind
-> `frontend/src/model/historyFile.ts`, `historyScenarios.ts`, and the
-> `profile:history` suite. The implementation roadmap is
-> [`history-file-plan.md`](history-file-plan.md).
+> **Status: historical research measurements; the container shipped.** This
+> document records the experiment behind the binary history container and the
+> `profile:history` suite. The live format is specified in
+> [`format-history.md`](format-history.md) and shipped in 0.6.0; the remaining
+> rollout plan is [`history-file-plan.md`](history-file-plan.md).
 
 ## TL;DR
 

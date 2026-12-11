@@ -65,14 +65,17 @@ recorded with each item so implementation does not need to re-litigate them.
 
 ### 4.2 Hovering a flashing warning explains it
 
-- [x] **Hover diagnostics for warnings.** Done: `warningAt` resolves mismatch, dangling
-  pin, and open wire end; the hover card explains the one under the pointer.
+- [x] **Hover diagnostics for warnings.** Done: `warningAt` resolves width mismatch
+  and dangling pins; the hover card explains the one under the pointer. A plain
+  free wire end is deliberately not a warning (it may be an intentional floating
+  stub), so it keeps only its X marker. Tunnel disconnection remains a warning.
   - Today: hover deliberately ignores plain wires (`frontend/src/editor/tools.ts:1009-1020`);
     pins show only a name/width and components only a truncated readout
     (`frontend/src/editor/docScene.ts:2496-2535`).
-  - Wanted: hovering a flashing wire, a dangling pin, a free wire end, or a component with
-    dangling pins shows the error/potential error. Keep the card readable while the item blinks
-    (pause the blink on hover or draw a steady hover outline).
+  - Wanted: hovering a flashing wire, a dangling pin, or a component with dangling pins shows
+    the error/potential error. Keep the card readable while the item blinks (pause the blink on
+    hover or draw a steady hover outline). A free wire end is no longer a warning: floating
+    stubs are supported and deliberate.
   - Acceptance: every blinking warning has a hover explanation, including with the animation
     preference off.
 

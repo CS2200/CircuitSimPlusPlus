@@ -39,7 +39,7 @@ csim nets file.csx [--pin id.pin] [--comp id] [--label name] [--cycles N] [--com
 - `nets` — a **conversion-debugging aid**, not part of grading: dump the engine's own view
   of the nets — id, width, resolved value, and the pins it merged as drivers and sinks.
   `--pin id.pin` narrows to one net, `--comp id` dumps one component's class/pins/views, and
-  `--label name` finds the net a named wire sits on (how a bus is identified); `--compat`
+  `--label name` finds the net a `wiring.tunnel` label sits on (how a bus is identified); `--compat`
   applies the CE floating-`Z` rules.
 
 ## 2. Exit codes (§8.2)
@@ -67,7 +67,7 @@ Every simulation-derived field is bit-identical across runs and machines (§4.6)
 | field                            | meaning                                                                                                                                             |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cycles`                         | rising edges executed                                                                                                                               |
-| `halt_reason`                    | `"completed" \| "cycle-limit" \| "oscillation" \| "floating-read" \| "contention" \| "breakpoint" \| "error" \| "timeout" \| "resource-limit" \| "malformed-file" | "stop"` — `"breakpoint"` only with `pause_on_breakpoints`, since a graded run ignores them by default (§1) |
+| `halt_reason`                    | `"completed" \| "cycle-limit" \| "oscillation" \| "floating-read" \| "contention" \| "breakpoint" \| "error" \| "timeout" \| "resource-limit" \| "malformed-file" \| "stop"` — `"breakpoint"` only with `pause_on_breakpoints`, since a graded run ignores them by default (§1) |
 | `halt_details`                   | `comp <id> pin "<pin>": <message>` when attributable (root-sheet document-order id; see `docs/ipc.md` §3's `sim_halted`), else a plain message      |
 | `t_obs`                          | the derived period, ns: the max rise-to-rise interval (`docs/derived-clock.md` §3)                                                                                                              |
 | `est_time`                       | `cycles × t_obs`, saturating                                                                                                                        |

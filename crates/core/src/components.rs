@@ -225,7 +225,9 @@ pub enum CompKind {
         bitsize: u32,
     },
     /// Passive pull resistor (`wiring.resistor`): a two-terminal part that
-    /// copies one side's value to the other only when that side is floating.
+    /// copies one side's value to the other only when the destination side is
+    /// floating. It never fights an active driver; both sides driven means the
+    /// resistor drives nothing.
     Resistor {
         /// Width in bits.
         bitsize: u32,

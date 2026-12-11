@@ -61,10 +61,10 @@ enum Cmd {
         /// Dump this root-circuit component instead: its class, pins, and views.
         #[arg(long)]
         comp: Option<String>,
-        /// Restrict to the nets carrying this labelled wire (`Wire::name`, the new
-        /// tool's tunnel) — an exact name, or a suffix within an instance. This is how
-        /// a *bus* is identified: `--label Opcode` finds the net a register named
-        /// `Opcode` would sit on, without knowing its id.
+        /// Restrict to the nets carrying this `wiring.tunnel.label` — an exact
+        /// name, or a suffix within an instance. This is how a *bus* is identified:
+        /// `--label Opcode` finds the net that tunnel label sits on, without
+        /// knowing its id.
         #[arg(long)]
         label: Option<String>,
         /// Run this many cycles before dumping (default 1).
@@ -306,7 +306,10 @@ fn parse_duration(text: &str) -> Result<Duration, String> {
     let n: u64 = num
         .parse()
         .map_err(|_| format!("bad timeout '{text}' (e.g. 60s, 500ms, 2m)"))?;
-    Ok(Duration::from_millis(n * mult))
+    let millis = n
+        .checked_mul(mult)
+        .ok_or_else(|| format!("timeout '{text}' is too large"))?;
+    Ok(Duration::from_millis(millis))
 }
 
 /// §11 sandbox: `path` must stay under `root` unless relaxed.
@@ -376,7 +379,10 @@ fn run_config(args: &RunArgs) -> Result<GradeConfig, String> {
         cfg.limits.timeout = Some(parse_duration(t)?);
     }
     if let Some(mb) = args.rss_cap_mb {
-        cfg.limits.rss_cap_bytes = Some(mb * 1024 * 1024);
+        let bytes = mb
+            .checked_mul(1024 * 1024)
+            .ok_or_else(|| format!("--rss-cap-mb {mb} is too large"))?;
+        cfg.limits.rss_cap_bytes = Some(bytes);
     }
     for l in &args.load {
         let (name, file) = l
@@ -606,29 +612,30 @@ fn resume(snapshot_path: &Path, cycles: u64, json_out: Option<&Path>) -> ExitCod
         eprintln!("csim: not a csim-snapshot v3 file");
         return ExitCode::from(exit::MALFORMED_FILE);
     }
-    let mut circuit = file["circuit"].clone();
-    // Snapshots from before custom wire colours were retired may still embed
-    // the old field; drop it before the strict document decode.
-    csim_core::format::retire_wire_colors(&mut circuit);
-    let doc: Document = match serde_json::from_value(circuit) {
-        Ok(d) => d,
+    let circuit = file["circuit"].clone();
+    // The embedded circuit is untrusted input and may come from an older
+    // snapshot: run it through the same load/migration pipeline as every other
+    // document, so retired fields, old versions and tunnel migrations all
+    // apply here too (and validation happens on the migrated form).
+    let circuit_bytes = match serde_json::to_vec(&circuit) {
+        Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("csim: bad embedded circuit: {e}");
             return ExitCode::from(exit::MALFORMED_FILE);
         }
     };
-    // F2: the embedded circuit is untrusted input — run FULL validation
-    // before anything is built from it (never panic on load, §11).
-    {
-        let errors = csim_core::format::validate::validate(&doc);
-        if !errors.is_empty() {
+    // F2: run FULL validation before anything is built from it (never panic on
+    // load, §11).
+    let doc = match format::load_document(&circuit_bytes) {
+        Ok(doc) => doc,
+        Err(errors) => {
             eprintln!(
                 "csim: embedded circuit is invalid: {}",
                 serde_json::to_string(&errors).expect("serializes")
             );
             return ExitCode::from(exit::MALFORMED_FILE);
         }
-    }
+    };
     let state = serde_json::to_string(&file["state"]).expect("state serializes");
     let nl = match csim_core::netlist::build(&doc) {
         Ok(nl) => nl,
@@ -760,15 +767,18 @@ fn history(cmd: &HistoryCmd) -> ExitCode {
                 Err(error) => return bad(error),
             };
             let report = image.verify();
-            let seal = key_file.as_ref().and_then(|key_file| {
-                std::fs::read(key_file).ok().map(|key| {
-                    csim_core::history_file::verify_seal(
-                        &std::fs::read(file).unwrap_or_default(),
-                        &key,
-                    )
-                    .unwrap_or(false)
-                })
-            });
+            let seal = match key_file {
+                Some(key_file) => {
+                    let key = match std::fs::read(key_file) {
+                        Ok(key) => key,
+                        Err(error) => {
+                            return bad(format!("{}: {error}", key_file.display()));
+                        }
+                    };
+                    Some(csim_core::history_file::verify_seal(image.bytes(), &key).unwrap_or(false))
+                }
+                None => None,
+            };
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
@@ -853,6 +863,15 @@ fn history(cmd: &HistoryCmd) -> ExitCode {
                 Ok(bytes) => bytes,
                 Err(error) => return bad(error),
             };
+            // A history container is already the target format. Running it
+            // through the JSON importer would decode it as "JSON" and record a
+            // bogus Migration event; reject it clearly instead.
+            if csim_core::history_file::is_history_container(&bytes) {
+                return bad(format!(
+                    "{} is already a binary history container, not a JSON .csx; nothing to import",
+                    file.display()
+                ));
+            }
             let at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
@@ -1429,6 +1448,74 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// P1-19: an old embedded circuit is migrated by the normal load pipeline,
+    /// not deserialized directly (which used to reject any non-current version).
+    #[test]
+    fn resume_migrates_an_old_embedded_circuit() {
+        let dir = counter_dir("resume-old");
+        let snap = dir.join("state.json");
+        assert_eq!(
+            snapshot(&dir.join("counter.csx"), &snap, 1),
+            ExitCode::SUCCESS
+        );
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&snap).unwrap()).unwrap();
+        v["circuit"]["version"] = serde_json::json!(3);
+        std::fs::write(&snap, serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(
+            resume(&snap, 1, None),
+            ExitCode::SUCCESS,
+            "the old embedded version is migrated"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P1-20: importing a file that is already a history container must be a
+    /// clear error, not a second container carrying a bogus JSON migration.
+    #[test]
+    fn history_import_json_rejects_a_history_container() {
+        let dir = counter_dir("import-container");
+        let doc = format::load_document(&std::fs::read(dir.join("counter.csx")).unwrap()).unwrap();
+        let container = dir.join("container.csx");
+        format::save_history_atomic(
+            container.to_str().unwrap(),
+            &serde_json::to_value(&doc).unwrap(),
+        )
+        .unwrap();
+        assert!(csim_core::history_file::is_history_container(
+            &std::fs::read(&container).unwrap()
+        ));
+
+        let out = dir.join("imported.csx");
+        let cmd = HistoryCmd::ImportJson {
+            file: container,
+            out: out.clone(),
+        };
+        assert_eq!(history(&cmd), ExitCode::from(exit::MALFORMED_FILE));
+        assert!(!out.exists(), "no bogus container was written");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A key file that cannot be read is a verify failure, not a silent
+    /// "unsealed" result.
+    #[test]
+    fn history_verify_reports_an_unreadable_key_file() {
+        let dir = counter_dir("verify-key");
+        let doc = format::load_document(&std::fs::read(dir.join("counter.csx")).unwrap()).unwrap();
+        let container = dir.join("container.csx");
+        format::save_history_atomic(
+            container.to_str().unwrap(),
+            &serde_json::to_value(&doc).unwrap(),
+        )
+        .unwrap();
+        let cmd = HistoryCmd::Verify {
+            file: container,
+            key_file: Some(dir.join("missing.key")),
+        };
+        assert_eq!(history(&cmd), ExitCode::from(exit::MALFORMED_FILE));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn snapshot_resume_roundtrip() {
         let dir = counter_dir("snap");
@@ -1522,5 +1609,18 @@ mod tests {
         assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
         assert_eq!(parse_duration("45"), Ok(Duration::from_secs(45)));
         assert!(parse_duration("soon").is_err());
+        assert!(
+            parse_duration("18446744073709551615s").is_err(),
+            "an overflowing timeout is rejected, not wrapped"
+        );
+    }
+
+    #[test]
+    fn rss_cap_overflow_is_rejected() {
+        let args = run_args(
+            Path::new("c.csx"),
+            &["--rss-cap-mb", "18446744073709551615", "--cycles", "1"],
+        );
+        assert!(run_config(&args).is_err());
     }
 }

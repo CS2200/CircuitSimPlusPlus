@@ -10,7 +10,7 @@ Implements the LC-2200 subset (DESIGN-adjacent, 32-bit, word-addressed,
     2 addi rd = rs + imm       6 halt (PC holds, writes stop)
     3 lw   rd = mem[rs+imm]
 
-Writes format v4 JSON plus the program image:
+Writes current-format (v13) JSON plus the program image:
 
     python3 tests/gen/gen_cpus.py            # rewrite tests/fixtures/
     python3 tests/gen/gen_cpus.py --out DIR  # write somewhere else

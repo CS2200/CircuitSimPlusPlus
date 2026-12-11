@@ -273,6 +273,10 @@ impl VerifyReport {
     }
 }
 
+/// Unknown per-block extension objects, keyed by source block index. Compaction
+/// carries these forward; `HistoryBlock` has no extension slot of its own.
+type BlockExts = Vec<(usize, Map<String, Json>)>;
+
 /// An open history file. Opening reads the header, footer, index and current
 /// snapshot only; history blocks are decoded on first use.
 #[derive(Debug, Clone)]
@@ -423,7 +427,8 @@ impl HistoryFile {
             )));
         }
 
-        let recovered_data = if let Some((footer, valid_len)) = find_footer(bytes) {
+        let (recovered_data, footer_missing) = if let Some((footer, valid_len)) = find_footer(bytes)
+        {
             if footer.container_version != container
                 || footer.payload_version != header.payload_version
             {
@@ -468,21 +473,28 @@ impl HistoryFile {
                     "history has too many states/blocks".into(),
                 ));
             }
-            RecoveredData {
-                index,
-                snapshot: footer.snapshot,
-                snapshot_state: footer.snapshot_state as usize,
-                state_count: footer.state_count as usize,
-                head: footer.head as usize,
-                chain_head: footer.hash,
-                history_root: footer.history_root,
-                seal: (footer.seal_algo == 1).then_some(footer.seal),
-                last_index_offset: footer.index.offset,
-                valid_len,
-                recovered: valid_len < bytes.len() as u64,
-            }
+            (
+                RecoveredData {
+                    index,
+                    snapshot: footer.snapshot,
+                    snapshot_state: footer.snapshot_state as usize,
+                    state_count: footer.state_count as usize,
+                    head: footer.head as usize,
+                    chain_head: footer.hash,
+                    history_root: footer.history_root,
+                    seal: (footer.seal_algo == 1).then_some(footer.seal),
+                    last_index_offset: footer.index.offset,
+                    valid_len,
+                    recovered: valid_len < bytes.len() as u64,
+                    head_document: None,
+                },
+                false,
+            )
         } else {
-            recover_without_footer(bytes, &header, dict.as_deref())?
+            (
+                recover_without_footer(bytes, &header, dict.as_deref())?,
+                true,
+            )
         };
         let snapshot_frame =
             read_frame_at_with_dict(bytes, recovered_data.snapshot.offset, dict.as_deref())?;
@@ -504,11 +516,11 @@ impl HistoryFile {
                 snapshot_frame.payload_version
             )));
         }
-        let document = decode_document_payload(&snapshot_frame.payload)?;
+        let snapshot_bytes = decode_document_payload(&snapshot_frame.payload)?;
         let RecoveredData {
             index,
-            snapshot: snapshot_ref,
-            snapshot_state,
+            snapshot: recovered_snapshot_ref,
+            snapshot_state: recovered_snapshot_state,
             state_count,
             head,
             chain_head,
@@ -517,13 +529,38 @@ impl HistoryFile {
             last_index_offset,
             valid_len,
             recovered,
+            head_document,
         } = recovered_data;
+        if footer_missing && head_document.is_none() {
+            return Err(HistoryError::Format(
+                "recovered history head cannot be reconstructed; repair from the snapshot".into(),
+            ));
+        }
+        // A footerless recovery has no state id for the SNAPSHOT, so use the
+        // document reconstructed from the journal. The synthetic snapshot has
+        // no frame yet; a zero ref makes the next flush write a fresh one
+        // instead of reusing a frame that represents a different state.
+        let (document, snapshot_document, snapshot_state, snapshot_ref) =
+            if let Some(head_document) = head_document {
+                (
+                    head_document.clone(),
+                    head_document,
+                    head,
+                    FrameRef::default(),
+                )
+            } else {
+                (
+                    snapshot_bytes.clone(),
+                    snapshot_bytes,
+                    recovered_snapshot_state,
+                    recovered_snapshot_ref,
+                )
+            };
         let last_index_block_count = index.blocks.len();
         let last_index_keyframe_count = index.keyframes.len();
         let mut source = bytes.to_vec();
         source.truncate(valid_len as usize);
         let created_at_ms = header.created_at_ms;
-        let snapshot_document = document.clone();
         let mut file = Self {
             header,
             document,
@@ -566,7 +603,7 @@ impl HistoryFile {
 
     /// Open a file from disk.
     pub fn open_path(path: &Path) -> Result<Self, HistoryError> {
-        let bytes = std::fs::read(path)?;
+        let bytes = read_file_limited(path, MAX_FILE_BYTES)?;
         Self::open(&bytes)
     }
 
@@ -751,28 +788,43 @@ impl HistoryFile {
     }
 
     fn load_journal(&self) -> Result<HistoryJournal, HistoryError> {
+        self.load_journal_with_exts().map(|(journal, _)| journal)
+    }
+
+    /// Load the journal plus the on-disk extension objects for each source
+    /// block. `HistoryJournal` has no per-block extension slot, so compaction
+    /// uses this side channel to carry unknown `ext` keys forward instead of
+    /// dropping them (docs/format-history.md §4.4).
+    fn load_journal_with_exts(&self) -> Result<(HistoryJournal, BlockExts), HistoryError> {
         // Pending data belongs to a not-yet-written file or an unsaved tail;
         // include it so callers see the live journal.
         let mut base: Option<Document> = None;
         let mut states: Vec<HistoryState> = Vec::new();
         let mut events: Vec<HistoryEvent> = Vec::new();
+        let mut block_exts: Vec<(usize, Map<String, Json>)> = Vec::new();
         for block_ref in &self.index.blocks {
             let bytes = self.read_block_frame(block_ref.frame, Some(block_ref.hash))?;
-            let block = decode_history_block(&bytes)?;
-            if block.first_state != states.len() {
+            let HistoryBlock {
+                first_state,
+                base: block_base,
+                states: block_states,
+                events: block_events,
+                ext,
+            } = decode_history_block(&bytes)?;
+            if first_state != states.len() {
                 return Err(HistoryError::Format(format!(
-                    "history block starts at {} but {} states are loaded",
-                    block.first_state,
+                    "history block starts at {first_state} but {} states are loaded",
                     states.len()
                 )));
             }
             if base.is_none() {
-                if let Some(document) = block.base {
-                    base = Some(document);
-                }
+                base = block_base;
             }
-            states.extend(block.states);
-            events.extend(block.events);
+            if let Some(ext) = ext {
+                block_exts.push((first_state, ext));
+            }
+            states.extend(block_states);
+            events.extend(block_events);
         }
         for state in &self.pending_states {
             if state.id != states.len() {
@@ -819,14 +871,17 @@ impl HistoryFile {
                 states.len()
             )));
         }
-        Ok(HistoryJournal {
-            base,
-            states,
-            events,
-            head: self.head,
-            keyframes: Some(keyframes),
-            metadata: self.index.metadata.clone(),
-        })
+        Ok((
+            HistoryJournal {
+                base,
+                states,
+                events,
+                head: self.head,
+                keyframes: Some(keyframes),
+                metadata: self.index.metadata.clone(),
+            },
+            block_exts,
+        ))
     }
 
     /// Reconstruct a state (uses the current snapshot for the head).
@@ -1146,13 +1201,18 @@ impl HistoryFile {
     /// Rewrite the whole file from the live journal (compaction). The caller
     /// must write a backup first.
     pub fn rewrite_bytes(&mut self) -> Result<Vec<u8>, HistoryError> {
-        let journal = self.load_journal()?;
+        let (journal, mut source_exts) = self.load_journal_with_exts()?;
         if journal.states.len() != self.state_count {
             return Err(HistoryError::Format(
                 "cannot rewrite a journal with a mismatched state count".into(),
             ));
         }
-        let continuation = !self.source.is_empty() || self.header.generation > 1;
+        source_exts.sort_by_key(|(first_state, _)| *first_state);
+        let mut ext_cursor = 0usize;
+        // A repaired generation-1 file has no source bytes yet but must still
+        // link its new chain to the salvaged old head.
+        let continuation =
+            !self.source.is_empty() || self.header.generation > 1 || self.chain_head != ZERO_HASH;
         if continuation {
             self.header.chain_seed = self.chain_head;
             self.header.generation = self.header.generation.saturating_add(1);
@@ -1171,6 +1231,7 @@ impl HistoryFile {
             let end = (cursor + block_size).min(journal.states.len());
             let states = journal.states[cursor..end].to_vec();
             let last_state = states.last().map(|s| s.id).unwrap_or(0);
+            let first_state = states[0].id;
             let previous_last = cursor.checked_sub(1).map(|i| journal.states[i].id);
             let events: Vec<HistoryEvent> = journal.events[event_at..]
                 .iter()
@@ -1181,8 +1242,12 @@ impl HistoryFile {
                 .cloned()
                 .collect();
             event_at += events.len();
+            // Carry forward unknown extensions from every source block whose
+            // first state falls inside this new block. Compaction may change
+            // block boundaries, so merging at least keeps the keys alive.
+            let ext = merge_block_exts(&source_exts, &mut ext_cursor, first_state, last_state);
             let block = HistoryBlock {
-                first_state: states[0].id,
+                first_state,
                 base: if first {
                     Some(journal.base.clone())
                 } else {
@@ -1190,7 +1255,7 @@ impl HistoryFile {
                 },
                 states,
                 events,
-                ext: None,
+                ext,
             };
             let payload = encode_history_block(&block)?;
             encoded_blocks.push((block, payload));
@@ -1198,41 +1263,29 @@ impl HistoryFile {
             cursor = end;
         }
         if event_at < journal.events.len() {
+            let ext = merge_block_exts(
+                &source_exts,
+                &mut ext_cursor,
+                journal.states.len(),
+                usize::MAX,
+            );
             let block = HistoryBlock {
                 first_state: journal.states.len(),
                 base: None,
                 states: Vec::new(),
                 events: journal.events[event_at..].to_vec(),
-                ext: None,
+                ext,
             };
             let payload = encode_history_block(&block)?;
             encoded_blocks.push((block, payload));
         }
 
-        let mut stored_keyframes = journal.keyframes.clone().unwrap_or_default();
-        stored_keyframes.sort_by_key(|k| k.state);
-        let min_gap = self.options.block_states.max(64);
-        let mut last_kept: Option<usize> = None;
-        let mut kept: Vec<HistoryKeyframe> = Vec::new();
-        for keyframe in stored_keyframes {
-            if keyframe.state >= journal.states.len() {
-                continue;
-            }
-            if last_kept.is_none_or(|last| keyframe.state.saturating_sub(last) >= min_gap) {
-                last_kept = Some(keyframe.state);
-                kept.push(keyframe);
-            }
-        }
-        if kept.len() > 4096 {
-            let step = kept.len() / 4096 + 1;
-            let mut thinned = Vec::new();
-            for (i, frame) in kept.into_iter().enumerate() {
-                if i % step == 0 {
-                    thinned.push(frame);
-                }
-            }
-            kept = thinned;
-        }
+        // Compaction preserves every keyframe (docs/format-history.md §6). It
+        // only drops entries that point outside the journal and duplicates.
+        let mut kept: Vec<HistoryKeyframe> = journal.keyframes.clone().unwrap_or_default();
+        kept.retain(|keyframe| keyframe.state < journal.states.len());
+        kept.sort_by_key(|k| k.state);
+        kept.dedup_by_key(|k| k.state);
         let mut encoded_keyframes: Vec<(usize, Vec<u8>)> = Vec::new();
         for keyframe in kept {
             encoded_keyframes.push((keyframe.state, encode_document_payload(&keyframe.document)?));
@@ -1628,6 +1681,30 @@ fn block_root(blocks: &[BlockRef]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Merge the extension objects of source blocks whose first state lies in
+/// `[from, to]` into the new block covering that range. Later keys win on a
+/// collision; unknown keys therefore survive compaction even when the block
+/// boundaries changed.
+fn merge_block_exts(
+    source_exts: &[(usize, Map<String, Json>)],
+    cursor: &mut usize,
+    from: usize,
+    to: usize,
+) -> Option<Map<String, Json>> {
+    let mut merged: Option<Map<String, Json>> = None;
+    while *cursor < source_exts.len() && source_exts[*cursor].0 <= to {
+        let (first_state, ext) = &source_exts[*cursor];
+        if *first_state >= from {
+            let target = merged.get_or_insert_with(Map::new);
+            for (key, value) in ext {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        *cursor += 1;
+    }
+    merged
+}
+
 fn train_dictionary(samples: &[Vec<u8>]) -> Result<Option<Vec<u8>>, HistoryError> {
     let total: usize = samples.iter().map(Vec::len).sum();
     if samples.len() < 8 || total < 16 * 1024 {
@@ -1697,6 +1774,24 @@ fn decompress_limited(bytes: &[u8], max: usize) -> Result<Vec<u8>, HistoryError>
         out.extend_from_slice(&chunk[..n]);
     }
     Ok(out)
+}
+
+/// Read at most `max + 1` bytes, rejecting an over-cap file before allocating
+/// or reading its full contents. The metadata check is only a fast path; the
+/// limited reader also handles a file that grows while it is being opened.
+fn read_file_limited(path: &Path, max: usize) -> Result<Vec<u8>, HistoryError> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > max as u64 {
+        return Err(HistoryError::Format("history file is too large".into()));
+    }
+    let mut reader = file.take((max as u64).saturating_add(1));
+    let mut bytes = Vec::with_capacity(len.min(64 * 1024) as usize);
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        return Err(HistoryError::Format("history file is too large".into()));
+    }
+    Ok(bytes)
 }
 
 fn append_bytes_to_path(path: &Path, valid_len: u64, bytes: &[u8]) -> std::io::Result<()> {
@@ -1822,11 +1917,17 @@ struct RecoveredData {
     last_index_offset: u64,
     valid_len: u64,
     recovered: bool,
+    /// The real head document when the footer was missing. The newest
+    /// SNAPSHOT may lag the head, and without a footer there is no state id
+    /// attached to it, so recovery replays the journal to reconstruct the
+    /// latest document instead of trusting the snapshot.
+    head_document: Option<Document>,
 }
 
 /// Rebuild the block table and authoritative snapshot when the final footer is
 /// gone. This is the last-resort path: scan frames until one fails, keep the
-/// newest snapshot, and use the last state as the head.
+/// newest parseable INDEX (for keyframes/metadata), and replay the journal to
+/// reconstruct the actual latest head.
 fn recover_without_footer(
     bytes: &[u8],
     header: &FileHeader,
@@ -1834,7 +1935,11 @@ fn recover_without_footer(
 ) -> Result<RecoveredData, HistoryError> {
     let mut offset = PREAMBLE_LEN as u64;
     let mut blocks = Vec::new();
+    let mut states: Vec<HistoryState> = Vec::new();
+    let mut base: Option<Document> = None;
     let mut snapshot: Option<FrameRef> = None;
+    let mut snapshot_document: Option<Document> = None;
+    let mut latest_index: Option<FrameRef> = None;
     let mut last_good = PREAMBLE_LEN as u64;
     let mut chain = header.chain_seed;
     while let Ok(frame) = read_frame_at_with_dict(bytes, offset, dictionary) {
@@ -1845,14 +1950,25 @@ fn recover_without_footer(
         match frame.kind {
             FrameKind::History => {
                 let block = decode_history_block(&frame.payload)?;
+                let first_state = block.first_state;
+                if first_state != states.len() {
+                    return Err(HistoryError::Format(format!(
+                        "recovered history block starts at {first_state} but {} states are loaded",
+                        states.len()
+                    )));
+                }
+                if base.is_none() {
+                    base = block.base;
+                }
+                states.extend(block.states);
                 blocks.push(BlockRef {
                     frame: FrameRef {
                         offset,
                         len: frame.payload_len,
                         crc: frame.crc,
                     },
-                    first_state: block.first_state as u64,
-                    state_count: block.states.len() as u64,
+                    first_state: first_state as u64,
+                    state_count: (states.len() - first_state) as u64,
                     event_count: block.events.len() as u64,
                     hash: frame_hash(&bytes[offset as usize..end as usize]),
                 });
@@ -1864,9 +1980,18 @@ fn recover_without_footer(
                     len: frame.payload_len,
                     crc: frame.crc,
                 });
+                snapshot_document = Some(decode_document_payload(&frame.payload)?);
                 chain = chain_frame(chain, &bytes[offset as usize..end as usize]);
             }
-            FrameKind::Keyframe | FrameKind::Index | FrameKind::Head | FrameKind::Dict => {
+            FrameKind::Index => {
+                latest_index = Some(FrameRef {
+                    offset,
+                    len: frame.payload_len,
+                    crc: frame.crc,
+                });
+                chain = chain_frame(chain, &bytes[offset as usize..end as usize]);
+            }
+            FrameKind::Keyframe | FrameKind::Head | FrameKind::Dict => {
                 chain = chain_frame(chain, &bytes[offset as usize..end as usize]);
             }
             FrameKind::Footer => {
@@ -1913,13 +2038,49 @@ fn recover_without_footer(
         ));
     }
     let head = state_count - 1;
+
+    // Keep the newest INDEX when its delta chain is still readable. The block
+    // table itself comes from the scan (it is authoritative for torn tails),
+    // but its keyframes and file metadata are not recoverable any other way.
+    let mut keyframes = Vec::new();
+    let mut metadata = None;
+    let mut last_index_offset = 0;
+    if let Some(index_ref) = latest_index {
+        if let Ok(index) = load_index_chain(bytes, index_ref, dictionary) {
+            metadata = index.metadata;
+            last_index_offset = index_ref.offset;
+            keyframes = index.keyframes;
+            keyframes.retain(|keyframe| keyframe.state < state_count);
+        }
+    }
+
     let history_root = block_root(&blocks);
+    let head_document = {
+        let base = base.or_else(|| {
+            if head == 0 {
+                snapshot_document.clone()
+            } else {
+                None
+            }
+        });
+        base.and_then(|base| {
+            let journal = HistoryJournal {
+                base,
+                states,
+                events: Vec::new(),
+                head: head as usize,
+                keyframes: None,
+                metadata: None,
+            };
+            reconstruct(&journal, head as usize).ok()
+        })
+    };
     Ok(RecoveredData {
         index: FileIndex {
             prev: 0,
             blocks,
-            keyframes: Vec::new(),
-            metadata: None,
+            keyframes,
+            metadata,
         },
         snapshot,
         snapshot_state: head as usize,
@@ -1928,9 +2089,10 @@ fn recover_without_footer(
         chain_head: chain,
         history_root,
         seal: None,
-        last_index_offset: 0,
+        last_index_offset,
         valid_len: last_good,
         recovered: true,
+        head_document,
     })
 }
 
@@ -2377,7 +2539,7 @@ impl HistoryFileImage {
     pub fn open_path(path: &Path) -> Result<Self, HistoryError> {
         let _lock = FileLock::acquire(path)?;
         let disk = disk_state(path)?;
-        let bytes = std::fs::read(path)?;
+        let bytes = read_file_limited(path, MAX_FILE_BYTES)?;
         let mut image = Self::open(bytes)?;
         image.path = Some(path.to_path_buf());
         image.disk = disk;
@@ -2581,8 +2743,6 @@ impl HistoryFileImage {
     pub fn compact_to_path(&mut self, path: &Path) -> Result<std::path::PathBuf, HistoryError> {
         let _lock = FileLock::acquire(path)?;
         let at_ms = unix_ms_now();
-        self.file
-            .record_event(EventKind::Compaction, "history compacted", at_ms, None);
         let actual = disk_state(path)?;
         if self.path.as_deref() == Some(path) && actual != self.disk {
             return Err(HistoryError::Conflict(format!(
@@ -2597,7 +2757,16 @@ impl HistoryFileImage {
                 let _ = file.sync_all();
             }
         }
-        let bytes = self.file.rewrite_bytes()?;
+        let event_mark = self.file.pending_events.len();
+        self.file
+            .record_event(EventKind::Compaction, "history compacted", at_ms, None);
+        let bytes = match self.file.rewrite_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.file.pending_events.truncate(event_mark);
+                return Err(error);
+            }
+        };
         crate::format::write_atomic_bytes(path, &bytes)?;
         self.path = Some(path.to_path_buf());
         self.disk = disk_state(path)?;
@@ -3055,7 +3224,14 @@ pub fn format_name() -> &'static str {
     FORMAT_NAME
 }
 
-/// The current document format version a container's snapshot claims.
+/// The document format version a container's snapshot claims.
+///
+/// Payload v1 does not persist the document-level `format`/`version` fields
+/// (see `history::read_document`); the container's payload/format version is
+/// authoritative and decoded documents are stamped with the current
+/// [`FORMAT_NAME`]/[`FORMAT_VERSION`]. This helper returns [`FORMAT_VERSION`]
+/// for a current-format document and otherwise the document's own `version`
+/// (useful for an in-memory document produced by a future adapter).
 pub fn document_format_version(document: &Document) -> u32 {
     if document.format == FORMAT_NAME {
         FORMAT_VERSION
@@ -3103,6 +3279,120 @@ mod tests {
 
     pub(super) fn image(name: &str) -> HistoryFileImage {
         HistoryFileImage::from_document(doc(name), FileOptions::default())
+    }
+
+    /// Build a valid one-footer container whose SNAPSHOT represents
+    /// `snapshot_state` while the footer head is `head`. It carries file
+    /// metadata and one stored keyframe so recovery can be checked for both.
+    fn file_with_lagging_snapshot(
+        documents: &[Document],
+        snapshot_state: usize,
+        head: usize,
+    ) -> Vec<u8> {
+        let now = 1;
+        let header = FileHeader {
+            doc_uuid: new_uuid(now),
+            created_at_ms: now,
+            payload_version: PAYLOAD_VERSION,
+            feature_flags: KNOWN_FEATURES,
+            created_by: "test".into(),
+            chain_seed: ZERO_HASH,
+            generation: 1,
+        };
+        let mut out = Vec::new();
+        out.extend_from_slice(FILE_MAGIC);
+        out.push(CONTAINER_VERSION);
+        out.push(header.feature_flags);
+        out.push(0);
+        out.push(0);
+        let mut chain = header.chain_seed;
+        let head_payload = encode_header(&header).unwrap();
+        let head_frame = write_frame(&mut out, 0, FrameKind::Head, &head_payload, false).unwrap();
+        chain = chain_frame(chain, &out[frame_relative(head_frame, 0)]);
+
+        let mut blocks = Vec::new();
+        let mut previous: Option<&Document> = None;
+        for (index, document) in documents.iter().enumerate() {
+            let patch = previous.and_then(|before| diff_document(before, document));
+            let state = HistoryState {
+                id: index,
+                at_ms: now + index as u64,
+                label: format!("state {index}"),
+                parent: index.checked_sub(1),
+                patch,
+            };
+            let block = HistoryBlock {
+                first_state: index,
+                base: (index == 0).then(|| documents[0].clone()),
+                states: vec![state],
+                events: vec![],
+                ext: None,
+            };
+            let payload = encode_history_block(&block).unwrap();
+            let frame =
+                write_frame_ctx(&mut out, 0, FrameKind::History, &payload, true, None).unwrap();
+            let range = frame_relative(frame, 0);
+            chain = chain_frame(chain, &out[range.clone()]);
+            blocks.push(BlockRef {
+                frame,
+                first_state: index as u64,
+                state_count: 1,
+                event_count: 0,
+                hash: frame_hash(&out[range]),
+            });
+            previous = Some(document);
+        }
+
+        let snapshot_payload = encode_document_payload(&documents[snapshot_state]).unwrap();
+        let snapshot_frame = write_frame_ctx(
+            &mut out,
+            0,
+            FrameKind::Snapshot,
+            &snapshot_payload,
+            true,
+            None,
+        )
+        .unwrap();
+        chain = chain_frame(chain, &out[frame_relative(snapshot_frame, 0)]);
+
+        let mut keyframes = Vec::new();
+        if let Some(keyframe_document) = documents.get(2) {
+            let payload = encode_document_payload(keyframe_document).unwrap();
+            let frame =
+                write_frame_ctx(&mut out, 0, FrameKind::Keyframe, &payload, true, None).unwrap();
+            chain = chain_frame(chain, &out[frame_relative(frame, 0)]);
+            keyframes.push(KeyframeRef { state: 2, frame });
+        }
+
+        let mut metadata = Map::new();
+        metadata.insert("ai.notice".into(), json!("kept across recovery"));
+        let index = FileIndex {
+            prev: 0,
+            blocks,
+            keyframes,
+            metadata: Some(metadata),
+        };
+        let index_payload = encode_index(&index).unwrap();
+        let index_frame =
+            write_frame_ctx(&mut out, 0, FrameKind::Index, &index_payload, true, None).unwrap();
+        chain = chain_frame(chain, &out[frame_relative(index_frame, 0)]);
+        let history_root = block_root(&index.blocks);
+        let footer_payload = encode_footer(
+            documents.len() as u64,
+            head as u64,
+            snapshot_frame,
+            snapshot_state as u64,
+            index_frame,
+            history_root,
+            None,
+            chain,
+        )
+        .unwrap();
+        let footer_frame =
+            write_frame(&mut out, 0, FrameKind::Footer, &footer_payload, false).unwrap();
+        let end = out.len() as u64;
+        write_trailer(&mut out, footer_frame, end);
+        out
     }
 
     #[test]
@@ -3339,6 +3629,80 @@ mod tests {
     }
 
     #[test]
+    fn footerless_recovery_reconstructs_a_lagging_head_and_then_heals() {
+        let tmp = std::env::temp_dir().join(format!(
+            "csim-history-footerless-lag-{}.csx",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        // A save sequence where autosaves advance the head while the snapshot
+        // stays at state 0. The helper writes the same history as one file with
+        // a single footer so removing that footer exercises footerless
+        // recovery instead of merely rolling back to an older footer.
+        let mut documents = vec![doc("v0")];
+        for i in 0..4 {
+            let mut next = documents.last().unwrap().clone();
+            next.circuits[0]
+                .components
+                .push(comp(&format!("c{i}"), i, 0));
+            documents.push(next);
+        }
+        let current = documents.last().unwrap().clone();
+        let bytes = file_with_lagging_snapshot(&documents, 0, 4);
+        let (footer, _) = find_footer(&bytes).unwrap();
+        assert_eq!(footer.state_count, 5);
+        assert_eq!(footer.head, 4);
+        assert_eq!(footer.snapshot_state, 0);
+        assert!(footer.snapshot_state < footer.head);
+        // Cut the footer and its trailer; the newest INDEX stays readable.
+        std::fs::write(&tmp, &bytes[..footer.frame_offset as usize]).unwrap();
+
+        let mut recovered = HistoryFileImage::open_path(&tmp).unwrap();
+        assert!(recovered.file.recovered);
+        assert_eq!(recovered.state_count(), 5);
+        assert_eq!(recovered.head(), 4);
+        assert_eq!(
+            recovered.document(),
+            &current,
+            "recovery used the lagging snapshot instead of the journal head"
+        );
+        assert_eq!(
+            recovered
+                .metadata()
+                .and_then(|m| m.get("ai.notice"))
+                .and_then(Json::as_str),
+            Some("kept across recovery"),
+            "recovery dropped the newest INDEX metadata"
+        );
+        assert!(
+            recovered
+                .file
+                .index
+                .keyframes
+                .iter()
+                .any(|keyframe| keyframe.state == 2),
+            "recovery dropped the newest INDEX keyframes"
+        );
+
+        recovered.save_to_path(&tmp, false, 10).unwrap();
+        let mut healed = HistoryFileImage::open_path(&tmp).unwrap();
+        assert!(healed.verify().ok, "{:?}", healed.verify().errors);
+        assert_eq!(healed.head(), 4);
+        assert_eq!(healed.document(), &current);
+
+        healed.save_to_path(&tmp, false, 11).unwrap();
+        let mut again = HistoryFileImage::open_path(&tmp).unwrap();
+        assert!(again.verify().ok, "{:?}", again.verify().errors);
+        assert_eq!(again.head(), 4);
+        assert_eq!(again.document(), &current);
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp.with_file_name(format!(
+            ".{}.lock",
+            tmp.file_name().unwrap().to_string_lossy()
+        )));
+    }
+
+    #[test]
     fn json_import_records_a_migration_event() {
         let text = serde_json::to_vec(&doc("imported")).unwrap();
         let mut image = from_json_bytes(&text, FileOptions::default(), 7).unwrap();
@@ -3422,6 +3786,99 @@ mod block_tests {
 mod container_edge_tests {
     use super::tests::{doc as test_doc, image as test_image};
     use super::*;
+    use crate::history::{HistoryBlock, HistoryState};
+
+    /// Build a minimal valid container with one history block carrying `ext`.
+    fn file_with_history_ext(document: Document, ext: Map<String, Json>) -> Vec<u8> {
+        let now = 1;
+        let header = FileHeader {
+            doc_uuid: new_uuid(now),
+            created_at_ms: now,
+            payload_version: PAYLOAD_VERSION,
+            feature_flags: KNOWN_FEATURES,
+            created_by: "test".into(),
+            chain_seed: ZERO_HASH,
+            generation: 1,
+        };
+        let mut out = Vec::new();
+        out.extend_from_slice(FILE_MAGIC);
+        out.push(CONTAINER_VERSION);
+        out.push(header.feature_flags);
+        out.push(0);
+        out.push(0);
+        let mut chain = header.chain_seed;
+        let head_payload = encode_header(&header).unwrap();
+        let head_frame = write_frame(&mut out, 0, FrameKind::Head, &head_payload, false).unwrap();
+        chain = chain_frame(chain, &out[frame_relative(head_frame, 0)]);
+
+        let state = HistoryState {
+            id: 0,
+            at_ms: now,
+            label: "initial".into(),
+            parent: None,
+            patch: None,
+        };
+        let block = HistoryBlock {
+            first_state: 0,
+            base: Some(document.clone()),
+            states: vec![state],
+            events: vec![],
+            ext: Some(ext),
+        };
+        let payload = encode_history_block(&block).unwrap();
+        let history_frame =
+            write_frame_ctx(&mut out, 0, FrameKind::History, &payload, true, None).unwrap();
+        let history_range = frame_relative(history_frame, 0);
+        chain = chain_frame(chain, &out[history_range.clone()]);
+        let block_ref = BlockRef {
+            frame: history_frame,
+            first_state: 0,
+            state_count: 1,
+            event_count: 0,
+            hash: frame_hash(&out[history_range]),
+        };
+
+        let snapshot_payload = encode_document_payload(&document).unwrap();
+        let snapshot_frame = write_frame_ctx(
+            &mut out,
+            0,
+            FrameKind::Snapshot,
+            &snapshot_payload,
+            true,
+            None,
+        )
+        .unwrap();
+        chain = chain_frame(chain, &out[frame_relative(snapshot_frame, 0)]);
+
+        let index = FileIndex {
+            prev: 0,
+            blocks: vec![block_ref],
+            keyframes: vec![],
+            metadata: None,
+        };
+        let index_payload = encode_index(&index).unwrap();
+        let index_frame =
+            write_frame_ctx(&mut out, 0, FrameKind::Index, &index_payload, true, None).unwrap();
+        chain = chain_frame(chain, &out[frame_relative(index_frame, 0)]);
+
+        let history_root = block_root(&index.blocks);
+        let footer_payload = encode_footer(
+            1,
+            0,
+            snapshot_frame,
+            0,
+            index_frame,
+            history_root,
+            None,
+            chain,
+        )
+        .unwrap();
+        let footer_frame =
+            write_frame(&mut out, 0, FrameKind::Footer, &footer_payload, false).unwrap();
+        let end = out.len() as u64;
+        write_trailer(&mut out, footer_frame, end);
+        out
+    }
 
     #[test]
     fn every_prefix_of_a_valid_file_opens_or_fails_cleanly() {
@@ -3501,6 +3958,26 @@ mod container_edge_tests {
             }
         }
         assert!(found, "compaction dropped the unknown optional frame");
+    }
+
+    #[test]
+    fn unknown_block_ext_survives_compaction() {
+        let mut ext = Map::new();
+        ext.insert(
+            "future.tool".into(),
+            serde_json::json!({"keep": true, "n": 7}),
+        );
+        let bytes = file_with_history_ext(test_doc("ext"), ext.clone());
+        let mut image = HistoryFileImage::open(bytes).unwrap();
+        let (_, before) = image.file.load_journal_with_exts().unwrap();
+        assert_eq!(before, vec![(0, ext.clone())]);
+
+        let compacted = image.file.rewrite_bytes().unwrap();
+        let mut reopened = HistoryFileImage::open(compacted).unwrap();
+        assert!(reopened.verify().ok, "{:?}", reopened.verify().errors);
+        let (journal, after) = reopened.file.load_journal_with_exts().unwrap();
+        assert_eq!(journal.states.len(), 1);
+        assert_eq!(after, vec![(0, ext)]);
     }
 
     #[test]
@@ -3609,6 +4086,108 @@ mod container_edge_tests {
             .events
             .iter()
             .any(|e| e.kind == EventKind::Recovery));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp.with_file_name(format!(
+            ".{}.lock",
+            tmp.file_name().unwrap().to_string_lossy()
+        )));
+    }
+
+    #[test]
+    fn repairing_a_generation_one_file_links_to_the_salvaged_head() {
+        let mut image = test_image("repair-link");
+        let mut changed = test_doc("repair-link");
+        changed.circuits[0]
+            .components
+            .push(crate::format::Component {
+                id: "c1".into(),
+                type_: "gate.and".into(),
+                pos: [1, 2],
+                rot: crate::format::Rotation::E,
+                name: String::new(),
+                name_pos: None,
+                attrs: Map::new(),
+            });
+        image.commit(&changed, "edit", 2).unwrap();
+        let bytes = image.file.create_bytes().unwrap();
+        let (footer, _) = find_footer(&bytes).unwrap();
+        assert_eq!(footer.head, 1);
+        let salvaged_head = footer.hash;
+
+        let mut repaired = repair_from_snapshot(&bytes, 3).unwrap();
+        let repaired_bytes = repaired.file.create_bytes().unwrap();
+        let mut reopened = HistoryFileImage::open(repaired_bytes).unwrap();
+        assert!(reopened.verify().ok, "{:?}", reopened.verify().errors);
+        assert_eq!(
+            reopened.file.header.generation, 2,
+            "repair must start a new generation"
+        );
+        assert_eq!(
+            reopened.file.header.chain_seed, salvaged_head,
+            "repair must link the new chain to the old head"
+        );
+        assert_eq!(reopened.head(), 0);
+        assert_eq!(reopened.document(), &changed);
+    }
+
+    #[test]
+    fn a_failed_compaction_records_no_compaction_event() {
+        let tmp = std::env::temp_dir().join(format!(
+            "csim-history-compact-conflict-{}.csx",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let mut image = test_image("compact-conflict");
+        image.save_to_path(&tmp, false, 1).unwrap();
+        let original = std::fs::read(&tmp).unwrap();
+        let mut changed = original.clone();
+        changed.push(0);
+        std::fs::write(&tmp, &changed).unwrap();
+
+        let error = image.compact_to_path(&tmp).unwrap_err();
+        assert!(matches!(error, HistoryError::Conflict(_)), "{error}");
+        assert!(
+            !image
+                .file
+                .pending_events
+                .iter()
+                .any(|event| event.kind == EventKind::Compaction),
+            "failed compaction queued a spurious event"
+        );
+
+        // Restore the file and let this handle observe it again, then save.
+        std::fs::write(&tmp, &original).unwrap();
+        image.disk = disk_state(&tmp).unwrap();
+        image.save_to_path(&tmp, false, 3).unwrap();
+        let mut reopened = HistoryFileImage::open_path(&tmp).unwrap();
+        let events = reopened.journal().unwrap().events;
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.kind == EventKind::Compaction),
+            "spurious compaction event survived the next save: {events:?}"
+        );
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp.with_file_name(format!(
+            ".{}.lock",
+            tmp.file_name().unwrap().to_string_lossy()
+        )));
+    }
+
+    #[test]
+    fn an_over_cap_file_is_rejected_before_it_is_read() {
+        let tmp =
+            std::env::temp_dir().join(format!("csim-history-oversize-{}.csx", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let file = std::fs::File::create(&tmp).unwrap();
+        file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
+        drop(file);
+
+        let error = HistoryFileImage::open_path(&tmp).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        let error = HistoryFile::open_path(&tmp).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(tmp.with_file_name(format!(
             ".{}.lock",

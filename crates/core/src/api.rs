@@ -99,23 +99,31 @@ pub struct NetMapEntry {
     pub wires: Vec<WireIdx>,
 }
 
-/// One pin's net, for the UI's live pin preview. Every pin has a net even
-/// when no wire touches it, so an open output can still show the value the
-/// engine drives there. `comp_id` follows the same document-order convention
-/// as [`NamedComponent`], and `instance`/`circuit` identify the sheet.
+/// One exposed pin occurrence's net, for the UI's live pin preview. Every pin
+/// has a net even when no wire touches it, so an open output can still show the
+/// value the engine drives there. Coverage is every user-visible occurrence:
+/// primitive instances, subcircuit INSTANCE pins on the parent sheet (mapped to
+/// the net their child interface pin bridges onto), both `local`/`net` pins of
+/// a `wiring.tunnel`, and inlined `wiring.pin` components in subcircuits.
+/// `comp_id` follows the same document-order convention as
+/// [`NamedComponent`], and `instance`/`circuit` identify the sheet. Entries are
+/// deterministic and unique per *(instance, circuit, comp_id, pin)*.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinMapEntry {
-    /// The derived net.
+    /// The derived net. Present even when the occurrence is fully open; such a
+    /// net may have no primitive pins and read as floating.
     pub net: NetId,
     /// Instance path of the circuit holding the pin (`""` at root).
     #[serde(default)]
     pub instance: String,
-    /// Name of the circuit the pin's component belongs to.
+    /// Name of the circuit that defines the pin's component (the parent sheet
+    /// for a subcircuit INSTANCE pin).
     #[serde(default)]
     pub circuit: CircuitName,
     /// Document-order component index within `circuit`.
     pub comp_id: CompId,
-    /// Pin name (e.g. `out`, `q`, `in0`).
+    /// Pin name (`out`, `q`, `in0`, `pin`, `local`/`net`, or a subcircuit
+    /// interface-pin name).
     pub pin: String,
 }
 
@@ -167,9 +175,15 @@ pub struct LoadResult {
     pub ok: bool,
     /// All load/validation errors collected (§5.2); empty on success.
     pub errors: Vec<LoadError>,
+    /// Non-fatal notices for a successful load: a tunnel migration that fell
+    /// back to plain copper, or a document whose stored digest no longer
+    /// matched its content. Empty on failure (the document did not load).
+    #[serde(default)]
+    pub warnings: Vec<LoadError>,
     /// Net → wires mapping for UI net-extent highlighting.
     pub net_map: Vec<NetMapEntry>,
-    /// Every pin's net (open pins included), for live pin previews.
+    /// Every exposed component occurrence's pin → net (open pins included), for
+    /// live pin previews. See [`PinMapEntry`] for the full coverage contract.
     #[serde(default)]
     pub pin_map: Vec<PinMapEntry>,
     /// All named (autograder/watch-addressable) components.
@@ -179,9 +193,12 @@ pub struct LoadResult {
 /// Result of [`Sim::save_circuit`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SaveResult {
-    /// True when the file was written.
+    /// True when the file was written. Validation/netlist problems do not set
+    /// this false: the draft is still valuable and they ride in `errors`.
     pub ok: bool,
-    /// Errors encountered while saving; empty on success.
+    /// Problems encountered while saving (repaired/dropped elements, structural
+    /// or netlist warnings); empty on a clean save. Non-empty does not imply
+    /// `ok == false`.
     pub errors: Vec<LoadError>,
     /// The exact canonical document that was written, present on a successful
     /// save. The editor adopts it when the save repaired or dropped elements,
@@ -500,14 +517,25 @@ pub trait Sim {
         self.load_circuit_bytes(bytes)
     }
     /// Serialize the current document canonically (sorted keys, 2-space
-    /// indent — saving twice is byte-identical, §5.1).
+    /// indent — saving twice is byte-identical, §5.1) into the history
+    /// container at `path`.
+    ///
+    /// The write itself is atomic, and validation/netlist problems do **not**
+    /// fail it: the draft is written and the problems come back in
+    /// [`SaveResult::errors`] as warnings. `ok` reports that the write
+    /// happened; the editor adopts [`SaveResult::document`] when anything was
+    /// repaired.
     fn save_circuit(&mut self, path: &str, document: &serde_json::Value) -> SaveResult {
         unimplemented!("csim-core engine — BACKEND.md task B2")
     }
 
-    /// Save with an explicit autosave flag. Autosaves may reuse the previous
-    /// snapshot block so the history file does not grow by a full document on
-    /// every quiet flush. Defaults to a normal save for old implementations.
+    /// Save with an explicit autosave flag and edit label. An autosave may
+    /// reuse the previous full-document snapshot block so the history file
+    /// does not grow by a full document on every quiet flush; it is still a
+    /// real, loadable save. `label` is the journal entry (for example
+    /// `"Placed gate.and"`); when omitted it defaults to `"Autosave"` or
+    /// `"Save"` according to the flag. Defaults to a normal save for old
+    /// implementations.
     fn save_circuit_with_mode(
         &mut self,
         path: &str,
@@ -536,8 +564,9 @@ pub trait Sim {
     }
     /// Rewind one full cycle, restoring the engine's state at the previous
     /// cycle boundary (including memories, register contents, and pending
-    /// propagation). No-op at cycle 0 or when no checkpoint is available.
-    /// Emits a full `NetDiffs` batch and a fresh status.
+    /// propagation). At cycle 0 (or when no earlier checkpoint exists) this is
+    /// a true no-op: the power-on checkpoint is preserved. A successful rewind
+    /// emits a full `NetDiffs` batch and a fresh status.
     fn step_back(&mut self) {
         // Implementations without a checkpoint ring simply do nothing.
     }

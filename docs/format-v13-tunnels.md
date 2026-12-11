@@ -259,8 +259,9 @@ For `wiring.tunnel`:
 - its two pins are electrically joined;
 - the component contributes zero delay.
 
-Generated wires use the existing wire rules. No new endpoint type is introduced and
-the join–join prohibition remains.
+Generated wires use the existing wire rules. No new endpoint type is introduced;
+join–join bridges are valid v13 wires, though the migration prefers pin/free-anchored
+copper for plain conversion.
 
 `wire.name` is not part of v13. A v13 document containing it is invalid; migration
 clears it from v12 documents.
@@ -489,7 +490,8 @@ two labels, the repair acts on the entire connected component, not on one label.
 - rebuild that component as ordinary wires, each anchored by a pin or free end;
 - it is allowed to split or reroute local parent wires where a local lead was
   attached to a junction;
-- it must never emit a join–join wire;
+- it prefers ordinary pin/free-anchored wires (join–join bridges are legal but not
+  required);
 - prune any dangling generated stubs that are no longer needed, so the result does
   not immediately produce open-end warnings;
 - preserve connectivity;
@@ -502,9 +504,9 @@ to make the group plain.
 The editor's implementation rebuilds the affected copper component as a plain
 **pin-anchored star**: it collects every pin/free terminal on the group's generated
 network, local leads, and joined parent wires, removes those wires and the tunnel
-ports, and connects the terminals with ordinary wires rooted at a real pin. That is
-always representable under the no-join–join rule and preserves the net the tunnel
-created; geometry may change.
+ports, and connects the terminals with ordinary wires rooted at a real pin. This is
+a simple readable representation (join–join bridges are also legal) and preserves the
+net the tunnel created; geometry may change.
 
 On a properly up-to-spec net this is always possible, because every valid wire tree is
 anchored by pins or free ends. For an invalid or incomplete group, the editor removes

@@ -26,6 +26,18 @@
 //! root circuit is `instance == ""`. The frontend keys on the pair, so a
 //! subcircuit sheet opened *as a specific instance* resolves to that instance's
 //! nets — not the definition's, and not another instance's.
+//!
+//! `pin_map` covers **every** exposed component occurrence and pin, including
+//! pins no wire touches: primitive instances, subcircuit INSTANCE pins on the
+//! parent sheet (mapped to the net their child interface pin bridges onto), both
+//! pins of every `wiring.tunnel` port, and inlined `wiring.pin` components
+//! inside subcircuits. Entries carry the defining circuit and document-order
+//! `comp_id` of the occurrence, and are emitted in deterministic expansion order
+//! with no duplicates. An exposed occurrence whose net would otherwise have no
+//! primitive pin (say, an interface pin open on both sides) still gets a net;
+//! those nets are allocated after every primitive net, so existing net ids stay
+//! stable. Unresolvable references are skipped defensively (a validated document
+//! has none).
 
 use std::collections::BTreeMap;
 
@@ -197,10 +209,14 @@ pub struct Netlist {
     pub named_flat: Vec<CompId>,
     /// Root-circuit wire segments per net, for UI net highlighting.
     pub net_map: Vec<NetMapEntry>,
-    /// Every pin's net in every expansion, open pins included (UI pin previews).
+    /// Every exposed component occurrence's pins in every expansion, open pins
+    /// included (UI pin previews). Covers primitive instances, subcircuit
+    /// INSTANCE pins on the parent sheet, both pins of every tunnel port, and
+    /// inlined `wiring.pin` components. Deterministic and duplicate-free; see
+    /// the module docs for the full contract.
     pub pin_map: Vec<PinMapEntry>,
-    /// Labelled wires (`Wire::name`, the new tool's **tunnel**), instance-qualified
-    /// like [`Netlist::named`] — `"Opcode"` at the root, `"c61/Opcode"` inside an
+    /// Tunnel labels (`wiring.tunnel.label`), instance-qualified like
+    /// [`Netlist::named`] — `"Opcode"` at the root, `"c61/Opcode"` inside an
     /// instance — paired with the net they landed on.
     ///
     /// A name is a *label*, not a merging rule (docs/format-v2.md §9), so the same
@@ -420,6 +436,7 @@ fn build_from_root(
         boundary_nodes,
         wire_len_nodes,
         wire_recs,
+        pin_pending,
         ..
     } = ex;
 
@@ -481,6 +498,31 @@ fn build_from_root(
         });
     }
 
+    // ---- Nets for exposed pins that have no primitive pin on their class: a
+    // fully open subcircuit interface pin, an unwired tunnel port, or an
+    // inlined wiring.pin nothing reaches. They are user-visible occurrences the
+    // UI previews, so each must resolve to a real NetId. Allocating after every
+    // primitive net keeps existing net ids (and therefore the wire contract)
+    // stable; these nets simply have no pins of their own yet.
+    for pending in &pin_pending {
+        let class = uf.find(pending.node);
+        net_of_root.entry(class).or_insert_with(|| {
+            let net = NetId(nets.len() as u32);
+            nets.push(Net {
+                id: net,
+                width: pending.width,
+                floating: true,
+                drivers: Vec::new(),
+                sinks: Vec::new(),
+                wire_len: 0,
+                sink_wire_units: Vec::new(),
+                sink_wire_by_driver: Vec::new(),
+            });
+            pin_widths.push(Vec::new());
+            net
+        });
+    }
+
     // ---- Every pin → net, open pins included. The UI uses this for live pin
     // previews, where "no wire" must still read the engine's driven value.
     let mut pin_map: Vec<PinMapEntry> = Vec::new();
@@ -494,6 +536,19 @@ fn build_from_root(
                 pin: pin.pin.clone(),
             });
         }
+    }
+    // Then the exposed occurrences that dissolve during flattening. They are
+    // disjoint from `comps`, so this cannot duplicate a primitive pin. Order is
+    // expansion (document) order, making the list deterministic.
+    for pending in &pin_pending {
+        let class = uf.find(pending.node);
+        pin_map.push(PinMapEntry {
+            net: net_of_root[&class],
+            instance: pending.instance.clone(),
+            circuit: pending.circuit.clone(),
+            comp_id: CompId(pending.comp_idx as u32),
+            pin: pending.pin.clone(),
+        });
     }
 
     // ---- Attribute drawn wire lengths to nets (transport delays, §4.3).
@@ -764,6 +819,27 @@ struct InstBuild {
     inst_path: String,
 }
 
+/// One exposed pin occurrence that does not become a primitive [`FlatComp`] —
+/// a subcircuit INSTANCE pin on its parent sheet, either pin of a tunnel port,
+/// or an inlined `wiring.pin`. Kept with its UF node until union-find completes,
+/// then resolved into a [`PinMapEntry`].
+struct PendingPin {
+    /// UF terminal node (all pins of a tunnel share one).
+    node: u32,
+    /// Instance path of the circuit holding the occurrence (`""` at root).
+    instance: String,
+    /// Circuit that defines the occurrence (the parent sheet for a
+    /// subcircuit INSTANCE pin).
+    circuit: String,
+    /// Document-order index within `circuit.components`.
+    comp_idx: usize,
+    /// User-visible pin name (`local`/`net` for a tunnel, `pin` for a
+    /// `wiring.pin`, the interface-pin name for a subcircuit INSTANCE pin).
+    pin: String,
+    /// Pin width, used only when this occurrence's net has no primitive pin.
+    width: u32,
+}
+
 struct Expander<'a> {
     doc: &'a Document,
     circuit_by_name: BTreeMap<&'a str, usize>,
@@ -791,6 +867,10 @@ struct Expander<'a> {
     /// One record per processed wire (all expansions), for the per-sink
     /// wire graph (F14).
     wire_recs: Vec<WireRec>,
+    /// Exposed pins that do not survive as primitive instances (subcircuit
+    /// INSTANCE pins, tunnel ports, inlined `wiring.pin` components), with
+    /// their UF nodes, ready to become [`PinMapEntry`]s after union-find.
+    pin_pending: Vec<PendingPin>,
 }
 
 /// One endpoint of a [`WireRec`].
@@ -846,6 +926,7 @@ impl<'a> Expander<'a> {
             boundary_nodes: Vec::new(),
             wire_len_nodes: Vec::new(),
             wire_recs: Vec::new(),
+            pin_pending: Vec::new(),
         }
     }
 
@@ -882,7 +963,7 @@ impl<'a> Expander<'a> {
                 // Bridge node per interface pin (document order of the
                 // target's pin components), with each pin's **crossing**.
                 let target = &self.doc.circuits[tidx];
-                let pins: Vec<(&str, Boundary)> = target
+                let pins: Vec<(&str, Boundary, u32)> = target
                     .components
                     .iter()
                     .filter(|c| c.type_ == "wiring.pin" && !c.name.is_empty())
@@ -892,6 +973,9 @@ impl<'a> Expander<'a> {
                             .get("isOutput")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
+                        let width = components::pin_sigs(&c.type_, &c.attrs)
+                            .and_then(|sigs| sigs.first().map(|s| s.width))
+                            .unwrap_or(1);
                         (
                             c.name.as_str(),
                             if out {
@@ -899,6 +983,7 @@ impl<'a> Expander<'a> {
                             } else {
                                 Boundary::Input
                             },
+                            width,
                         )
                     })
                     .collect();
@@ -908,11 +993,24 @@ impl<'a> Expander<'a> {
                     format!("{}/{comp_id}", path.join("/"), comp_id = comp.id)
                 };
                 let mut bridge: BTreeMap<String, u32> = BTreeMap::new();
-                for (pn, cross) in &pins {
+                for (pn, cross, width) in &pins {
                     let node = self.uf.node();
                     local.insert((idx, pn.to_string()), node);
                     bridge.insert(pn.to_string(), node);
                     self.boundary_nodes.push((node, inst_path.clone(), *cross));
+                    // The parent-sheet INSTANCE occurrence is user-visible and
+                    // needs its own pin preview, keyed by this component's
+                    // document index on the CURRENT sheet (not the child
+                    // instance path); it shares the bridge node with the child
+                    // interface pin.
+                    self.pin_pending.push(PendingPin {
+                        node,
+                        instance: path.join("/"),
+                        circuit: circuit.name.clone(),
+                        comp_idx: idx,
+                        pin: pn.to_string(),
+                        width: *width,
+                    });
                 }
                 path.push(comp.id.clone());
                 let child = self.expand(tidx, path, false);
@@ -930,8 +1028,17 @@ impl<'a> Expander<'a> {
                 // the component never becomes a behavioral instance.
                 if comp.type_ == "wiring.tunnel" {
                     let node = self.uf.node();
+                    // Both user-visible names of the short are exposed as pins.
                     for sig in &sigs {
                         local.insert((idx, sig.name.clone()), node);
+                        self.pin_pending.push(PendingPin {
+                            node,
+                            instance: path.join("/"),
+                            circuit: circuit.name.clone(),
+                            comp_idx: idx,
+                            pin: sig.name.clone(),
+                            width: sig.width,
+                        });
                     }
                     let label = comp
                         .attrs
@@ -959,6 +1066,17 @@ impl<'a> Expander<'a> {
                     if !comp.name.is_empty() {
                         pin_terminals.insert(comp.name.clone(), node);
                     }
+                    // The pin's body dissolves into the interface, but the
+                    // component is still visible on its defining circuit sheet
+                    // (as a specific instance), so its one pin gets a preview.
+                    self.pin_pending.push(PendingPin {
+                        node,
+                        instance: path.join("/"),
+                        circuit: circuit.name.clone(),
+                        comp_idx: idx,
+                        pin: "pin".to_string(),
+                        width: sigs.first().map(|s| s.width).unwrap_or(1),
+                    });
                     continue;
                 }
                 if self.insts.len() >= self.cap {
@@ -1383,11 +1501,10 @@ mod tests {
         }
     }
 
-    /// A labelled wire (`Wire::name`, the old tool's tunnel) must be resolvable by
-    /// name to the net it landed on — that is the *only* handle on a bus, and the
-    /// old tool's tracer reads one by label. A name is a label, not a merging rule
-    /// (docs/format-v2.md §9), so one net can carry two names and two nets can share
-    /// one: the lookup must dedupe the first and keep both of the second.
+    /// Tunnel labels must be resolvable to the net they landed on — that is the
+    /// *only* handle on a bus. A label is not a merging rule (docs/format-v2.md
+    /// §9), so one net can carry two labels and two nets can share one: the lookup
+    /// must dedupe the first and keep both of the second.
     #[test]
     fn labelled_wires_resolve_to_their_net() {
         let json = r##"{
@@ -1450,6 +1567,119 @@ mod tests {
         assert!(cmp_out.net.idx() < nl.nets.len());
         assert_eq!(cmp_out.instance, "");
         assert_eq!(cmp_out.circuit, "main");
+    }
+
+    /// `pin_map` is the frontend's per-instance preview key, so it must cover
+    /// every exposed occurrence, not just primitive instances: a parent-sheet
+    /// subcircuit INSTANCE pin (even with no parent wire), both names of a
+    /// tunnel port, and the inlined `wiring.pin` components inside a child. Nets
+    /// resolve in every case, including occurrences that have no primitive pin.
+    #[test]
+    fn pin_map_covers_subcircuit_tunnel_and_inlined_pins() {
+        let json = header_v13(
+            r#"{"name":"leaf","components":[
+                {"id":"i","type":"wiring.pin","pos":[0,0],"name":"In","attrs":{"bitsize":1}},
+                {"id":"o","type":"wiring.pin","pos":[8,0],"name":"Out",
+                 "attrs":{"bitsize":1,"isOutput":true}},
+                {"id":"loose","type":"wiring.pin","pos":[0,4],"name":"Loose",
+                 "attrs":{"bitsize":1}},
+                {"id":"n","type":"gate.not","pos":[4,0]}
+            ],"wires":[
+                {"a":{"comp":"i","pin":"pin"},"b":{"comp":"n","pin":"in"}},
+                {"a":{"comp":"n","pin":"out"},"b":{"comp":"o","pin":"pin"}}
+            ]},
+            {"name":"main","components":[
+                {"id":"src","type":"wiring.constant","pos":[0,0],"attrs":{"value":"1"}},
+                {"id":"u","type":"subcircuit","pos":[4,0],"attrs":{"circuit":"leaf"}},
+                {"id":"open","type":"gate.not","pos":[4,4]},
+                {"id":"t1","type":"wiring.tunnel","pos":[8,0],
+                 "attrs":{"label":"BUS","bitsize":1}},
+                {"id":"t2","type":"wiring.tunnel","pos":[8,4],
+                 "attrs":{"label":"BUS","bitsize":1}}
+            ],"wires":[
+                {"a":{"comp":"src","pin":"out"},"b":{"comp":"u","pin":"In"}},
+                {"a":{"comp":"u","pin":"Out"},"b":{"comp":"t1","pin":"local"}},
+                {"a":{"comp":"t2","pin":"local"},"b":{"comp":"open","pin":"in"}}
+            ]}"#,
+        );
+        let doc = crate::format::load_document(json.as_bytes()).unwrap();
+        let nl = build(&doc).unwrap();
+
+        // Primitive pins: src.out, leaf's gate (in/out), and the open root gate
+        // (in/out). Dissolved occurrences: u's three interface pins, leaf's three
+        // inlined pins, and two pins on each of two tunnels.
+        assert_eq!(nl.pin_map.len(), 5 + 3 + 3 + 4);
+        let entry = |instance: &str, circuit: &str, comp_idx: usize, pin: &str| {
+            nl.pin_map
+                .iter()
+                .find(|e| {
+                    e.instance == instance
+                        && e.circuit == circuit
+                        && e.comp_id.idx() == comp_idx
+                        && e.pin == pin
+                })
+                .unwrap_or_else(|| {
+                    panic!("missing pin_map entry ({instance:?}, {circuit:?}, {comp_idx}, {pin:?})")
+                })
+        };
+
+        // A fully open subcircuit INSTANCE pin has a real, floating net, shared
+        // with the child interface pin it bridges to. The INSTANCE lives on the
+        // root sheet, so its preview is keyed by `instance == ""`.
+        let u_loose = entry("", "main", 1, "Loose").net;
+        let leaf_loose = entry("u", "leaf", 2, "pin").net;
+        assert_eq!(u_loose, leaf_loose);
+        assert!(u_loose.idx() < nl.nets.len());
+        assert!(nl.nets[u_loose.idx()].floating);
+        assert!(nl.nets[u_loose.idx()].drivers.is_empty());
+        assert!(nl.nets[u_loose.idx()].sinks.is_empty());
+
+        // Wired subcircuit pins resolve through the bridge to the parent net.
+        let src_out = entry("", "main", 0, "out").net;
+        let u_in = entry("", "main", 1, "In").net;
+        let leaf_in = entry("u", "leaf", 0, "pin").net;
+        assert_eq!(u_in, src_out);
+        assert_eq!(leaf_in, u_in);
+
+        let u_out = entry("", "main", 1, "Out").net;
+        let leaf_out = entry("u", "leaf", 1, "pin").net;
+        let t1_local = entry("", "main", 3, "local").net;
+        let t1_net = entry("", "main", 3, "net").net;
+        assert_eq!(u_out, leaf_out);
+        assert_eq!(u_out, t1_local);
+        assert_eq!(t1_local, t1_net, "both tunnel names are the same short");
+
+        // The sibling tunnel and the open primitive output still map to nets.
+        let t2_local = entry("", "main", 4, "local").net;
+        let t2_net = entry("", "main", 4, "net").net;
+        let open_in = entry("", "main", 2, "in").net;
+        assert_eq!(t2_local, t2_net);
+        assert_eq!(t2_local, open_in);
+        let open_out = entry("", "main", 2, "out").net;
+        assert!(open_out.idx() < nl.nets.len());
+        assert_eq!(
+            nl.nets[open_out.idx()].drivers.len(),
+            1,
+            "the open output drives its own net"
+        );
+        assert!(nl.pin_map.iter().all(|e| e.net.idx() < nl.nets.len()));
+
+        // Every key is unique, and a second build is identical.
+        let keys: BTreeSet<(String, String, CompId, String)> = nl
+            .pin_map
+            .iter()
+            .map(|e| {
+                (
+                    e.instance.clone(),
+                    e.circuit.clone(),
+                    e.comp_id,
+                    e.pin.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(keys.len(), nl.pin_map.len(), "no duplicate pin_map entries");
+        let again = build(&doc).unwrap();
+        assert_eq!(nl.pin_map, again.pin_map, "pin_map is deterministic");
     }
 
     /// A junction belongs to the PARENT WIRE's node, not merely to a pin that
@@ -1546,6 +1776,16 @@ mod tests {
     fn header(circuits: &str) -> String {
         format!(
             r#"{{"format":"circuitsim-plus-plus","version":3,"name":"t",
+                "settings":{{"clockHz":1,"delayTable":"mips-r2000-2um-v1"}},
+                "circuits":[{circuits}]}}"#
+        )
+    }
+
+    /// Current-format header, for components (tunnels) that a v3 fixture would
+    /// otherwise have to migrate into.
+    fn header_v13(circuits: &str) -> String {
+        format!(
+            r#"{{"format":"circuitsim-plus-plus","version":13,"name":"t",
                 "settings":{{"clockHz":1,"delayTable":"mips-r2000-2um-v1"}},
                 "circuits":[{circuits}]}}"#
         )
@@ -1794,7 +2034,7 @@ mod tests {
     }
 
     #[test]
-    fn unconnected_subcircuit_pin_floats_but_ghosts_are_dropped() {
+    fn unconnected_subcircuit_pins_float_even_when_fully_open() {
         let json = header(
             r#"{"name":"inner","components":[
                 {"id":"c0","type":"wiring.pin","pos":[0,0],"name":"x"},
@@ -1808,13 +2048,32 @@ mod tests {
             ]}"#,
         );
         let nl = build_json(&json).unwrap();
-        // Only the probe's net survives; the ghost pin (unwired on both
-        // sides) creates no net.
-        assert_eq!(nl.nets.len(), 1);
+        // Net 0 is the probe's connected net. The ghost pin (unwired on both
+        // sides) is still a user-visible exposed occurrence, so it gets a
+        // synthetic net of its own rather than disappearing; the instance pin
+        // and its inlined child pin share it.
+        assert_eq!(nl.nets.len(), 2);
         // The subcircuit input is unconnected in the parent: the net has a
         // sink but no driver → floating (runtime will halt on consume, §4.1).
         assert!(nl.nets[0].floating);
         assert_eq!(nl.nets[0].sinks.len(), 1);
+        let ghost = nl
+            .pin_map
+            .iter()
+            .find(|e| e.instance.is_empty() && e.circuit == "main" && e.pin == "ghost")
+            .expect("parent instance pin for an open interface pin");
+        assert!(nl.nets[ghost.net.idx()].floating);
+        assert_eq!(
+            ghost.net,
+            nl.pin_map
+                .iter()
+                .find(|e| e.instance == "c0"
+                    && e.circuit == "inner"
+                    && e.pin == "pin"
+                    && e.comp_id.idx() == 1)
+                .expect("inner ghost pin")
+                .net
+        );
     }
 
     #[test]

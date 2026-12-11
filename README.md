@@ -22,7 +22,7 @@ CLI for Gradescope, and a Tauri + React desktop app.
 | [`docs/history-file-prototype.md`](docs/history-file-prototype.md) | History-in-one-file prototype: patch journal, zstd measurements, container design |
 | [`docs/format-history.md`](docs/format-history.md) | Normative binary history container spec (container v1 / payload v1) |
 | [`docs/history-file-plan.md`](docs/history-file-plan.md) | History-file implementation plan: container, append, migrations, integration |
-| [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (v1.2) |
+| [`docs/ipc.md`](docs/ipc.md) | **Normative** core↔UI contract (current through v1.9) |
 | [`docs/releasing.md`](docs/releasing.md) | How releases are cut (public github.com mirror + CI; universal macOS) |
 | [`docs/distribution.md`](docs/distribution.md) | Why the mirror: decision record (option C) and the update nudge |
 | [`CHANGELOG.md`](CHANGELOG.md) | Hand-written release notes — the source of each release body |
@@ -87,7 +87,7 @@ docs/       Specs and task lists (above)
 | Node.js | ≥ 24 | includes npm |
 | Python | 3.8+ | fixture drift gate (`node scripts/build.mjs fixtures`); `PYTHON=` overrides the interpreter |
 | Playwright browsers | — | `npx playwright install --with-deps chromium` (e2e only) |
-| Linux webview deps | — | desktop app only: `sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf` (Ubuntu; equivalents on other distros) |
+| Linux webview deps | — | desktop app only: `sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf` (Ubuntu; equivalents on other distros) |
 
 The backend (`csim-core` + `csim`) has **no system dependencies** — it builds
 anywhere Rust does, and statically links for the autograder.
@@ -181,17 +181,19 @@ npm run dev            # Vite dev server on :1420 — runs against the in-app
                        # MOCK core (frontend/.env.development sets VITE_MOCK_CORE=1),
                        # so UI work needs no Rust
 
-npm run test           # unit tests (vitest, 583)
+npm run test           # unit tests (vitest)
 npm run test:e2e       # Playwright (needs browsers, see prerequisites)
 npm run lint           # eslint + prettier --check
 npm run build          # tsc --noEmit && vite build → frontend/dist
 ```
 
 The UI is a VS Code-style **top bar** (File / Edit / View / Help) over a
-**transport bar** (play-pause, step one tick, reset, run-to, run-until, speed presets, live
-`t_obs`), a **palette** rail of part families with a **search box** (`/` jumps to
-it; it filters every group at once), a **right-dock Inspector** for the
-selection, and a **sheet-tab strip** with one tab per circuit. Preferences —
+**transport bar** (play-pause, step one tick, step back one cycle, reset, run-to, run-until,
+speed presets, live `t_obs`), a **palette** rail of part families with a **search box** (`/`
+jumps to it; it filters every group at once), a **right-dock Inspector** for the selection,
+and a **sheet-tab strip** with one tab per circuit. Terminals preview their live values, and
+the status bar carries `⚠ warnings` / `⛔ errors` badges that open the unified Circuit problems
+panel with jump-to-problem actions. Preferences —
 theme, accent, grid, live values, 12-/24-hour timestamps,
 autosave — live in **Settings** (the header's gear, or **File → Settings…**; the
 only path to theme, light or dark); byte-level history is **File → Version

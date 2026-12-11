@@ -277,9 +277,16 @@ impl SimState {
     }
 
     /// Restore the newest checkpoint before the current cycle. Returns false at
-    /// the beginning of the run / when history is unavailable.
+    /// the beginning of the run / when history is unavailable — without
+    /// consuming the checkpoint it cannot rewind past.
     fn step_back(&mut self) -> bool {
         let current = self.engine.cycle();
+        // At cycle 0 the power-on checkpoint IS the current state. Popping it
+        // would make the first `step_back` after loading destroy the only
+        // restore point, so a no-op must not touch the ring at all.
+        if !self.checkpoints.iter().any(|back| back.cycle < current) {
+            return false;
+        }
         while let Some(back) = self.checkpoints.back() {
             if back.cycle < current {
                 break;
@@ -522,15 +529,17 @@ impl Session {
         let fail = |errors: Vec<LoadError>| LoadResult {
             ok: false,
             errors,
+            warnings: Vec::new(),
             net_map: Vec::new(),
             pin_map: Vec::new(),
             named: Vec::new(),
         };
-        let doc = match format::load_document(bytes) {
-            Ok(d) => d,
+        let (doc, warnings) = match format::load_document_with_notices(bytes) {
+            Ok(loaded) => loaded,
             Err(errors) => {
                 inner.doc = None;
                 inner.state = None;
+                inner.circuit_dir = None;
                 return fail(errors);
             }
         };
@@ -542,6 +551,7 @@ impl Session {
             Err(errors) => {
                 inner.doc = None;
                 inner.state = None;
+                inner.circuit_dir = None;
                 fail(errors)
             }
             Ok((engine, nl, _table)) => {
@@ -590,6 +600,7 @@ impl Session {
                 LoadResult {
                     ok: true,
                     errors: Vec::new(),
+                    warnings,
                     net_map,
                     pin_map,
                     named,
@@ -715,6 +726,12 @@ impl Sim for Session {
             Ok(bytes) => self.load_impl(&bytes, base),
             Err(e) => {
                 self.stop_play();
+                let mut inner = self.inner.lock().expect("session mutex poisoned");
+                // A failed open must not leave the previous circuit live: the UI
+                // would keep simulating a document that is no longer the file.
+                inner.doc = None;
+                inner.state = None;
+                inner.circuit_dir = None;
                 LoadResult {
                     ok: false,
                     errors: vec![LoadError {
@@ -724,6 +741,7 @@ impl Sim for Session {
                         comp_id: None,
                         wire_idx: None,
                     }],
+                    warnings: Vec::new(),
                     net_map: Vec::new(),
                     pin_map: Vec::new(),
                     named: Vec::new(),
@@ -1557,10 +1575,46 @@ mod tests {
         // Running forward from the restored boundary lands on the same cycle.
         s.step_cycles(1);
         assert_eq!(last_cycle(&rec), 4);
-        // At cycle 0 there is no earlier checkpoint: a harmless no-op.
+        // At cycle 0 there is no earlier checkpoint: a harmless no-op that must
+        // not consume the power-on checkpoint.
         let (mut zero, rec0) = session(&counter_doc(None));
         zero.step_back();
         assert_eq!(last_cycle(&rec0), 0);
+        // The first step after power-on still has its cycle-0 restore point.
+        zero.step_cycles(1);
+        assert_eq!(last_cycle(&rec0), 1);
+        zero.step_back();
+        assert_eq!(last_cycle(&rec0), 0, "rewinds to the power-on state");
+        assert!(
+            rec0.lock().unwrap().diffs.last().expect("repaint").full,
+            "the restored power-on state is repainted in full"
+        );
+    }
+
+    #[test]
+    fn a_failed_load_clears_the_previous_circuit() {
+        let dir =
+            std::env::temp_dir().join(format!("csim-session-loadfail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("counter.csx");
+        std::fs::write(&path, counter_doc(None)).unwrap();
+
+        let rec = RecSink::default();
+        let mut s = Session::new(Box::new(rec));
+        assert!(s.load_circuit_path(path.to_str().unwrap()).ok);
+        let missing = dir.join("missing.csx");
+        let res = s.load_circuit_path(missing.to_str().unwrap());
+        assert!(!res.ok);
+        assert_eq!(res.errors[0].kind, LoadErrorKind::Io);
+        let g = s.inner.lock().unwrap();
+        assert!(g.doc.is_none(), "the previous document was cleared");
+        assert!(g.state.is_none(), "the previous engine was cleared");
+        assert!(
+            g.circuit_dir.is_none(),
+            "the previous base path was cleared"
+        );
+        drop(g);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn last_cycle(rec: &Arc<StdMutex<Rec>>) -> u64 {

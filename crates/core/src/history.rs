@@ -619,51 +619,104 @@ fn apply_wire(before: &Wire, patch: Option<&WirePatch>) -> Wire {
     out
 }
 
+/// Apply array operations, rejecting any op whose range is out of bounds.
+///
+/// History patches are untrusted input: an `Equal(usize::MAX)` or
+/// `Delete(len + 1)` must return an error, never panic or silently truncate.
+/// All cursor arithmetic uses checked adds so hostile counts cannot wrap.
 fn apply_array<T: Clone, P>(
     before: &[T],
     ops: &[ArrayOp<T, P>],
-    apply_item: impl Fn(&T, Option<&P>) -> T,
-) -> Vec<T> {
+    apply_item: impl Fn(&T, Option<&P>) -> Result<T, HistoryError>,
+) -> Result<Vec<T>, HistoryError> {
     let mut out = Vec::with_capacity(before.len());
-    let mut cursor = 0;
-    for op in ops {
+    let mut cursor = 0usize;
+    for (index, op) in ops.iter().enumerate() {
         match op {
             ArrayOp::Equal(n) => {
-                out.extend_from_slice(&before[cursor..cursor + n]);
-                cursor += n;
+                let end = cursor.checked_add(*n).ok_or_else(|| {
+                    HistoryError::Format(format!("array op {index} skips past the end"))
+                })?;
+                if end > before.len() {
+                    return Err(HistoryError::Format(format!(
+                        "array op {index} keeps {n} items but only {} remain",
+                        before.len() - cursor
+                    )));
+                }
+                out.extend_from_slice(&before[cursor..end]);
+                cursor = end;
             }
-            ArrayOp::Delete(n) => cursor += n,
+            ArrayOp::Delete(n) => {
+                let end = cursor.checked_add(*n).ok_or_else(|| {
+                    HistoryError::Format(format!("array op {index} skips past the end"))
+                })?;
+                if end > before.len() {
+                    return Err(HistoryError::Format(format!(
+                        "array op {index} deletes {n} items but only {} remain",
+                        before.len() - cursor
+                    )));
+                }
+                cursor = end;
+            }
             ArrayOp::Add(items) => out.extend(items.iter().cloned()),
             ArrayOp::Modify(patches) => {
+                let end = cursor.checked_add(patches.len()).ok_or_else(|| {
+                    HistoryError::Format(format!("array op {index} modifies past the end"))
+                })?;
+                if end > before.len() {
+                    return Err(HistoryError::Format(format!(
+                        "array op {index} modifies {} items but only {} remain",
+                        patches.len(),
+                        before.len() - cursor
+                    )));
+                }
                 for patch in patches {
-                    out.push(apply_item(&before[cursor], patch.as_ref()));
+                    out.push(apply_item(&before[cursor], patch.as_ref())?);
                     cursor += 1;
                 }
             }
         }
     }
     out.extend_from_slice(&before[cursor..]);
-    out
+    Ok(out)
 }
 
-fn apply_circuit(before: &Circuit, patch: Option<&CircuitPatch>) -> Circuit {
+fn apply_circuit(before: &Circuit, patch: Option<&CircuitPatch>) -> Result<Circuit, HistoryError> {
     let mut out = before.clone();
     if let Some(p) = patch {
         if let Some(v) = &p.name {
             out.name = v.clone();
         }
         if let Some(ops) = &p.components {
-            out.components = apply_array(&before.components, ops, apply_component);
+            out.components = apply_array(&before.components, ops, |item, patch| {
+                Ok(apply_component(item, patch))
+            })?;
         }
         if let Some(ops) = &p.wires {
-            out.wires = apply_array(&before.wires, ops, apply_wire);
+            out.wires = apply_array(&before.wires, ops, |item, patch| {
+                Ok(apply_wire(item, patch))
+            })?;
         }
     }
-    out
+    Ok(out)
 }
 
 /// Apply a state patch to a document, returning the next document.
+///
+/// This compatibility wrapper is for patches produced by [`diff_document`],
+/// which are well formed by construction. Use
+/// [`try_apply_document_patch`] when the patch came from disk or another
+/// untrusted source.
 pub fn apply_document_patch(before: &Document, patch: &DocumentPatch) -> Document {
+    try_apply_document_patch(before, patch)
+        .expect("apply_document_patch called with a malformed patch")
+}
+
+/// Fallible variant of [`apply_document_patch`] for untrusted/corrupt input.
+pub fn try_apply_document_patch(
+    before: &Document,
+    patch: &DocumentPatch,
+) -> Result<Document, HistoryError> {
     let mut out = before.clone();
     if let Some(v) = &patch.name {
         out.name = v.clone();
@@ -678,9 +731,9 @@ pub fn apply_document_patch(before: &Document, patch: &DocumentPatch) -> Documen
         out.signature = v.clone();
     }
     if let Some(ops) = &patch.circuits {
-        out.circuits = apply_array(&before.circuits, ops, apply_circuit);
+        out.circuits = apply_array(&before.circuits, ops, apply_circuit)?;
     }
-    out
+    Ok(out)
 }
 
 /// Reconstruct a state by walking its parent chain and applying patches.
@@ -724,7 +777,7 @@ pub fn reconstruct(journal: &HistoryJournal, state: usize) -> Result<Document, H
             .patch
             .as_ref()
             .ok_or_else(|| HistoryError::Format(format!("state {id} has no patch")))?;
-        doc = apply_document_patch(&doc, patch);
+        doc = try_apply_document_patch(&doc, patch)?;
     }
     Ok(doc)
 }
@@ -963,9 +1016,16 @@ impl Writer {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn str(&mut self, v: &str) {
+    fn str(&mut self, v: &str) -> Result<(), HistoryError> {
+        if v.len() > MAX_STRING_BYTES {
+            return Err(HistoryError::Format(format!(
+                "history string is too large ({} bytes, cap {MAX_STRING_BYTES})",
+                v.len()
+            )));
+        }
         self.vu(v.len() as u64);
         self.buf.extend_from_slice(v.as_bytes());
+        Ok(())
     }
 
     fn finish(self) -> Vec<u8> {
@@ -1322,11 +1382,12 @@ impl StringTable {
         Ok(Self { strings, index })
     }
 
-    fn write(&self, w: &mut Writer) {
+    fn write(&self, w: &mut Writer) -> Result<(), HistoryError> {
         w.vu(self.strings.len() as u64);
         for s in &self.strings {
-            w.str(s);
+            w.str(s)?;
         }
+        Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Vec<String>, HistoryError> {
@@ -1820,6 +1881,9 @@ fn write_document(table: &StringTable, w: &mut Writer, doc: &Document) -> Result
 }
 
 fn read_document(table: &[String], r: &mut Reader<'_>) -> Result<Document, HistoryError> {
+    // Payload v1 does not store the document's own `format`/`version` fields;
+    // the enclosing container is authoritative. Decoded documents are always
+    // stamped with the current constants so in-memory and on-disk agree.
     let name = read_string(table, r)?;
     let notice = read_string(table, r)?;
     let algo = read_string(table, r)?;
@@ -1949,92 +2013,151 @@ fn read_component_patch(
     })
 }
 
+/// Wire-patch fields in payload-v1 order.
+///
+/// Both the writer and the reader walk this single table, so the two sides
+/// cannot drift apart. `LegacyColor` is bit 8, the retired wire colour
+/// (docs/format-history.md §7.1): pre-retirement writers emitted it after
+/// `points` and before `name`, readers consume and discard it, and writers
+/// never emit it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WirePatchField {
+    A,
+    B,
+    Points,
+    LegacyColor,
+    Name,
+    Midpoints,
+    Flip,
+}
+
+const WIRE_PATCH_FIELDS: [WirePatchField; 7] = [
+    WirePatchField::A,
+    WirePatchField::B,
+    WirePatchField::Points,
+    WirePatchField::LegacyColor,
+    WirePatchField::Name,
+    WirePatchField::Midpoints,
+    WirePatchField::Flip,
+];
+
+impl WirePatchField {
+    fn mask(self) -> u8 {
+        match self {
+            WirePatchField::A => 1,
+            WirePatchField::B => 2,
+            WirePatchField::Points => 4,
+            WirePatchField::LegacyColor => 8,
+            WirePatchField::Name => 16,
+            WirePatchField::Midpoints => 32,
+            WirePatchField::Flip => 64,
+        }
+    }
+
+    fn present(self, patch: &WirePatch) -> bool {
+        match self {
+            WirePatchField::A => patch.a.is_some(),
+            WirePatchField::B => patch.b.is_some(),
+            WirePatchField::Points => patch.points.is_some(),
+            WirePatchField::LegacyColor => false,
+            WirePatchField::Name => patch.name.is_some(),
+            WirePatchField::Midpoints => patch.midpoints.is_some(),
+            WirePatchField::Flip => patch.flip.is_some(),
+        }
+    }
+
+    fn write(
+        self,
+        table: &StringTable,
+        w: &mut Writer,
+        patch: &WirePatch,
+    ) -> Result<(), HistoryError> {
+        match self {
+            WirePatchField::A => {
+                if let Some(v) = &patch.a {
+                    write_endpoint(table, w, v)?;
+                }
+            }
+            WirePatchField::B => {
+                if let Some(v) = &patch.b {
+                    write_endpoint(table, w, v)?;
+                }
+            }
+            WirePatchField::Points => {
+                if let Some(v) = &patch.points {
+                    write_points(w, v);
+                }
+            }
+            WirePatchField::LegacyColor => {}
+            WirePatchField::Name => {
+                if let Some(v) = &patch.name {
+                    write_optional_string(table, w, v.as_deref())?;
+                }
+            }
+            WirePatchField::Midpoints => {
+                if let Some(v) = &patch.midpoints {
+                    write_points(w, v);
+                }
+            }
+            WirePatchField::Flip => {
+                if let Some(v) = patch.flip {
+                    w.u8(u8::from(v));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read(
+        self,
+        table: &[String],
+        r: &mut Reader<'_>,
+        patch: &mut WirePatch,
+    ) -> Result<(), HistoryError> {
+        match self {
+            WirePatchField::A => patch.a = Some(read_endpoint(table, r)?),
+            WirePatchField::B => patch.b = Some(read_endpoint(table, r)?),
+            WirePatchField::Points => patch.points = Some(read_points(r)?),
+            WirePatchField::LegacyColor => {
+                let _ = read_optional_string(table, r)?;
+            }
+            WirePatchField::Name => patch.name = Some(read_optional_string(table, r)?),
+            WirePatchField::Midpoints => patch.midpoints = Some(read_points(r)?),
+            WirePatchField::Flip => patch.flip = Some(r.u8()? != 0),
+        }
+        Ok(())
+    }
+}
+
 fn write_wire_patch(
     table: &StringTable,
     w: &mut Writer,
     patch: &WirePatch,
 ) -> Result<(), HistoryError> {
     let mut mask = 0u8;
-    if patch.a.is_some() {
-        mask |= 1;
-    }
-    if patch.b.is_some() {
-        mask |= 2;
-    }
-    if patch.points.is_some() {
-        mask |= 4;
-    }
-    if patch.name.is_some() {
-        mask |= 16;
-    }
-    if patch.midpoints.is_some() {
-        mask |= 32;
-    }
-    if patch.flip.is_some() {
-        mask |= 64;
+    for field in WIRE_PATCH_FIELDS {
+        if field.present(patch) {
+            mask |= field.mask();
+        }
     }
     w.u8(mask);
-    if let Some(v) = &patch.a {
-        write_endpoint(table, w, v)?;
-    }
-    if let Some(v) = &patch.b {
-        write_endpoint(table, w, v)?;
-    }
-    if let Some(v) = &patch.points {
-        write_points(w, v);
-    }
-    if let Some(v) = &patch.name {
-        write_optional_string(table, w, v.as_deref())?;
-    }
-    if let Some(v) = &patch.midpoints {
-        write_points(w, v);
-    }
-    if let Some(v) = patch.flip {
-        w.u8(u8::from(v));
+    for field in WIRE_PATCH_FIELDS {
+        if field.present(patch) {
+            field.write(table, w, patch)?;
+        }
     }
     Ok(())
 }
 
 fn read_wire_patch(table: &[String], r: &mut Reader<'_>) -> Result<WirePatch, HistoryError> {
     let mask = r.u8()?;
-    // Bit 8 was the retired wire colour (docs/format-history.md §7.1). Consume
-    // its value so history files written before the field was removed still
-    // decode; it is discarded.
-    if mask & 8 != 0 {
-        let _ = read_optional_string(table, r)?;
+    let mut patch = WirePatch::default();
+    for field in WIRE_PATCH_FIELDS {
+        if mask & field.mask() != 0 {
+            field.read(table, r, &mut patch)?;
+        }
     }
-    Ok(WirePatch {
-        a: if mask & 1 != 0 {
-            Some(read_endpoint(table, r)?)
-        } else {
-            None
-        },
-        b: if mask & 2 != 0 {
-            Some(read_endpoint(table, r)?)
-        } else {
-            None
-        },
-        points: if mask & 4 != 0 {
-            Some(read_points(r)?)
-        } else {
-            None
-        },
-        name: if mask & 16 != 0 {
-            Some(read_optional_string(table, r)?)
-        } else {
-            None
-        },
-        midpoints: if mask & 32 != 0 {
-            Some(read_points(r)?)
-        } else {
-            None
-        },
-        flip: if mask & 64 != 0 {
-            Some(r.u8()? != 0)
-        } else {
-            None
-        },
-    })
+    Ok(patch)
 }
 
 fn write_array_ops<T, P>(
@@ -2090,8 +2213,19 @@ fn read_array_ops<T, P>(
     let mut ops = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
         match r.u8()? {
-            0 => ops.push(ArrayOp::Equal(r.vu()? as usize)),
-            1 => ops.push(ArrayOp::Delete(r.vu()? as usize)),
+            // Bound the skip counts early, before they can drive any slicing or
+            // cursor arithmetic. Apply re-checks them against the real source
+            // length because the reader does not know that length yet.
+            0 => ops.push(ArrayOp::Equal(read_count(
+                r,
+                MAX_DOCUMENT_ITEMS,
+                "equal items",
+            )?)),
+            1 => ops.push(ArrayOp::Delete(read_count(
+                r,
+                MAX_DOCUMENT_ITEMS,
+                "deleted items",
+            )?)),
             2 => {
                 let count = read_count(r, MAX_DOCUMENT_ITEMS, "inserted items")?;
                 let mut items = Vec::with_capacity(count.min(4096));
@@ -2289,7 +2423,7 @@ pub fn encode_document_payload(document: &Document) -> Result<Vec<u8>, HistoryEr
     let table = StringTable::build_parts(Some(document), &[], &[], None, &[])?;
     let mut w = Writer::new();
     w.u8(PAYLOAD_VERSION);
-    table.write(&mut w);
+    table.write(&mut w)?;
     write_document(&table, &mut w, document)?;
     Ok(w.finish())
 }
@@ -2335,7 +2469,7 @@ pub fn encode_history_block(block: &HistoryBlock) -> Result<Vec<u8>, HistoryErro
     )?;
     let mut w = Writer::new();
     w.u8(PAYLOAD_VERSION);
-    table.write(&mut w);
+    table.write(&mut w)?;
     w.vu(block.first_state as u64);
     match &block.base {
         Some(document) => {
@@ -2509,7 +2643,7 @@ pub fn encode_binary(journal: &HistoryJournal) -> Result<Vec<u8>, HistoryError> 
     let table = StringTable::build(journal)?;
     let mut w = Writer::new();
     w.u8(BINARY_VERSION);
-    table.write(&mut w);
+    table.write(&mut w)?;
     write_document(&table, &mut w, &journal.base)?;
 
     w.vu(journal.states.len() as u64);
@@ -2969,5 +3103,85 @@ mod tests {
         let decoded_file = decode_file(&file).expect("decode file");
         assert_eq!(decoded_file, journal);
         assert!(file.len() < bytes.len() + 13 || bytes.len() < 1000);
+    }
+
+    #[test]
+    fn legacy_wire_patch_colour_is_consumed_after_points_and_before_name() {
+        // Hand-built payload in the pre-retirement writer order:
+        // mask, a, b, points, colour, name, flip.
+        let mask = 1u8 | 2 | 4 | 8 | 16 | 64;
+        let bytes = vec![
+            mask, // a = Free([1, 2])
+            2, 0, 2, 0, 4, // b = Free([3, 4])
+            2, 0, 6, 0, 8, // points = [[10, 20]]
+            1, 0, 20, 0, 40, // retired colour = Some("red"); the value must be discarded
+            1, 0, // name = Some("name")
+            1, 1, // flip = true
+            1,
+        ];
+        let table = vec!["red".to_string(), "name".to_string()];
+        let mut reader = Reader::new(&bytes);
+        let patch = read_wire_patch(&table, &mut reader).expect("decode legacy wire patch");
+        assert_eq!(
+            patch.a,
+            Some(Endpoint::Free(FreeEndpoint { free: [1.0, 2.0] }))
+        );
+        assert_eq!(
+            patch.b,
+            Some(Endpoint::Free(FreeEndpoint { free: [3.0, 4.0] }))
+        );
+        assert_eq!(patch.points, Some(vec![[10.0, 20.0]]));
+        assert_eq!(patch.name, Some(Some("name".into())));
+        assert_eq!(patch.midpoints, None);
+        assert_eq!(patch.flip, Some(true));
+        assert!(reader.at_end(), "reader consumed the wrong number of bytes");
+    }
+
+    #[test]
+    fn hostile_array_ops_return_errors_instead_of_panicking() {
+        let before = vec![1, 2, 3];
+        let equal_past_end = apply_array(&before, &[ArrayOp::<i32, ()>::Equal(4)], |item, _| {
+            Ok(*item)
+        });
+        assert!(equal_past_end.is_err());
+        let delete_overflow = apply_array(
+            &before,
+            &[ArrayOp::<i32, ()>::Delete(usize::MAX)],
+            |item, _| Ok(*item),
+        );
+        assert!(delete_overflow.is_err());
+        let modify_past_end = apply_array(
+            &before,
+            &[ArrayOp::<i32, ()>::Modify(vec![None, None, None, None])],
+            |item, _| Ok(*item),
+        );
+        assert!(modify_past_end.is_err());
+
+        let patch = DocumentPatch {
+            circuits: Some(vec![ArrayOp::Delete(usize::MAX)]),
+            ..DocumentPatch::default()
+        };
+        assert!(try_apply_document_patch(&doc(), &patch).is_err());
+    }
+
+    #[test]
+    fn oversized_strings_fail_encoding_instead_of_writing_unreadable_files() {
+        let oversized = "x".repeat(MAX_STRING_BYTES + 1);
+
+        let mut named = doc();
+        named.name = oversized.clone();
+        assert!(encode_document_payload(&named).is_err());
+
+        let mut named_component = doc();
+        let mut comp = component("c1", "gate.and", 0, 0);
+        comp.name = oversized.clone();
+        named_component.circuits[0].components.push(comp);
+        assert!(encode_document_payload(&named_component).is_err());
+
+        let mut long_id = doc();
+        long_id.circuits[0]
+            .components
+            .push(component(&oversized, "gate.and", 0, 0));
+        assert!(encode_document_payload(&long_id).is_err());
     }
 }
