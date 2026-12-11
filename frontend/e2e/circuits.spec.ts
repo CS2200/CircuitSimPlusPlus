@@ -148,7 +148,7 @@ test("a load error clears once fixed, and the banner can be dismissed", async ({
   // The chip opens the unified problems view; clicking a message navigates.
   await errorChip.click();
   const panel = page.getByRole("dialog", { name: "Circuit problems" });
-  await expect(panel).toContainText("Blocking problems");
+  await expect(panel).toContainText("Errors");
   await panel.locator(".problem-link").first().click();
   await expect(panel).not.toBeVisible();
 

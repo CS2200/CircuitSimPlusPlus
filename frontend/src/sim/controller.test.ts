@@ -89,6 +89,8 @@ describe("SimController", () => {
     };
     const ctl = new SimController(core, (cb) => cb());
     const doc = buildMockDemoDoc();
+    // A real subcircuit definition the engine can select as its root.
+    doc.addCircuit("sub1");
     expect(await ctl.loadSheet(doc, "sub1", null)).toBe(true);
     expect(roots.at(-1)).toBe("sub1");
     expect(ctl.currentRoot()).toBe("sub1");

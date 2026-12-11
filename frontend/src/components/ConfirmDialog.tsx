@@ -5,8 +5,8 @@ import { useEffect, useRef } from "react";
  * an action destroys something, like deleting a circuit. Replaces
  * `window.confirm`, which is unstyled, blocks the page, and reads like an error.
  *
- * Escape and clicking outside cancel; Enter confirms (the confirm button takes
- * focus, so the keyboard path is the natural one).
+ * Escape and clicking outside cancel. A destructive dialog focuses **Cancel**
+ * so a stray Enter cannot confirm it; a non-destructive one focuses Confirm.
  */
 export default function ConfirmDialog({
   title,
@@ -25,8 +25,9 @@ export default function ConfirmDialog({
   onCancel: () => void;
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    confirmRef.current?.focus();
+    (danger ? cancelRef : confirmRef).current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -35,7 +36,7 @@ export default function ConfirmDialog({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel]);
+  }, [onCancel, danger]);
 
   return (
     <div
@@ -51,7 +52,7 @@ export default function ConfirmDialog({
         </div>
         <p className="settings-hint confirm-body">{body}</p>
         <div className="settings-foot confirm-foot">
-          <button className="secondary" onClick={onCancel}>
+          <button ref={cancelRef} className="secondary" onClick={onCancel}>
             Cancel
           </button>
           <button ref={confirmRef} className={danger ? "danger" : undefined} onClick={onConfirm}>

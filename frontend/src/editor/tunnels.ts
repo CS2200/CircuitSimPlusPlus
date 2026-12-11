@@ -193,12 +193,14 @@ function localSidePins(
   circuits: readonly CsxCircuit[],
   children: ReadonlyMap<number, number[]>,
 ): { compId: string; pin: string; bits: number }[] {
-  const start = circuit.wires.findIndex((w) =>
-    [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === portId && e.pin === "local"),
+  // The local pin may carry more than one lead; inspect all of them, not just
+  // the first wire found (a dead spur must not mask a connected lead).
+  const starts = circuit.wires.flatMap((w, i) =>
+    [w.a, w.b].some((e) => isPinEndpoint(e) && e.comp === portId && e.pin === "local") ? [i] : [],
   );
-  if (start < 0) return [];
-  const seen = new Set<number>([start]);
-  const queue = [start];
+  if (starts.length === 0) return [];
+  const seen = new Set<number>(starts);
+  const queue = [...starts];
   const pins = new Map<string, { compId: string; pin: string; bits: number }>();
   while (queue.length > 0) {
     const i = queue.pop()!;
@@ -565,8 +567,9 @@ function endpointPoint(
  * The affected component is the group's generated wiring plus every local lead
  * and every wire joined to them, in either direction. All pin/free terminals
  * that were on that component are then connected in a plain star anchored at a
- * real pin. That is always representable under the no-join–join rule, and it
- * preserves the electrical net the tunnel group created. Geometry may change.
+ * real pin. This is a simple, readable representation (join–join bridges are
+ * also legal), and it preserves the electrical net the tunnel group created.
+ * Geometry may change.
  */
 export function turnTunnelGroupPlain(
   circuit: CsxCircuit,

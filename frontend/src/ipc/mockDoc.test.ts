@@ -42,6 +42,19 @@ describe("mock core: demo document mode (U5)", () => {
     expect(res.net_map.length).toBeLessThan(wireCount);
   });
 
+  it("rejects unparseable bytes and a missing explicit root instead of the demo", async () => {
+    const core = createMockCore();
+    const bad = await core.api.loadCircuit({ bytes: new TextEncoder().encode("not a csx") });
+    expect(bad.ok).toBe(false);
+    expect(bad.errors[0]?.message).toMatch(/not a \.csx/);
+    const missing = await core.api.loadCircuit({
+      bytes: bytesOf(buildMockDemoDoc().toJson()),
+      root: "nope",
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.errors[0]?.message).toMatch(/no circuit named 'nope'/);
+  });
+
   it("reports named components by component-array index (CompId convention)", async () => {
     const { res } = await loadDemo();
     // `value_net` (contract v1.2) rides along on each entry; assert the

@@ -108,9 +108,8 @@ export default function SettingsDialog({
   defaultBits: number;
   /** Gate input count seeded on newly placed gates. */
   defaultInputs: number;
-  /** Show a memory part's clock pin on placement (§93). */
+  /** Pause the run when a component reads an unknown/floating value. */
   pauseOnUnknown: boolean;
-  /** Show a memory part's reset pin on placement (§93). */
   onPauseOnUnknown: (v: boolean) => void;
   /** Default clock-speed exponent (hz = 10^(exp/10)). */
   defaultHz: number;
@@ -410,7 +409,17 @@ export default function SettingsDialog({
                   "Default clock speed",
                   "Where the speed slider starts (the transport bar owns it while running).",
                   defaultHz,
-                  HZ_CHOICES.map((h) => ({ value: h.exp, label: h.label })),
+                  [
+                    ...HZ_CHOICES.map((h) => ({ value: h.exp, label: h.label })),
+                    ...(HZ_CHOICES.some((h) => h.exp === defaultHz)
+                      ? []
+                      : [
+                          {
+                            value: defaultHz,
+                            label: `${Math.round(10 ** (defaultHz / 10))} Hz`,
+                          },
+                        ]),
+                  ].sort((a, b) => a.value - b.value),
                   onDefaultHz,
                 )}
                 <p className="settings-hint">

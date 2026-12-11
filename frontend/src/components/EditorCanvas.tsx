@@ -265,6 +265,13 @@ export default forwardRef<
   useEffect(() => {
     tool.onButton = (compId, down) => {
       if (sim === undefined) return;
+      // An instance view is read-only: the engine's interactive root is the
+      // real root sheet, so this sheet's document-order index would address an
+      // unrelated component. Inline value editing has the same guard.
+      if (instancePath !== "") {
+        onNotify?.("Push buttons are read-only in an instance view");
+        return;
+      }
       // A poke is only meaningful while the clock is paused (the play loop steps
       // whole cycles); pressing while running would inject at an arbitrary point.
       if (sim.store.status?.running ?? false) {
@@ -276,12 +283,12 @@ export default forwardRef<
         const idx = doc.circuit(sheetRef.current).components.findIndex((c) => c.id === compId);
         if (idx < 0) return;
         await sim.poke(idx, "out", { v: down ? "1" : "0", x: "", z: "" });
-      })();
+      })().catch((err: unknown) => onNotify?.(String(err)));
     };
     return () => {
       tool.onButton = undefined;
     };
-  }, [tool, sim, doc, onNotify]);
+  }, [tool, sim, doc, onNotify, instancePath]);
 
   // Center the camera once per document (never re-center on edits).
   const initialBounds = useMemo(() => {
@@ -608,7 +615,19 @@ export default forwardRef<
       ) {
         return;
       }
-      if (document.querySelector(".help-overlay") !== null) return;
+      // Hidden full views and dialogs must not route keys into the canvas.
+      // Selects/radio groups own their own arrow/Enter/Escape handling, and the
+      // status bar owns clickable chips: none of them should delete or rotate a
+      // part behind the focused widget.
+      if (document.querySelector(".help-overlay, .wave-view, .history-view") !== null) return;
+      if (
+        target !== null &&
+        target.closest(
+          "[aria-haspopup], [role='listbox'], [role='radiogroup'], [role='menu'], [role='menubar'], .app-statusbar",
+        ) !== null
+      ) {
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       let handled = true;
       if (mod && !e.shiftKey && e.key.toLowerCase() === "z") doc.undo();

@@ -2122,7 +2122,9 @@ export class ToolMachine {
   }
 
   private commitWire(w: WiringState, b: CsxEndpoint, points: readonly Vec2[]): void {
-    const pts: [number, number][] = points.map((p) => [p.x, p.y]);
+    // The final leg can retrace its anchor (e.g. Enter/click finish at the last
+    // snapped point); never persist a zero-length segment.
+    const pts: [number, number][] = cleanPolyline(points).map((p) => [p.x, p.y]);
     if (pts.length >= 2) {
       // Keep only the clicked waypoints that survived as STRICT-INTERIOR
       // vertices — a collinear click leaves no corner, and the endpoints are not

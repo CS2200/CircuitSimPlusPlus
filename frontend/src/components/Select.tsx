@@ -26,6 +26,8 @@ export default function Select<T extends string | number>({
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  /** Focus the selected option once per opening, not again on scroll/resize. */
+  const focusedOpenRef = useRef(false);
   const [pos, setPos] = useState<{
     left: number;
     minWidth: number;
@@ -74,6 +76,7 @@ export default function Select<T extends string | number>({
       if (e.key === "Escape") {
         e.stopPropagation();
         setOpen(false);
+        btnRef.current?.focus();
       }
     };
     document.addEventListener("mousedown", onDown, true);
@@ -88,6 +91,45 @@ export default function Select<T extends string | number>({
     };
   }, [open, place]);
 
+  // Move focus into the open list (the selected option), and let arrow keys /
+  // Home / End walk the options. Buttons activate on Enter/Space natively.
+  useEffect(() => {
+    if (!open) {
+      focusedOpenRef.current = false;
+      return;
+    }
+    if (pos === null) return;
+    const pop = popRef.current;
+    if (pop === null) return;
+    const items = (): HTMLButtonElement[] => [
+      ...pop.querySelectorAll<HTMLButtonElement>("[role='option']"),
+    ];
+    if (!focusedOpenRef.current) {
+      focusedOpenRef.current = true;
+      const selected = items().find((item) => item.getAttribute("aria-selected") === "true");
+      (selected ?? items()[0])?.focus();
+    }
+    const onKey = (e: KeyboardEvent) => {
+      const list = items();
+      if (list.length === 0) return;
+      const at = list.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const next =
+          at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
+        list[next]?.focus();
+      } else if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        e.stopPropagation();
+        list[e.key === "Home" ? 0 : list.length - 1]?.focus();
+      }
+    };
+    pop.addEventListener("keydown", onKey);
+    return () => pop.removeEventListener("keydown", onKey);
+  }, [open, pos]);
+
   return (
     <div className="select">
       <button
@@ -99,6 +141,12 @@ export default function Select<T extends string | number>({
         aria-label={label}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
       >
         <span className="select-value">{current?.label ?? ""}</span>
         <span className="select-caret" aria-hidden="true">
@@ -132,6 +180,7 @@ export default function Select<T extends string | number>({
                 onClick={() => {
                   onChange(o.value);
                   setOpen(false);
+                  btnRef.current?.focus();
                 }}
               >
                 {o.label}

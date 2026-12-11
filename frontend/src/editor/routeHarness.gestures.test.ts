@@ -617,7 +617,9 @@ describe("gesture zoo — no wire degenerates across random edits", () => {
           const v = errors(h).find(
             (x) => x.kind === "zero-length-segment" || x.kind === "midpoint-off-wire",
           );
-          if (v !== undefined) failures.push(`seed ${seed}: ${v.message}`);
+          if (v !== undefined) {
+            failures.push(`seed ${seed}: ${v.message}`);
+          }
         }
       }
     }

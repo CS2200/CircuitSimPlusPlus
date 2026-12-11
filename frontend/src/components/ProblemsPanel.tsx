@@ -6,16 +6,18 @@ import { safeTunnelWidthTarget, tunnelProblems } from "../editor/tunnels";
 import { safeWidthFix, type SceneWarning } from "../editor/docScene";
 
 /**
- * “Check circuit” results (the editor's Problems panel). The load banner shows
- * at most three errors and only after a load; this lists the complete set on
- * demand, without disturbing the running simulation, and every row can jump to
- * its sheet/part/wire.
+ * Unified Circuit problems panel: live canvas warnings plus the complete error
+ * set — load/validation results, fatal runtime halts (with cycle), shorts and
+ * command failures. It opens from either status-bar badge or Circuit ▸ Check
+ * Circuit; checking validates the live document without disturbing the run.
+ * Rows/messages jump to the sheet and part/pin/wire they name when possible.
  */
 export default function ProblemsPanel({
   open,
   doc,
   errors,
   warnings = [],
+  loadWarnings = [],
   sheetName,
   checking,
   onClose,
@@ -30,6 +32,8 @@ export default function ProblemsPanel({
   errors: readonly LoadError[];
   /** Live canvas diagnostics (only the open sheet; no load needed). */
   warnings?: readonly SceneWarning[];
+  /** Non-fatal engine load notices (migration fallback, digest mismatch). */
+  loadWarnings?: readonly LoadError[];
   /** Human sheet name for the warning rows. */
   sheetName?: string;
   checking: boolean;
@@ -55,7 +59,7 @@ export default function ProblemsPanel({
   }, [open, onClose]);
 
   if (!open) return null;
-  const warningCount = warnings.length;
+  const warningCount = warnings.length + loadWarnings.length;
   const total = errors.length + warningCount;
   const safeTunnelFixes = doc.circuits.reduce(
     (n, circuit) =>
@@ -81,7 +85,7 @@ export default function ProblemsPanel({
               ? "Checking…"
               : total === 0
                 ? "No problems found."
-                : `${total} item${total === 1 ? "" : "s"} — Go opens the sheet and highlights the part or wire.`}
+                : `${total} item${total === 1 ? "" : "s"} — click a message or Go to open its sheet and highlight the part or wire.`}
           </span>
         </div>
         <section className="settings-section">
@@ -130,6 +134,41 @@ export default function ProblemsPanel({
                     </li>
                   );
                 })}
+                {loadWarnings.map((warning, i) => {
+                  const where = loadErrorWhere(doc, warning);
+                  const canLocate =
+                    warning.wire_idx !== undefined ||
+                    warning.comp_id !== undefined ||
+                    /component '[^']+'/.test(warning.message);
+                  return (
+                    <li key={`lw${i}`} className="recovery-row problem-warning">
+                      <span className="recovery-meta">
+                        {canLocate ? (
+                          <button
+                            type="button"
+                            className="problem-link"
+                            onClick={() => onLocate(warning)}
+                            title="Go to this notice"
+                          >
+                            ⚠ {warning.message}
+                          </button>
+                        ) : (
+                          <strong>⚠ {warning.message}</strong>
+                        )}
+                        <span className="settings-hint">
+                          load notice
+                          {warning.circuit !== "" ? ` · on “${warning.circuit}”` : ""}
+                          {where !== null ? ` · ${where}` : ""}
+                        </span>
+                      </span>
+                      {canLocate && (
+                        <span className="recovery-actions">
+                          <button onClick={() => onLocate(warning)}>Go</button>
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
@@ -143,7 +182,7 @@ export default function ProblemsPanel({
             </p>
           ) : (
             <>
-              <h3 className="problems-subhead">Blocking problems</h3>
+              <h3 className="problems-subhead">Errors</h3>
               <ul className="recovery-list">
                 {errors.map((err, i) => {
                   const where = loadErrorWhere(doc, err);

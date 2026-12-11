@@ -689,6 +689,37 @@ describe("updateComponent", () => {
 });
 
 describe("wire ops", () => {
+  it("accepts a join–join bridge between two parent wires", () => {
+    const doc = CircuitDocument.create();
+    doc.addWire(0, {
+      a: { free: [0, 0] },
+      b: { free: [5, 0] },
+      points: [
+        [0, 0],
+        [5, 0],
+      ],
+    });
+    doc.addWire(0, {
+      a: { free: [0, 5] },
+      b: { free: [5, 5] },
+      points: [
+        [0, 5],
+        [5, 5],
+      ],
+    });
+    expect(() =>
+      doc.addWire(0, {
+        a: { join: { wire: 0, segment: 0 } },
+        b: { join: { wire: 1, segment: 0 } },
+        points: [
+          [2, 0],
+          [2, 5],
+        ],
+      }),
+    ).not.toThrow();
+    expect(doc.circuit(0).wires).toHaveLength(3);
+  });
+
   it("rejects invalid wires", () => {
     const doc = CircuitDocument.create();
     const a = doc.addComponent(0, { type: "gate.and", pos: [0, 0] });
@@ -701,7 +732,7 @@ describe("wire ops", () => {
           [1, 1],
         ],
       }),
-    ).toThrow("pin or free endpoint");
+    ).toThrow("a wire cannot join itself");
     expect(() =>
       doc.addWire(0, {
         a: { comp: "nope", pin: "out" },
@@ -1337,6 +1368,7 @@ describe("normalizeWireGrid (healing half-step wires)", () => {
     ]);
     expect(wire.midpoints).toEqual([[6, 2]]);
     expect(wire.a).toEqual({ comp: k, pin: "out" }); // still names its pin
+    expect(wire.b).toEqual({ free: [8, 2] }); // endpoint follows the drawn end
   });
 
   it("is the identity on an already-integral wire and makes no undo step", () => {
@@ -1386,6 +1418,46 @@ describe("junction vertices (segment picking splits at intersections)", () => {
     ]);
     // Both pieces are now separately pickable — the branch is the boundary.
     expect(doc.circuit(0).wires[1].b).toEqual({ join: { wire: 0, segment: 0 } });
+  });
+
+  it("splits a parent at every branch and reseats all join segments", () => {
+    const doc = CircuitDocument.create();
+    const k1 = doc.addComponent(0, { type: "wiring.constant", pos: [0, 0] });
+    const k2 = doc.addComponent(0, { type: "wiring.constant", pos: [4, 0] });
+    doc.addWire(0, {
+      a: { free: [0, 4] },
+      b: { free: [10, 4] },
+      points: [
+        [0, 4],
+        [10, 4],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: k1, pin: "out" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [3, 1],
+        [3, 4],
+      ],
+    });
+    doc.addWire(0, {
+      a: { comp: k2, pin: "out" },
+      b: { join: { wire: 0, segment: 0 } },
+      points: [
+        [7, 1],
+        [7, 4],
+      ],
+    });
+    const circuit = doc.circuit(0);
+    expect(circuit.wires[0].points).toEqual([
+      [0, 4],
+      [3, 4],
+      [7, 4],
+      [10, 4],
+    ]);
+    // Each child's join lands on the piece containing its meeting point.
+    expect(circuit.wires[1].b).toEqual({ join: { wire: 0, segment: 0 } });
+    expect(circuit.wires[2].b).toEqual({ join: { wire: 0, segment: 1 } });
   });
 });
 

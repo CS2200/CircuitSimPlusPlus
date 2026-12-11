@@ -105,7 +105,6 @@ const GATE_TYPES = [
   "gate.nor",
   "gate.xnor",
   "gate.buffer",
-  "gate.controlled-buffer",
 ];
 
 const OTHER_TYPES = [
@@ -115,6 +114,8 @@ const OTHER_TYPES = [
   "wiring.power",
   "wiring.ground",
   "wiring.tunnel",
+  "wiring.resistor",
+  "wiring.controlled-buffer",
   "plexers.mux",
   "plexers.demux",
   "plexers.decoder",

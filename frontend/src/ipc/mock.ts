@@ -43,11 +43,13 @@ import type {
   LoadResult,
   NamedComponent,
   NamedKind,
+  PinMapEntry,
   SaveResult,
   Watch,
   WireValue,
 } from "./types";
-import { isPinEndpoint, pinKey, type CsxDocument } from "../model/csx";
+import { isPinEndpoint, pinKey, type CsxCircuit, type CsxDocument } from "../model/csx";
+import { simulationRoot } from "../model/document";
 import { deriveNets, type NetDerivation } from "../model/nets";
 import { MOCK_DEMO_CIRCUIT, MOCK_DEMO_COMPS, MOCK_DEMO_WIRES } from "./mockDemoSpec";
 
@@ -303,8 +305,41 @@ export class MockCore implements CoreApi {
       }
     }
     if (unnamed.length > 0) return { ok: false, errors: unnamed, net_map: [], named: [] };
+    // Bytes were supplied but did not parse: the real core reports a malformed
+    // file instead of quietly swapping in the demo circuit.
+    if (src.bytes !== undefined && doc === null) {
+      return {
+        ok: false,
+        errors: [
+          {
+            kind: "other",
+            message: "mock load_circuit: bytes are not a .csx document",
+            circuit: "",
+          },
+        ],
+        net_map: [],
+        named: [],
+      };
+    }
     const circuit =
-      src.root === undefined ? doc?.circuits[0] : doc?.circuits.find((c) => c.name === src.root);
+      src.root === undefined
+        ? doc?.circuits[simulationRoot(doc.circuits)]
+        : doc?.circuits.find((c) => c.name === src.root);
+    // An explicit root that names no circuit is a load error, not the demo.
+    if (doc !== null && circuit === undefined) {
+      return {
+        ok: false,
+        errors: [
+          {
+            kind: "other",
+            message: `mock load_circuit: no circuit named '${src.root ?? ""}'`,
+            circuit: src.root ?? "",
+          },
+        ],
+        net_map: [],
+        named: [],
+      };
+    }
     if (doc !== null && circuit !== undefined) {
       // Document-driven mode: nets come from the document's own derivation
       // (same union-find semantics as the engine's netlist builder, B3).
@@ -318,7 +353,28 @@ export class MockCore implements CoreApi {
         circuit: circuit.name,
         wires: n.wires,
       }));
-      const named = namedComponents(doc, derivation);
+      // Mirror the real core's pin_map shape for every derived net. The mock's
+      // editor-side derivation only knows nets that have wires, so a truly open
+      // pin remains unmapped here; the real engine nets every pin.
+      const compIndex = new Map(circuit.components.map((c, i) => [c.id, i]));
+      const pin_map: PinMapEntry[] = derivation.nets.flatMap((n) =>
+        n.pins.flatMap((key) => {
+          const sep = key.indexOf(":");
+          const index = compIndex.get(key.slice(0, sep));
+          return index === undefined
+            ? []
+            : [
+                {
+                  net: n.id,
+                  instance: "",
+                  circuit: circuit.name,
+                  comp_id: index,
+                  pin: key.slice(sep + 1),
+                },
+              ];
+        }),
+      );
+      const named = namedComponents(circuit, derivation);
       this.named = named;
       for (const comp of circuit.components) {
         if ((comp.type === "mem.ram" || comp.type === "mem.rom") && comp.name !== undefined) {
@@ -345,7 +401,7 @@ export class MockCore implements CoreApi {
         });
       }
       this.emitFullState(); // initial paint: one batch with every net
-      return { ok: true, errors: [], net_map, named };
+      return { ok: true, errors: [], net_map, pin_map, named };
     }
 
     // Standalone mode (legacy; U9 tests): hardcoded internal demo circuit.
@@ -1041,7 +1097,7 @@ function mockRleHexImage(text: string, depth: number): { image: Uint32Array; def
 }
 
 /** Watch-addressable components (named, of the four contract kinds). */
-function namedComponents(doc: CsxDocument, derivation: NetDerivation): NamedComponent[] {
+function namedComponents(circuit: CsxCircuit, derivation: NetDerivation): NamedComponent[] {
   const VALUE_PIN: Record<NamedKind, string> = {
     register: "q",
     ram: "dout",
@@ -1049,7 +1105,7 @@ function namedComponents(doc: CsxDocument, derivation: NetDerivation): NamedComp
     probe: "in",
   };
   const named: NamedComponent[] = [];
-  doc.circuits[0].components.forEach((comp, index) => {
+  circuit.components.forEach((comp, index) => {
     const kind = NAMED_KINDS[comp.type];
     if (comp.name === undefined || kind === undefined) return;
     // The mock derives nets from WIRES only, so a value pin that nothing is
@@ -1060,7 +1116,7 @@ function namedComponents(doc: CsxDocument, derivation: NetDerivation): NamedComp
       name: comp.name,
       kind,
       comp_id: index,
-      circuit: doc.circuits[0].name,
+      circuit: circuit.name,
       ...(value_net !== undefined && { value_net }),
     });
   });

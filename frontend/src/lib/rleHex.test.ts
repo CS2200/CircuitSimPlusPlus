@@ -16,6 +16,13 @@ describe("rle-hex codec (format-v2 §7)", () => {
     expect(parseRleHex("")).toEqual([]);
   });
 
+  it("keeps the low 32 bits of a 9–16 digit word", () => {
+    // A straight Number() of 2^64-1 rounds to exactly 2^64, so `>>> 0` would
+    // wrongly yield 0; the engine's 32-bit word is all ones.
+    expect(parseRleHex("ffffffffffffffff")).toEqual([0xffffffff]);
+    expect(parseRleHex("2-100000001")).toEqual([1, 1]);
+  });
+
   it("rejects malformed tokens and hostile expansion", () => {
     expect(() => parseRleHex("zz")).toThrow(/bad token/);
     expect(() => parseRleHex("0-ff")).toThrow(/bad run count/);

@@ -154,24 +154,34 @@ export function pinStateColor(
 
 /**
  * Final colours for the pin markers. Coincident pins share one spot, so an
- * unconnected marker drawn on top must not hide a live state underneath: every
- * marker at that point inherits the first live colour found there (a pin with
- * its own state keeps it).
+ * unconnected/floating marker drawn on top must not hide a live state
+ * underneath. A definite state (0/1/X) at the point wins; a floating Z marker
+ * inherits it rather than covering it with blue.
  */
 export function resolvePinMarks(
-  marks: readonly { at: Vec2; kind: PinKind; state: string | null }[],
+  marks: readonly { at: Vec2; kind: PinKind; state: string | null; floating?: boolean }[],
   fallback: (kind: PinKind) => string,
 ): { at: Vec2; kind: PinKind; color: string }[] {
-  const stateAt = new Map<string, string>();
+  const stateAt = new Map<string, { color: string; floating: boolean }>();
   for (const mark of marks) {
+    if (mark.state === null) continue;
     const key = `${mark.at.x},${mark.at.y}`;
-    if (mark.state !== null && !stateAt.has(key)) stateAt.set(key, mark.state);
+    const floating = mark.floating === true;
+    const prev = stateAt.get(key);
+    if (prev === undefined || (prev.floating && !floating)) {
+      stateAt.set(key, { color: mark.state, floating });
+    }
   }
-  return marks.map((mark) => ({
-    at: mark.at,
-    kind: mark.kind,
-    color: mark.state ?? stateAt.get(`${mark.at.x},${mark.at.y}`) ?? fallback(mark.kind),
-  }));
+  return marks.map((mark) => {
+    const shared = stateAt.get(`${mark.at.x},${mark.at.y}`);
+    const color =
+      mark.state === null || mark.floating === true
+        ? shared?.floating === false
+          ? shared.color
+          : (mark.state ?? shared?.color ?? null)
+        : mark.state;
+    return { at: mark.at, kind: mark.kind, color: color ?? fallback(mark.kind) };
+  });
 }
 
 // ---- family tints, pin markers and live values (UI_OVERHAUL §21) ----
@@ -577,9 +587,9 @@ function drawSevenSeg(
  * left alone, and `X`/`Z` stay symbolic — there is nothing to zero-pad.
  */
 export function valueTextAtWidth(val: WireValue, mode: ValueMode, bits: number): string {
-  const text = formatValue(val, mode);
-  if (text === "X" || text === "Z") return text;
   const w = Math.min(32, Math.max(1, bits));
+  const text = formatValue(val, mode, w);
+  if (text === "X" || text === "Z") return text;
   if (mode === "hex") {
     return `0x${text.replace(/^0x/, "").toUpperCase().padStart(hexWidthFor(w), "0")}`;
   }
@@ -1336,7 +1346,7 @@ function drawGhostComponent(
   if (shape !== null) {
     renderer.drawPath(rotatePath(shape.body, gcx, gcy, rot), {
       ...stroke,
-      fill: "rgba(91,141,239,0.10)",
+      ...(shape.filled === false ? {} : { fill: "rgba(91,141,239,0.10)" }),
     });
     for (const extra of shape.extra) {
       renderer.drawPath(rotatePath(extra, gcx, gcy, rot), stroke);
@@ -2070,11 +2080,15 @@ export class DocScene {
     tol = CORNER_TOL,
   ): { wireIdx: number; pointIdx: number; point: Vec2 } | null {
     const candidates = this.wireIndex.queryRect(inflateRect(pointRect(world), tol));
+    // Structural junction vertices are branch anchors, not user bend handles;
+    // clicking one should select the wire/branch rather than enter bend mode.
+    const junctionAt = new Set(this.junctionDots.map((j) => `${j.at.x},${j.at.y}`));
     let best: { d: number; wireIdx: number; pointIdx: number } | null = null;
     for (const i of candidates) {
       if (this.generatedWires.has(i)) continue;
       const pts = this.wires[i].points;
       for (let k = 1; k + 1 < pts.length; k++) {
+        if (junctionAt.has(`${pts[k][0]},${pts[k][1]}`)) continue;
         const d = Math.hypot(world.x - pts[k][0], world.y - pts[k][1]);
         if (d <= tol && (best === null || d < best.d)) {
           best = { d, wireIdx: i, pointIdx: k };
@@ -2405,7 +2419,12 @@ export class DocScene {
     const inDots = new Map<string, Vec2[]>();
     const outDots = new Map<string, Vec2[]>();
     const otherDots = new Map<string, Vec2[]>();
-    const pinMarks: { at: Vec2; kind: PinKind; state: string | null }[] = [];
+    const pinMarks: {
+      at: Vec2;
+      kind: PinKind;
+      state: string | null;
+      floating?: boolean;
+    }[] = [];
     const addDot = (groups: Map<string, Vec2[]>, color: string, at: Vec2): void => {
       const group = groups.get(color);
       if (group !== undefined) group.push(at);
@@ -2430,7 +2449,12 @@ export class DocScene {
         // bus keeps the shared bus hue. With no sim value it keeps its family
         // colour, so a freshly placed or unconnected part stays calm.
         const live = showValues ? this.livePinValue(comp, p.name, sim) : undefined;
-        pinMarks.push({ at: dot, kind: p.kind, state: pinStateColor(live, p.bitsize, theme) });
+        pinMarks.push({
+          at: dot,
+          kind: p.kind,
+          state: pinStateColor(live, p.bitsize, theme),
+          floating: live !== undefined && wireValueState(live) === "z",
+        });
       }
       // A text annotation: no body box and no pins — just the label, sitting at
       // the rect's left, vertically centred (UI_OVERHAUL §37). A selection
@@ -2615,7 +2639,9 @@ export class DocScene {
         gateInputCount(comp.attrs ?? {}),
       );
       if (shape !== null) {
-        renderer.drawBody(rotatePath(shape.body, cx, cy, rot), look);
+        const body = rotatePath(shape.body, cx, cy, rot);
+        if (shape.filled === false) renderer.drawPath(body, strokeStyle);
+        else renderer.drawBody(body, look);
         for (const extra of shape.extra) {
           renderer.drawPath(rotatePath(extra, cx, cy, rot), strokeStyle);
         }

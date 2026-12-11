@@ -6,6 +6,7 @@ import {
   isFreeEndpoint,
   isJoinEndpoint,
   isPinEndpoint,
+  wireSegmentCount,
   type CsxCircuit,
   type CsxComponent,
   type CsxDocument,
@@ -32,8 +33,8 @@ import {
  *
  * Invariants maintained by every op:
  *  - wire endpoints resolve: pins name existing components; joins name an
- *    existing wire and a valid segment (DESIGN.md §5.2);
- *  - every wire has at least one pin endpoint (no join–join wires);
+ *    existing wire and a valid segment; free ends carry an open coordinate
+ *    (DESIGN.md §5.2). Join–join bridges are valid;
  *  - deleting wires cascades to junction dependents, and survivors' join
  *    indices are renumbered (wire identity = array index);
  *  - component ids are unique per circuit;
@@ -160,16 +161,30 @@ export class CircuitDocument {
   }
 
   static fromJson(text: string): CircuitDocument {
-    const data = JSON.parse(text) as CsxDocument;
+    const parsed: unknown = JSON.parse(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("malformed .csx: expected a JSON object");
+    }
+    const data = parsed as CsxDocument;
     if (data.format !== CSX_FORMAT) {
       throw new Error(`not a CircuitSim++ file (format=${JSON.stringify(data.format)})`);
+    }
+    if (!Array.isArray(data.circuits)) {
+      throw new Error("malformed .csx: circuits is not an array");
+    }
+    for (const circuit of data.circuits) {
+      if (
+        circuit === null ||
+        typeof circuit !== "object" ||
+        !Array.isArray(circuit.components) ||
+        !Array.isArray(circuit.wires)
+      ) {
+        throw new Error("malformed .csx: a circuit's components/wires is not an array");
+      }
     }
     migrate(data);
     if (data.version !== CSX_VERSION) {
       throw new Error(`unsupported .csx version ${JSON.stringify(data.version)}`);
-    }
-    if (!Array.isArray(data.circuits)) {
-      throw new Error("malformed .csx: circuits is not an array");
     }
     migratePinTerminals(data);
     const repaired = repairSelfJoins(data);
@@ -490,10 +505,12 @@ export class CircuitDocument {
           // The end segment's axis BEFORE the move: after translating the endpoint,
           // that segment may turn diagonal — repairEnd() slides the adjacent bend so
           // the wire keeps leaving the pin orthogonally ("routes stretch", never skew).
-          const axisA = glueA ? segmentAxis(w.points[0], w.points[1]) : null;
-          const axisB = glueB
-            ? segmentAxis(w.points[w.points.length - 1], w.points[w.points.length - 2])
-            : null;
+          const axisA =
+            glueA && w.points.length >= 2 ? segmentAxis(w.points[0], w.points[1]) : null;
+          const axisB =
+            glueB && w.points.length >= 2
+              ? segmentAxis(w.points[w.points.length - 1], w.points[w.points.length - 2])
+              : null;
           let points = w.points.map((p, i) => {
             const moving =
               (i === 0 && (glueA || joinA)) || (i === w.points.length - 1 && (glueB || joinB));
@@ -506,7 +523,7 @@ export class CircuitDocument {
     let wires = wiresMoved;
     if (moveWires) {
       // Moved parents stretch their junction children's targets with them.
-      for (const i of movedWires) wires = reprojectJunctionDependents(wires, i);
+      wires = reprojectJunctionDependents(wires);
       // A partial move can slide an interior bend; drop any midpoint no longer on
       // the resulting path (whole-wire translations keep theirs, offset above).
       wires = wires.map(filterMidpoints);
@@ -557,10 +574,13 @@ export class CircuitDocument {
     if (ids.size === 0) return;
     const c = this.circuit(circuitIdx);
     const map = ccw ? prevRot : nextRot;
+    // Screen coordinates are y-down: E→S is a VISUAL clockwise turn, so a
+    // left-of-pivot point moves UP. Derive both branches from the same matrix
+    // as layout.ts's S/N cases rather than by intuition.
     const turn = (p: { x: number; y: number }): { x: number; y: number } =>
       ccw
-        ? { x: pivot.x - (p.y - pivot.y), y: pivot.y + (p.x - pivot.x) }
-        : { x: pivot.x + (p.y - pivot.y), y: pivot.y - (p.x - pivot.x) };
+        ? { x: pivot.x + (p.y - pivot.y), y: pivot.y - (p.x - pivot.x) }
+        : { x: pivot.x - (p.y - pivot.y), y: pivot.y + (p.x - pivot.x) };
     const isTurned = (rot: CsxComponent["rot"]): boolean => rot === "N" || rot === "S";
     const components = c.components.map((comp) => {
       if (!ids.has(comp.id)) return comp;
@@ -612,9 +632,22 @@ export class CircuitDocument {
       }
       wires = repairJunctionGeometry(wires);
     }
-    wires = this.followWithReroute(wires, ids, byId, updated, updatedCircuits, internal);
+    // Reroute against the ROTATED parent wires, not the pre-turn circuit: a
+    // branch joining a parent inside the block would otherwise be routed toward
+    // the old hub/parent geometry.
+    const rotatedCircuit: CsxCircuit = { ...updated, wires };
+    const rotatedCircuits = this.data.circuits.map((cc, i) =>
+      i === circuitIdx ? rotatedCircuit : cc,
+    );
+    wires = this.followWithReroute(wires, ids, byId, rotatedCircuit, rotatedCircuits, internal);
+    let next: CsxCircuit = { ...c, components, wires };
+    // A rotated tunnel port moves its group's generated hub too; rebuilding the
+    // affected groups keeps the backbone/joins valid, exactly as a move does.
+    next = regenerateAllTunnelGroups(next, this.tunnelPinGeometry());
+    const repaired = repairJunctionGeometry(next.wires);
+    if (repaired !== next.wires) next = { ...next, wires: repaired };
     const label = `rotate ${ids.size} components`;
-    this.exec(label, undefined, this.replaceCircuit(circuitIdx, { ...c, components, wires }));
+    this.exec(label, undefined, this.replaceCircuit(circuitIdx, next));
   }
 
   /**
@@ -684,7 +717,7 @@ export class CircuitDocument {
       if (!samePoints(followed.points, w.points)) moved.push(i);
       return followed;
     });
-    for (const i of moved) next = reprojectJunctionDependents(next, i);
+    next = reprojectJunctionDependents(next);
     return next;
   }
 
@@ -724,22 +757,10 @@ export class CircuitDocument {
       if (!samePoints(followed.points, w.points)) moved.push(i);
       return followed;
     });
-    for (const i of moved) next = reprojectJunctionDependents(next, i);
+    next = reprojectJunctionDependents(next);
     return next;
   }
 
-  /**
-   * Resolve every pin end in every circuit against the CURRENT layout, and save
-   * nothing: no undo entry, no dirty flag. A wire end that names a pin IS at
-   * that pin (the model's own promise); a file can name a pin whose body has
-   * since been sized differently — a hand-authored one, a converted one, or one
-   * this app wrote before a symbol grew (§56). Nothing moves unless a point was
-   * actually stale, so this is the identity on a file already in step.
-   *
-   * The editor calls it once per load, which is why it writes through
-   * `replaceCircuits` rather than `exec`: the loaded document has no history yet
-   * and must not read as unsaved.
-   */
   /**
    * Load-time healing for wire geometry: wires are drawn on the whole grid, so
    * free endpoints and interior bends written by an older build (which allowed
@@ -772,9 +793,35 @@ export class CircuitDocument {
             midpoints = rounded;
           }
         }
-        if (!wireChanged) return w;
-        circuitChanged = true;
-        return { ...w, points, ...(midpoints !== undefined && { midpoints }) };
+        // Free endpoints carry their own coordinate; keep them in step with the
+        // drawn polyline too (otherwise a stale half-step endpoint survives a
+        // save/load even though the points were already rounded).
+        let a = w.a;
+        let b = w.b;
+        if (isFreeEndpoint(a) && points.length > 0) {
+          const p = points[0];
+          if (p[0] !== a.free[0] || p[1] !== a.free[1]) {
+            a = { free: [p[0], p[1]] };
+            wireChanged = true;
+          }
+        }
+        if (isFreeEndpoint(b) && points.length > 0) {
+          const p = points[points.length - 1];
+          if (p[0] !== b.free[0] || p[1] !== b.free[1]) {
+            b = { free: [p[0], p[1]] };
+            wireChanged = true;
+          }
+        }
+        if (wireChanged) {
+          circuitChanged = true;
+          return { ...w, a, b, points, ...(midpoints !== undefined && { midpoints }) };
+        }
+        // Points and midpoints may already be integral but a free endpoint stale.
+        if (a !== w.a || b !== w.b) {
+          circuitChanged = true;
+          return { ...w, a, b };
+        }
+        return w;
       });
       if (!circuitChanged) return c;
       changed = true;
@@ -800,6 +847,18 @@ export class CircuitDocument {
     if (changed) this.replaceCircuits(circuits);
   }
 
+  /**
+   * Resolve every pin end in every circuit against the CURRENT layout, and save
+   * nothing: no undo entry, no dirty flag. A wire end that names a pin IS at
+   * that pin (the model's own promise); a file can name a pin whose body has
+   * since been sized differently — a hand-authored one, a converted one, or one
+   * this app wrote before a symbol grew (§56). Nothing moves unless a point was
+   * actually stale, so this is the identity on a file already in step.
+   *
+   * The editor calls it once per load, which is why it writes through
+   * `replaceCircuits` rather than `exec`: the loaded document has no history yet
+   * and must not read as unsaved.
+   */
   normalizePinEnds(): void {
     if (this.pinGeometry === undefined) return;
     let changed = false;
@@ -1040,9 +1099,7 @@ export class CircuitDocument {
     // needed because internal joins point past the destination's wire base.
     if (needsRoute.length > 0) {
       let combined: CsxWire[] = [...c.wires, ...newWires];
-      for (const idx of needsRoute) {
-        combined = reprojectJunctionDependents(combined, c.wires.length + idx);
-      }
+      combined = reprojectJunctionDependents(combined);
       newWires = combined.slice(c.wires.length);
     }
     this.exec(
@@ -1331,16 +1388,28 @@ export class CircuitDocument {
   /** Add a wire; returns its index. Throws on any invariant violation. */
   addWire(circuitIdx: number, w: WireInit, coalesceKey?: string): number {
     const c = this.circuit(circuitIdx);
-    validateWire(c, w, c.wires.length);
+    // No stored wire may contain a zero-length segment; callers can hand us a
+    // route whose final leg retraced its anchor.
+    const clean: WireInit = { ...w, points: dedupePoints(w.points) };
+    validateWire(c, clean, c.wires.length);
     // A branch landing mid-segment becomes a vertex on its parent immediately,
     // so a later second-click selection can take the piece on either side.
-    const withNew = [...c.wires, w] as CsxWire[];
+    const withNew = [...c.wires, clean] as CsxWire[];
+    const nextWires = insertJunctionVertices(withNew);
+    const newIdx = c.wires.length;
+    const placed = nextWires[newIdx];
+    if (placed !== undefined) {
+      const points = dedupePoints(placed.points);
+      if (points.length !== placed.points.length) {
+        nextWires[newIdx] = { ...placed, points };
+      }
+    }
     this.exec(
       "add wire",
       coalesceKey,
       this.replaceCircuit(circuitIdx, {
         ...c,
-        wires: insertJunctionVertices(withNew),
+        wires: nextWires,
       }),
     );
     return c.wires.length;
@@ -1381,14 +1450,14 @@ export class CircuitDocument {
     const target: CsxWire = {
       ...w,
       [end]: next,
-      points: points.map((p) => [p[0], p[1]] as [number, number]),
+      points: dedupePoints(points).map((p) => [p[0], p[1]] as [number, number]),
     };
     // A hand-drawn route belongs to the old endpoint; the new one gets a clean
     // route and no stale midpoints.
     delete target.midpoints;
     validateWire(c, target, wireIdx);
     let wires = c.wires.map((x, i) => (i === wireIdx ? target : x));
-    wires = reprojectJunctionDependents(wires, wireIdx);
+    wires = reprojectJunctionDependents(wires);
     this.exec("connect wire", coalesceKey, this.replaceCircuit(circuitIdx, { ...c, wires }));
   }
 
@@ -1413,11 +1482,12 @@ export class CircuitDocument {
     const w = c.wires[wireIdx];
     if (w === undefined) throw new RangeError(`no wire at index ${wireIdx}`);
     if (points.length < 2) throw new Error("a wire needs at least 2 points");
+    const cleanPoints = dedupePoints(points);
     let wires = c.wires.map((x, i) => {
       if (i !== wireIdx) return x;
       const next: CsxWire = {
         ...x,
-        points: points.map((p) => [p[0], p[1]] as [number, number]),
+        points: cleanPoints.map((p) => [p[0], p[1]] as [number, number]),
       };
       // A direct point edit keeps only the midpoints still present as vertices;
       // a caller that MOVED a bend passes the translated set explicitly.
@@ -1432,7 +1502,7 @@ export class CircuitDocument {
       }
       return next;
     });
-    wires = reprojectJunctionDependents(wires, wireIdx);
+    wires = reprojectJunctionDependents(wires);
     this.exec(
       label,
       coalesceKey ?? undefined,
@@ -1465,7 +1535,7 @@ export class CircuitDocument {
     };
     const set = new Set(idxs);
     let wires = c.wires.map((x, i) => (set.has(i) ? clearOne(x) : x));
-    for (const i of set) wires = reprojectJunctionDependents(wires, i);
+    wires = reprojectJunctionDependents(wires);
     this.exec("clear wire midpoints", undefined, this.replaceCircuit(circuitIdx, { ...c, wires }));
   }
 
@@ -1488,10 +1558,34 @@ export class CircuitDocument {
       this.removeWires(circuitIdx, new Set([wireIdx]));
       return;
     }
+    const realBend = (i: number): boolean => {
+      if (i <= 0 || i >= last) return false;
+      const a = w.points[i - 1];
+      const b = w.points[i];
+      const c = w.points[i + 1];
+      return Math.abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-9;
+    };
+    const bends = w.points.map((_, i) => i).filter(realBend);
+    if (bends.length === 0) {
+      // Every interior point is a structural junction vertex on a straight
+      // route, so there is no user bend to drop: deleting the selected piece
+      // removes the wire (and cascades its branches) as before.
+      this.removeWires(circuitIdx, new Set([wireIdx]));
+      return;
+    }
     const seg = Math.max(0, Math.min(segment, last - 1));
     // Drop the bend this segment turns at: its far end, unless that is the
-    // wire's endpoint — then its near end is the interior one.
-    const drop = seg + 1 <= last - 1 ? seg + 1 : seg;
+    // wire's endpoint — then its near end is the interior one. Structural
+    // (collinear) junction vertices are never chosen as the bend.
+    const drop =
+      seg + 1 <= last - 1 && realBend(seg + 1)
+        ? seg + 1
+        : realBend(seg)
+          ? seg
+          : bends.reduce(
+              (best, i) => (Math.abs(i - seg) < Math.abs(best - seg) ? i : best),
+              bends[0],
+            );
     const points = w.points
       .filter((_, i) => i !== drop)
       .map((p) => [p[0], p[1]] as [number, number]);
@@ -1560,20 +1654,15 @@ export class CircuitDocument {
             errors.push(`${c.name}: wire ${i} junctions onto missing wire ${e.join.wire}`);
           } else if (
             e.join.segment < 0 ||
-            e.join.segment >= c.wires[e.join.wire].points.length - 1
+            e.join.segment >= wireSegmentCount(c.wires[e.join.wire].points)
           ) {
             errors.push(
               `${c.name}: wire ${i} junctions onto invalid segment of wire ${e.join.wire}`,
             );
           }
         }
-        const anchored =
-          isPinEndpoint(w.a) || isPinEndpoint(w.b) || isFreeEndpoint(w.a) || isFreeEndpoint(w.b);
-        if (!anchored) {
-          errors.push(
-            `${c.name}: wire ${i} has no pin or free endpoint (join–join wires are invalid)`,
-          );
-        }
+        // A join–join wire is a legitimate bridge: both parent wire nodes exist
+        // in the net model, so the bridge simply unions them.
       });
     }
     return errors;
@@ -1893,11 +1982,8 @@ export function allocComponentId(c: CsxCircuit): string {
 /** Wire op validation per DESIGN.md §5.2. Throws Error with a precise message. */
 export function validateWire(c: CsxCircuit, w: WireInit, selfIdx?: number): void {
   if (w.points.length < 2) throw new Error("a wire needs at least 2 points");
-  // At least one end must anchor to something real: a pin or a free (dangling)
-  // stop. Two junctions would be a wire connecting nothing.
-  if (!isPinEndpoint(w.a) && !isPinEndpoint(w.b) && !isFreeEndpoint(w.a) && !isFreeEndpoint(w.b)) {
-    throw new Error("a wire needs at least one pin or free endpoint (join–join wires are invalid)");
-  }
+  // Two join endpoints are a valid bridge between two parent wire nodes in the
+  // current net model; no pin/free anchor is required.
   for (const e of [w.a, w.b]) {
     if (isFreeEndpoint(e)) {
       // A free end carries only its drawn coordinate — nothing to validate.
@@ -1915,10 +2001,11 @@ export function validateWire(c: CsxCircuit, w: WireInit, selfIdx?: number): void
         throw new Error(`wire junctions onto missing wire ${e.join.wire}`);
       }
       const parent = c.wires[e.join.wire];
-      if (e.join.segment < 0 || e.join.segment >= parent.points.length - 1) {
+      const segs = wireSegmentCount(parent.points);
+      if (e.join.segment < 0 || e.join.segment >= segs) {
         throw new Error(
           `wire junctions onto segment ${e.join.segment} of wire ${e.join.wire}, ` +
-            `which has ${parent.points.length - 1} segment(s)`,
+            `which has ${segs} segment(s)`,
         );
       }
     }
@@ -1988,6 +2075,7 @@ function detachDeletedPins(wires: readonly CsxWire[], ids: ReadonlySet<string>):
 }
 
 export function removeWiresCascade(wires: CsxWire[], roots: ReadonlySet<number>): CsxWire[] {
+  if (roots.size === 0) return wires;
   const remap = wireRemovalRemap(wires, roots);
   const out: CsxWire[] = [];
   wires.forEach((w, i) => {
@@ -2175,6 +2263,23 @@ export function followWire(
   byId: ReadonlyMap<string, CsxComponent>,
   geom: NonNullable<CircuitDocument["pinGeometry"]>,
 ): CsxWire {
+  // The format permits empty `points` for one implied straight segment. Older
+  // migrations (notably v5→v6 reset ties) write exactly that; materialize the
+  // two attachment points so rendering, hit-testing, dragging and segment ops
+  // do not have to special-case an undrawn wire everywhere.
+  if (w.points.length < 2) {
+    const at = (ep: CsxWire["a"]): [number, number] | null => {
+      if (isFreeEndpoint(ep)) return [ep.free[0], ep.free[1]];
+      if (!isPinEndpoint(ep)) return null;
+      const comp = byId.get(ep.comp);
+      if (comp === undefined) return null;
+      const g = geom(comp, ep.pin);
+      return g === null ? null : [g.pos[0], g.pos[1]];
+    };
+    const a = at(w.a);
+    const b = at(w.b);
+    if (a !== null && b !== null) w = { ...w, points: [a, b] };
+  }
   const ends: ("a" | "b")[] = [];
   if (isPinEndpoint(w.a) && ids.has(w.a.comp)) ends.push("a");
   if (isPinEndpoint(w.b) && ids.has(w.b.comp)) ends.push("b");
@@ -2401,29 +2506,53 @@ export function insertJunctionVertices(wires: readonly CsxWire[]): CsxWire[] {
     }
     if (next !== null) out[i] = next;
   }
-  return out;
+  // A join that was already slightly off its parent (a hand-authored or older
+  // file) is now on a known segment; project the child endpoint onto it too.
+  return repairJunctionGeometry(out);
+}
+
+/** Turn any self-join (a structural impossible bridge) into a free end. */
+function sealSelfJoinWires(wires: CsxWire[]): CsxWire[] {
+  let changed = false;
+  const out = wires.map((w, i) => {
+    let next = w;
+    for (const end of ["a", "b"] as const) {
+      const ep = next[end];
+      if (!isJoinEndpoint(ep) || ep.join.wire !== i) continue;
+      const point = end === "a" ? next.points[0] : next.points[next.points.length - 1];
+      next = { ...next, [end]: { free: point ?? [0, 0] } };
+      changed = true;
+    }
+    return next;
+  });
+  return changed ? out : wires;
 }
 
 /** Re-seat every junction after a parent wire changed shape; identity when clean. */
 function repairJunctionGeometry(wires: CsxWire[]): CsxWire[] {
+  wires = sealSelfJoinWires(wires);
   if (!junctionNeedsRepair(wires)) return wires;
   let out = wires;
-  for (let i = 0; i < out.length; i++) out = reprojectJunctionDependents(out, i);
+  out = reprojectJunctionDependents(out);
   return out;
 }
 
 /** True when any join endpoint is off its parent's referenced segment. */
 function junctionNeedsRepair(wires: readonly CsxWire[]): boolean {
   for (const w of wires) {
-    if (w.points.length < 2) return true;
+    if (w.points.length === 1) return true;
     for (const end of ["a", "b"] as const) {
       const ep = w[end];
       if (!isJoinEndpoint(ep)) continue;
       const parent = wires[ep.join.wire];
-      if (parent === undefined || parent.points.length < 2) return true;
+      if (parent === undefined) return true;
       const seg = ep.join.segment;
-      if (seg < 0 || seg + 1 >= parent.points.length) return true;
+      if (seg < 0 || seg >= wireSegmentCount(parent.points)) return true;
+      // Empty points are one implied straight segment; there is no stored
+      // point to reproject the child onto, and segment 0 is already valid.
+      if (parent.points.length < 2) continue;
       const p = end === "a" ? w.points[0] : w.points[w.points.length - 1];
+      if (p === undefined) continue;
       const near = nearestOnSegment(p, parent.points[seg], parent.points[seg + 1]);
       if (Math.hypot(p[0] - near[0], p[1] - near[1]) > REPAIR_EPS) return true;
     }
@@ -2433,59 +2562,66 @@ function junctionNeedsRepair(wires: readonly CsxWire[]): boolean {
 
 /**
  * Junction geometry invariant: a join endpoint must lie on its target
- * segment. After a wire's polyline changed, every LATER wire joining onto a
- * moved wire gets its terminal point re-projected onto the (clamped)
- * segment, its segment reference fixed up, and its end segment repaired.
- * Parents always precede children (a join only targets earlier wires), so a
- * single forward pass suffices. Pure.
+ * segment. Re-seat every join to a fixed point, not just later-index children:
+ * Rust accepts a join to any wire index (including forward references and
+ * chains), and a moved parent can affect a wire that itself parents another
+ * join. Iterating to stability also preserves an unrelated join already sitting
+ * on an interior parent vertex (its point is still on its stored segment, so
+ * there is nothing to change). Pure.
  */
-export function reprojectJunctionDependents(
-  wires: readonly CsxWire[],
-  movedIdx: number,
-): CsxWire[] {
+export function reprojectJunctionDependents(wires: readonly CsxWire[]): CsxWire[] {
   const out: CsxWire[] = wires.slice();
-  const moved = new Set<number>([movedIdx]);
-
-  /** Seat one joined endpoint of `w` on its (live) parent segment; null if it is
-   *  a pin end, degenerate, or its parent is not there. */
-  const seat = (w: CsxWire, end: "a" | "b"): CsxWire | null => {
-    const ep = w[end];
-    if (!isJoinEndpoint(ep)) return null; // a pin or free end has no parent to seat on
-    const parent = out[ep.join.wire];
-    if (parent === undefined || parent.points.length < 2 || w.points.length < 2) return null;
-    const segment = Math.max(0, Math.min(ep.join.segment, parent.points.length - 2));
-    const pts = w.points.map((p) => [p[0], p[1]] as [number, number]);
-    const idx = end === "a" ? 0 : pts.length - 1;
-    const adjIdx = end === "a" ? 1 : pts.length - 2;
-    const axis = segmentAxis(pts[idx], pts[adjIdx]);
-    pts[idx] = nearestOnSegment(pts[idx], parent.points[segment], parent.points[segment + 1]);
-    return filterMidpoints({
-      ...w,
-      [end]: { join: { wire: ep.join.wire, segment } },
-      points: repairEnd(pts, end, axis),
-    });
-  };
-
-  // The wire's OWN joins first (UI_OVERHAUL §81): a branch dragged away from a
-  // parent that is staying put still has to end up ON that parent — and the
-  // dependents pass below only ever touches its children.
-  for (const end of ["a", "b"] as const) {
-    const seated = seat(out[movedIdx], end);
-    if (seated !== null) out[movedIdx] = seated;
-  }
-  for (let i = movedIdx + 1; i < wires.length; i++) {
-    const w = out[i];
-    let next: CsxWire | null = null;
-    for (const end of ["a", "b"] as const) {
-      const ep = (next ?? w)[end];
-      if (!isJoinEndpoint(ep) || !moved.has(ep.join.wire)) continue;
-      const seated = seat(next ?? w, end);
-      if (seated !== null) next = seated;
+  // A join chain is at most one per wire end; n+2 passes are more than enough
+  // to propagate a move through every chain, even with forward references.
+  const maxRounds = Math.max(2, out.length + 2);
+  for (let round = 0; round < maxRounds; round++) {
+    let changed = false;
+    for (let i = 0; i < out.length; i++) {
+      const w = out[i];
+      if (w === undefined) continue;
+      for (const end of ["a", "b"] as const) {
+        const ep = w[end];
+        if (!isJoinEndpoint(ep)) continue;
+        const parent = out[ep.join.wire];
+        if (parent === undefined) continue;
+        if (parent.points.length < 2) {
+          // Empty points are one implied straight segment; only the segment
+          // index has to be canonical.
+          if (ep.join.segment !== 0) {
+            out[i] = { ...w, [end]: { join: { wire: ep.join.wire, segment: 0 } } };
+            changed = true;
+          }
+          continue;
+        }
+        if (w.points.length < 2) continue;
+        const segCount = wireSegmentCount(parent.points);
+        const segment = Math.max(0, Math.min(ep.join.segment, segCount - 1));
+        const pts = w.points.map((p) => [p[0], p[1]] as [number, number]);
+        const idx = end === "a" ? 0 : pts.length - 1;
+        const adjIdx = end === "a" ? 1 : pts.length - 2;
+        const at = pts[idx];
+        // Keep the stored segment: join identity includes it, and switching to
+        // a merely-nearer neighbour would silently change the engine's
+        // mid-segment attachment (and timing) on an unrelated edit.
+        const targetPoint = nearestOnSegment(
+          at,
+          parent.points[segment],
+          parent.points[segment + 1],
+        );
+        const pointMoved = Math.hypot(at[0] - targetPoint[0], at[1] - targetPoint[1]) > REPAIR_EPS;
+        const segmentMoved = segment !== ep.join.segment;
+        if (!pointMoved && !segmentMoved) continue;
+        const axis = segmentAxis(pts[idx], pts[adjIdx]);
+        if (pointMoved) pts[idx] = [targetPoint[0], targetPoint[1]];
+        out[i] = filterMidpoints({
+          ...w,
+          [end]: { join: { wire: ep.join.wire, segment } },
+          points: repairEnd(pts, end, axis),
+        });
+        changed = true;
+      }
     }
-    if (next !== null) {
-      out[i] = next;
-      moved.add(i);
-    }
+    if (!changed) break;
   }
   return out;
 }

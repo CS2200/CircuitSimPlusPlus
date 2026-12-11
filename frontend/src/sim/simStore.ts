@@ -47,6 +47,8 @@ export class SimStore {
   netToWires: ReadonlyMap<NetId, WireIdx[]> | null = null;
   named: readonly NamedComponent[] = [];
   loadErrors: readonly LoadError[] = [];
+  /** Non-fatal notices from a successful load (migration fallback, digest). */
+  loadWarnings: readonly LoadError[] = [];
   status: SimStatus | null = null;
   halted: SimHalted | null = null;
   /** The current session's latest DTA report (cleared by load/reset). */
@@ -124,9 +126,11 @@ export class SimStore {
     wireToNetByInstance: Map<string, Map<WireIdx, NetId>>,
     named: NamedComponent[],
     pinToNetByInstance: Map<string, Map<string, NetId>> = new Map(),
+    loadWarnings: readonly LoadError[] = [],
   ): void {
     this.wireToNetByInstance = wireToNetByInstance;
     this.pinToNetByInstance = pinToNetByInstance;
+    this.loadWarnings = loadWarnings;
     // The root sheet keeps the flat map the rest of the UI (waveform, pulses)
     // already keys on.
     this.wireToNet = wireToNetByInstance.get("") ?? new Map();
@@ -186,6 +190,10 @@ export class SimStore {
 
   onHalted(halted: SimHalted): void {
     this.halted = halted;
+    // The halt itself is authoritative for the cycle and means the run is no
+    // longer playing, even when a following status event is delayed or absent.
+    this._cycle = halted.cycle;
+    if (this.status !== null) this.status = { ...this.status, running: false };
     this.bump();
   }
 
@@ -234,6 +242,7 @@ export class SimStore {
     this.netToWires = null;
     this.named = [];
     this.loadErrors = [];
+    this.loadWarnings = [];
     this.status = null;
     this.halted = null;
     this.timing = null;

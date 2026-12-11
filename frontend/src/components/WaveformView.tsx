@@ -23,6 +23,7 @@ import {
   type WaveSignal,
 } from "../sim/waveform";
 import { wireValueState } from "../lib/value";
+import { wireStateColor } from "../editor/docScene";
 import type { WireValue } from "../ipc/types";
 import { MinusIcon, PlusIcon } from "./icons";
 
@@ -447,7 +448,7 @@ export default function WaveformView({
         } else {
           const y =
             state === "high" ? top : state === "low" || state === "disconnected" ? bottom : mid;
-          const color = theme.wire[state];
+          const color = wireStateColor(theme, state);
           if (state === "high") {
             ctx.fillStyle = mixAlpha(color, 0.12);
             ctx.fillRect(x0, top, x1 - x0, bottom - top);

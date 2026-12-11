@@ -85,8 +85,8 @@
   --accent: #3b6fd4;
 }
 
-/* OLED (default): true-black surfaces and saturated state colors tuned
- * for black backgrounds (frontend/UI_OVERHAUL.md §2). */
+/* OLED: true-black surfaces and saturated state colors tuned for black
+ * backgrounds (frontend/UI_OVERHAUL.md §2). Dark is the default theme. */
 [data-theme="oled"] {
   color-scheme: dark;
 
@@ -1753,6 +1753,10 @@ input[type="number"] {
 .sim-banner-link:hover,
 .sim-err-link:hover {
   text-decoration: underline;
+}
+
+.sim-short.sim-banner-link {
+  font-weight: 600;
 }
 
 .sim-err-link {

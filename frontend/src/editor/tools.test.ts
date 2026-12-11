@@ -1348,8 +1348,9 @@ describe("delete / copy / paste / rotate", () => {
     tool.rotateSelection();
     const c = doc.circuit(0);
     const turned = (id: string) => c.components.find((x) => x.id === id);
-    expect(turned(and)).toMatchObject({ rot: "S", pos: [15, 14] });
-    expect(turned(not)).toMatchObject({ rot: "S", pos: [15, 6] });
+    // Screen y is down: a clockwise block turn moves the left-hand AND UP.
+    expect(turned(and)).toMatchObject({ rot: "S", pos: [15, 5] });
+    expect(turned(not)).toMatchObject({ rot: "S", pos: [17, 15] });
     // The internal wire turned with the block and still lands on both pins.
     const wire = c.wires[0];
     const a = pinPosition(turned(and)!, "out");

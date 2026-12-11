@@ -21,6 +21,12 @@ function randomWord(rand: () => number, bits: number): number {
  * unset holes (which encode as zero but still read as empty in the grid).
  */
 describe("MemoryImage", () => {
+  it("keeps the low 32 bits of a 9–16 digit word", () => {
+    const image = MemoryImage.parse("ffffffffffffffff", 4, 32);
+    expect(image.words[0]).toBe(0xffffffff);
+    expect(image.defined[0]).toBe(1);
+  });
+
   it("matches parseRleHex/encodeRleHex on dense images", () => {
     const rand = rng(1);
     for (const bits of [1, 4, 8, 16, 32]) {

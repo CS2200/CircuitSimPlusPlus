@@ -1,8 +1,8 @@
-# UI Overhaul — Pan Gestures, OLED Themes, Right-Dock Inspector
+# UI Overhaul — Pan Gestures, Themes, Right-Dock Inspector
 
-**Status:** planned (2026-10-15, human-directed). Frontend-owned document:
-`DESIGN.md` and `docs/tasks/**` are human-only, so the three UX decisions below
-are recorded here until the human folds them into `DESIGN.md` §7.1.
+**Status:** implemented / living design log (started 2026-10-15). Frontend-owned
+document: `DESIGN.md` and `docs/tasks/**` are human-only, so UX decisions are
+recorded here until the human folds them into `DESIGN.md` §7.1.
 
 > **Reading order.** §1–§3 are normative. From §7 on this is a per-pass
 > changelog, written as each batch landed. **Where a later section contradicts an
@@ -74,13 +74,23 @@ Ctrl+drag; Shift+drag is now pan. Documented in the in-app help overlay.
 
 ### 2.1 Catalog
 
-Three preconfigured themes, in picker order:
+The shipped palette catalogue, in picker order. **Dark is the default**; an
+existing `oled` preference is migrated once to Dark, while OLED remains
+selectable.
 
-| id      | name      | role                                                                                          |
-| ------- | --------- | --------------------------------------------------------------------------------------------- |
-| `oled`  | **OLED**  | **Default.** True-black background; saturated wire hues tuned for black; `color-scheme: dark` |
-| `dark`  | **Dark**  | The pre-overhaul dark theme, unchanged (baseline-compatible)                                  |
-| `light` | **Light** | The pre-overhaul light theme, unchanged                                                       |
+| id                | name            | role                                                          |
+| ----------------- | --------------- | ------------------------------------------------------------- |
+| `oled`            | OLED            | True-black background; saturated wire hues tuned for black    |
+| `dark`            | **Dark**        | **Default.** The pre-overhaul dark theme, baseline-compatible |
+| `midnight`        | Midnight        | Deep blue-black                                               |
+| `nord`            | Nord            | Cool arctic palette                                           |
+| `dracula`         | Dracula         | Violet night palette                                          |
+| `gruvbox`         | Gruvbox         | Warm retro palette                                            |
+| `solarized`       | Solarized       | Ethan Schoonover's dark Solarized                             |
+| `contrast`        | High contrast   | Stronger text/wire separation                                 |
+| `light`           | Light           | The pre-overhaul light theme                                  |
+| `paper`           | Paper           | Warm light paper                                              |
+| `solarized-light` | Solarized Light | Ethan Schoonover's light Solarized                            |
 
 Every theme block defines the full custom-property set the canvas consumes
 (`resolveTheme` in `src/render/theme.ts`): `--bg`, `--grid`, `--panel`,
@@ -117,7 +127,8 @@ separate surfaces; wire colors pushed brighter/saturated for black):
 ### 2.2 Preference & application
 
 - **Persistence:** `localStorage["csx.theme"]`. Unknown/missing/unreadable
-  values fall back to `oled`. The preference is per-user, per-machine — _not_
+  values fall back to `dark`; one legacy default (`oled`) is migrated once, then
+  a later deliberate OLED choice sticks. The preference is per-user, per-machine — _not_
   part of the `.csx` document (the format's `settings` is normative and
   delivery-specific; `DELAY.md`/format-v2 §2 stays untouched).
 - **Application:** `data-theme="<id>"` on `.app`; the canvas host re-resolves
@@ -1047,12 +1058,10 @@ committed screenshot baselines need the usual `--update-snapshots` pass on CI.
 ## 35. Follow-up batch Z (2026-10-16): dull idle wires, true color when data flows
 
 - **Idle wires are tinted, never grey.** Before a sim value reaches a wire it now
-  draws in `dullColor()` — its **identity color mixed halfway toward the
-  background** — instead of the flat `--wire-disconnected` slate. The identity is
-  the wire's user-chosen `color` if it has one (UI_OVERHAUL §12), otherwise its
-  **net's bus hue** (`theme.bus[netId % 5]`), the same hue a bus already used, now
-  extended to single-bit wires so every wire carries a tint (and wires on one net
-  share it). `--wire-disconnected` now only neutralises junction dots.
+  draws in `dullColor()` — its **identity colour mixed toward the background** —
+  instead of the flat `--wire-disconnected` slate. The identity is the shared
+  theme bus hue; per-wire custom colours are retired (§121). `--wire-disconnected`
+  is reserved for junction dots and genuinely unused pinless nets.
 - **The true color comes in when data flows.** Once `sim.valueForWire(i)` is
   defined the wire brightens to its real color: a chosen color, the bus hue for a
   live bus, or the per-state logic color (`low`/`high`/`x`/`z`) for a single-bit
@@ -1730,9 +1739,9 @@ unnecessary segment removes the entire wire").
   itself. Delete then takes only that piece.
 - **What a piece means.** A branch goes on its own (its parent survives). A
   segment delete **shortens** the wire by dropping the bend that segment turns
-  at, so both endpoints stay attached — a wire here _is_ a connection, and its
-  ends cannot dangle (that is why a redundant "end segment" cannot simply be
-  trimmed off; dangling ends are still the deferred feature of DESIGN §5.2). A
+  at, so both endpoints stay attached — a wire here _is_ a connection. (Free
+  endpoints landed in v7, so a deliberate dangling stop is now a supported
+  state; see §121 for the later grid/junction cleanup.) A
   wire drawn without bends is nothing but that segment, so deleting it deletes
   the wire. Junction dependents are re-projected onto the new geometry, and the
   delete is its own undo step (`remove wire segment`) — it never merges into the
@@ -1813,6 +1822,10 @@ per-part **observed** delay needs a new IPC field, which is a contract change
 
 ## 71. Follow-up batch BJ (2026-10-19): power and ground
 
+> **Geometry superseded by §121:** power/ground are now integral 2×3 symbols,
+> VCC's port facing down and GND's up by default. The no-attrs engine rule and
+> the constant behaviour below still hold.
+
 Two fixed sources, for the schematic habit: **Power** (a 1) and **Ground** (a 0),
 placed from the Wiring group and drawn like a constant whose caption is its value.
 They are `wiring.power` / `wiring.ground` — new _type strings_, which the format
@@ -1824,6 +1837,9 @@ part means. Distinct glyphs (the legacy bar / rake) and the **transistor** are t
 rest of the primitives bullet.
 
 ## 72. Follow-up batch BK (2026-10-19): a rake and a bar
+
+> **Geometry superseded by §121:** the modern VCC/GND symbols are upright and
+> port-facing-down/up; the caption rationale still applies.
 
 Power and ground (§71) get their classical glyphs: **ground is a rake** (three
 bars of decreasing width), **power is a bar on a stem**, both drawn inside the
@@ -3314,3 +3330,37 @@ though Settings still showed the preference. It now receives the same
 
 **Acceptance:** e2e opens a version preview with `csx.invertTouchpad=1` and
 checks a downward wheel moves the camera in the inverted direction.
+
+## 121. Wiring, signal previews, and unified errors (2026-12-11)
+
+- **Comparator labels.** Operands are labelled A/B; operand and relation labels
+  follow the pins through rotation instead of staying on the east edge. The
+  noisy CircuitSim CE "unsigned comparison" hint is gone.
+- **Live pin previews.** Every terminal takes the state colour its net would show
+  (including an open output, through the engine's per-pin `pin_map`). A definite
+  0 is a green-tinged grey; a 1 is a brighter emerald/mint so the two states are
+  distinct; known buses keep the bus hue. Coincident markers share a live state
+  rather than hiding it under a default family colour.
+- **Power and ground.** VCC and GND use integral 2×3 symbols, with VCC's port
+  facing down and GND's up by default. Wires snap to whole grid units, route
+  lanes are rounded to the lattice, and older half-step points are normalized on
+  load.
+- **Resistor.** `wiring.resistor` is a two-terminal passive: a floating side is
+  pulled to the other side's drive, but it never fights an active driver. With
+  both sides driven it drives nothing.
+- **Selection and wiring.** Multi-part rotation turns the block (positions,
+  facings, internal wires); an empty-canvas click starts a wire only when
+  nothing is selected, otherwise it deselects. Junction meeting points become
+  parent-wire vertices immediately, so a second-click segment stops at a branch.
+- **Diagnostics.** A pinless net (a free trunk plus its branches) is drawn as
+  intentionally unused grey. Bare open wire ends are no longer warnings; tunnel
+  disconnection still is. The status bar carries both `⚠ warnings` and
+  `⛔ errors`; both open the Circuit problems panel, whose warnings and errors
+  cover load errors, runtime halts (with cycle), shorts, command failures and
+  the latest Check Circuit result. Problem and banner messages are jump targets.
+- **Transport.** Play/pause, tick, cycle, run-to/run-until and the speed slider
+  are joined by **Back** (`Ctrl+Shift+J`): one full-cycle rewind to a bounded
+  checkpoint ring, restoring memories/registers/in-flight work and pausing first.
+
+**Acceptance:** frontend lint / unit / build green; core tests green; the load
+error E2E checks the error badge, panel, and clickable message navigation.

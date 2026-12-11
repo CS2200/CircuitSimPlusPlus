@@ -267,6 +267,15 @@ describe("properties coverage (UI_OVERHAUL §18)", () => {
     expect(pins.find((p) => p.name === "in")?.bitsize).toBe(8);
     expect(pins.find((p) => p.name === "out")?.bitsize).toBe(16);
   });
+
+  it("the resistor is a two-terminal bidirectional part with a shared width", () => {
+    const pins = compPins({ type: "wiring.resistor", attrs: { bitsize: 8 } });
+    expect(pins.map((p) => [p.name, p.kind, p.bitsize])).toEqual([
+      ["a", "inout", 8],
+      ["b", "inout", 8],
+    ]);
+    expect(compPins({ type: "wiring.resistor" }).every((p) => p.bitsize === 1)).toBe(true);
+  });
 });
 
 function pin(name: string, attrs?: Record<string, unknown>, id?: string) {

@@ -1,4 +1,4 @@
-import { isFreeEndpoint, isPinEndpoint, pinKey, type CsxCircuit } from "./csx";
+import { isFreeEndpoint, isPinEndpoint, pinKey, wireSegmentCount, type CsxCircuit } from "./csx";
 
 /**
  * Client-side net derivation (FRONTEND.md U2): union-find over wire
@@ -149,8 +149,21 @@ function endpointNode(
     }
     return pinNode(e.comp, e.pin);
   }
+  if (e.join.wire === wireIdx) {
+    errors.push(`wire ${wireIdx} junctions onto itself`);
+    return null;
+  }
   if (e.join.wire < 0 || e.join.wire >= circuit.wires.length) {
     errors.push(`wire ${wireIdx} junctions onto missing wire ${e.join.wire}`);
+    return null;
+  }
+  const parent = circuit.wires[e.join.wire];
+  if (
+    parent === undefined ||
+    e.join.segment < 0 ||
+    e.join.segment >= wireSegmentCount(parent.points)
+  ) {
+    errors.push(`wire ${wireIdx} junctions onto an invalid segment of wire ${e.join.wire}`);
     return null;
   }
   return wireNode(e.join.wire);

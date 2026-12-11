@@ -28,10 +28,12 @@ export interface PasteResult {
 const RUN = /^(\d+)-([0-9a-fA-F]{1,16})$/;
 const WORD = /^[0-9a-fA-F]{1,16}$/;
 
-/** Parse a hex word. Up to 8 digits are exact in a JS number; wider tokens use
- * BigInt to keep the old decoder's low-32-bit behavior. */
+/** Parse a hex word as its low 32 bits. Up to 8 digits are exact in a JS
+ * number; a wider token must be masked in BigInt first, because
+ * `Number(BigInt("0xffffffffffffffff"))` rounds to exactly 2^64 and `>>> 0` then
+ * loses the real low bits. */
 function parseWord(text: string): number {
-  return text.length <= 8 ? Number.parseInt(text, 16) : Number(BigInt(`0x${text}`));
+  return text.length <= 8 ? Number.parseInt(text, 16) : Number(BigInt(`0x${text}`) & 0xffffffffn);
 }
 
 /** Split an image into tokens, matching `parseRleHex`'s whitespace rules. */

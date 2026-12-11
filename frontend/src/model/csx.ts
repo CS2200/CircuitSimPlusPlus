@@ -89,6 +89,11 @@ export interface CsxFreeEndpoint {
 
 export type CsxEndpoint = CsxPinEndpoint | CsxJoinEndpoint | CsxFreeEndpoint;
 
+/** Segment count for a wire: empty `points` is one implied straight segment. */
+export function wireSegmentCount(points: readonly [number, number][]): number {
+  return Math.max(2, points.length) - 1;
+}
+
 export interface CsxWire {
   a: CsxEndpoint;
   b: CsxEndpoint;

@@ -96,7 +96,7 @@ import { instantiators, usedByText } from "./lib/subcircuit";
 import { DEFAULT_PANEL_WIDTHS, loadPanelWidth, savePanelWidth, type PanelId } from "./panels";
 import {
   loadBoolPref,
-  loadNumPref,
+  loadBoundedNumPref,
   PREF_AUTOSAVE,
   PREF_AUTOSAVE_FILE,
   PREF_CLASSIC_NAV,
@@ -229,7 +229,8 @@ const HELP_SECTIONS: readonly { title: string; rows: readonly [string, string][]
       ["Green", "1 / high"],
       ["Blue", "Z / floating (nothing driving the net)"],
       ["Red", "X / contention (two drivers fighting), or a blocking error"],
-      ["Yellow", "warning — dangling input, open wire end, tunnel context"],
+      ["Yellow", "warning — dangling input or tunnel problem"],
+      ["Neutral grey", "an unused wire with no pin on its net"],
       ["Thick wire", "multi-bit bus; thickness follows the pin width"],
       ["Pulsing halo + badge", "width mismatch — the circuit cannot load until fixed"],
       ["Colorblind patterns", "Settings → Canvas: low dotted, Z dashed, X dash-dot"],
@@ -305,7 +306,9 @@ export default function App() {
   // animation, startup update check — per machine, all persisted.
   const [accent, setAccent] = useState<AccentId>(loadAccentPref);
   const [pulsesOn, setPulsesOn] = useState(() => loadBoolPref(PREF_PULSES, true));
-  const [pulseSpeed, setPulseSpeed] = useState(() => loadNumPref(PREF_PULSE_SPEED, 100));
+  const [pulseSpeed, setPulseSpeed] = useState(() =>
+    loadBoundedNumPref(PREF_PULSE_SPEED, 100, 10, 300),
+  );
   const [gridOn, setGridOn] = useState(() => loadBoolPref(PREF_GRID, false));
   /** Colorblind-friendly dash patterns for wire states (off by default). */
   const [wirePatterns, setWirePatterns] = useState(() => loadBoolPref(PREF_WIRE_PATTERNS, false));
@@ -326,8 +329,12 @@ export default function App() {
   const [showValues, setShowValues] = useState(() => loadBoolPref(PREF_SHOW_VALUES, true));
   const [showPerf, setShowPerf] = useState(() => loadBoolPref(PREF_SHOW_PERF, false));
   // Placement seeds (Settings → Editing) and the transport's start speed.
-  const [defaultBits, setDefaultBits] = useState(() => loadNumPref(PREF_DEFAULT_BITS, 1));
-  const [defaultInputs, setDefaultInputs] = useState(() => loadNumPref(PREF_DEFAULT_INPUTS, 2));
+  const [defaultBits, setDefaultBits] = useState(() =>
+    loadBoundedNumPref(PREF_DEFAULT_BITS, 1, 1, 32),
+  );
+  const [defaultInputs, setDefaultInputs] = useState(() =>
+    loadBoundedNumPref(PREF_DEFAULT_INPUTS, 2, 2, 32),
+  );
   // Whether a newly placed memory part shows its clock / reset pin
   // (UI_OVERHAUL §93). Off by default: the pins are opt-in, so a fresh
   // schematic is not covered in clock/reset stubs.
@@ -385,8 +392,18 @@ export default function App() {
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [problems, setProblems] = useState<LoadError[]>([]);
   const [problemsChecking, setProblemsChecking] = useState(false);
+  /** Document revision whose validation produced `problems`; edits invalidate it. */
+  const problemsRevision = useRef<number | null>(null);
+  /** Newest Check Circuit request; older overlapping requests must not stop its spinner. */
+  const checkSequence = useRef(0);
   /** Last transport command error (Surfaced in SimBar and the unified list). */
   const [commandError, setCommandError] = useState<string | null>(null);
+  useEffect(() => {
+    if (problemsRevision.current !== null && problemsRevision.current !== doc.revision) {
+      problemsRevision.current = null;
+      setProblems([]);
+    }
+  }, [doc.revision]);
   const [recoveries, setRecoveries] = useState<RecoveryMeta[]>([]);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   /** A close request waiting on the "Save your work?" answer. */
@@ -577,7 +594,7 @@ export default function App() {
     [historyTarget],
   );
   // Sim clock speed; lifted from SimBar so the Simulation menu shares it.
-  const [hzExp, setHzExp] = useState(() => loadNumPref(PREF_DEFAULT_HZ, 10)); // hz = 10^(exp/10)
+  const [hzExp, setHzExp] = useState(() => loadBoundedNumPref(PREF_DEFAULT_HZ, 10, 0, 30)); // hz = 10^(exp/10)
   /**
    * Circuits whose TAB is closed (§99), by name. Closing a tab never deletes the
    * circuit: it stays in the file and in the Circuits explorer, which reopens it.
@@ -607,15 +624,17 @@ export default function App() {
   const [enteringSheet, setEnteringSheet] = useState<number | null>(null);
   const simVersion = useSyncExternalStore(sim.store.subscribe, () => sim.store.getVersion());
   /**
-   * Load/validation errors the engine currently reports. Same source the sim
-   * banner uses, so the status-bar error count cannot disagree with it. Wrapped
-   * in `simVersion` because the store mutates its state in place.
+   * Load/validation errors the engine currently reports. The sim banner also
+   * shows runtime/command failures, so the status chip deliberately counts the
+   * union in `allErrors` rather than this source alone. Wrapped in `simVersion`
+   * because the store mutates its state in place.
    */
   const liveLoadErrors = useMemo(() => {
     const raw = sim.store.loadErrors;
     return raw.length > 0 ? mergeTunnelLoadErrors(raw, doc) : raw;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- simVersion invalidates the store
   }, [doc, sim.store.loadErrors, simVersion]);
+  const loadWarnings = sim.store.loadWarnings;
 
   // Current sheet name (safe while a doc/sheet swap is mid-render).
   const sheetName = doc.circuits[sheet]?.name;
@@ -644,6 +663,9 @@ export default function App() {
     const out: LoadError[] = [];
     const s = sim.store;
     const h = s.halted;
+    // `haltHighlight` and a short's root wire index are relative to the
+    // engine's interactive root, which can be a subcircuit definition sheet.
+    const rootName = sim.currentRoot() ?? rootCircuitName;
     const paused =
       h !== null &&
       (h.reason === "breakpoint" || h.reason === "floating-read" || h.reason === "stop");
@@ -653,7 +675,7 @@ export default function App() {
       out.push({
         kind: "other",
         message: `Halted at cycle ${h.cycle} — ${h.reason}: ${message}`,
-        circuit: rootCircuitName,
+        circuit: rootName,
         ...(comp !== null && { comp_id: comp }),
       });
     }
@@ -662,8 +684,8 @@ export default function App() {
       const wire = wires?.get(net)?.[0];
       out.push({
         kind: "other",
-        message: `Short circuit at cycle ${s.cycle} — a net is driven both 1 (high) and 0 (low)`,
-        circuit: rootCircuitName,
+        message: `Short circuit at cycle ${s.cycle} — net ${net} is driven both 1 (high) and 0 (low)`,
+        circuit: rootName,
         ...(wire !== undefined && { wire_idx: wire }),
       });
     }
@@ -690,6 +712,7 @@ export default function App() {
     }
     return [...byKey.values()];
   }, [liveLoadErrors, runtimeErrors, commandErrors, problems]);
+  const warningCount = (status?.warnings.length ?? 0) + loadWarnings.length;
 
   // Palette rail groups (UI_OVERHAUL §8): Subcircuits only exists while the
   // document has more than one circuit; if the active group disappears the
@@ -769,18 +792,23 @@ export default function App() {
     saveBoolPref(PREF_AUTOSAVE_FILE, autosaveFileOn);
   }, [autosaveFileOn]);
 
-  const resetAppearance = useCallback(() => {
+  const resetSettings = useCallback(() => {
     setTheme(DEFAULT_THEME);
     setAccent(DEFAULT_ACCENT);
     setPulsesOn(true);
+    setPulseSpeed(100);
     setGridOn(false);
+    setWirePatterns(false);
+    setShowTunnelWiring(false);
     setClassicNav(true);
     setInvertTouchpad(false);
     setInvertZoom(false);
+    setTime24h(true);
     setShowValues(true);
     setShowPerf(false);
     setDefaultBits(1);
     setDefaultInputs(2);
+    setPauseOnUnknown(false);
     setHzExp(10);
     setUpdateCheckOn(true);
     setAutosaveOn(true);
@@ -1086,9 +1114,15 @@ export default function App() {
       setDoc(d);
       setFilePathNow(path);
       setSheet(0);
+      setInstancePath(""); // a new document is never the old instance's view
       setClosedSheets(new Set()); // a new file opens with every tab
       setPendingRepairs(null); // a different document must not inherit them
       pendingRepairsRef.current = null;
+      // Problems and command failures belong to the old document.
+      problemsRevision.current = null;
+      setProblems([]);
+      setCommandError(null);
+      setProblemsOpen(false);
       // A new document has no observed run: do not briefly show the old
       // file's Timing table while the new load lands.
       sim.store.forgetTiming();
@@ -1696,8 +1730,10 @@ export default function App() {
       // unnamed (no path) so Save still goes through Save As…
       restored.markDirty();
       setSaveState({ kind: "dirty" });
-      adoptDoc(restored, entry?.path ?? null);
-      void sim.load(restored);
+      const restoredPath = entry?.path ?? null;
+      adoptDoc(restored, restoredPath);
+      const enginePath = restoredPath !== null ? realPathOf(restoredPath) : null;
+      void (enginePath !== null ? sim.loadEditedAt(restored, enginePath) : sim.load(restored));
       docKeyRef.current = newDocKey();
       recoveryKeyRef.current = key; // replaced (and discarded) on the next flush
       const label = entry?.path != null ? baseName(entry.path) : restored.name;
@@ -1871,8 +1907,11 @@ export default function App() {
       // Comes back dirty: the snapshot is unsaved work until the next save.
       restored.markDirty();
       setSaveState({ kind: "dirty" });
-      adoptDoc(restored, realPathOf(filePathRef.current));
-      void sim.load(restored);
+      const restoredPath = realPathOf(filePathRef.current);
+      adoptDoc(restored, restoredPath);
+      // A file-backed restore still resolves relative memory autoloads from the
+      // document's directory; `load` would use the process CWD instead.
+      void (restoredPath !== null ? sim.loadEditedAt(restored, restoredPath) : sim.load(restored));
       setHistoryOpen(false);
       setHistorySelectedId(null);
       toast(`Restored ${label}`);
@@ -2210,7 +2249,10 @@ export default function App() {
    */
   const locateLoadError = useCallback(
     (err: LoadError) => {
-      const ci = err.circuit === "" ? 0 : doc.circuitIdxByName(err.circuit);
+      // Empty circuit means the document/engine root: `main` when present, not
+      // necessarily circuits[0].
+      const ci =
+        err.circuit === "" ? simulationRoot(doc.circuits) : doc.circuitIdxByName(err.circuit);
       if (ci < 0) return;
       const c = doc.circuit(ci);
       const fromMsg = /component '([^']+)'/.exec(err.message)?.[1];
@@ -2242,25 +2284,29 @@ export default function App() {
 
   /** Click a runtime halt banner: open the root sheet and select the culprit. */
   const locateRuntimeHalt = useCallback(() => {
+    const rootName = sim.currentRoot() ?? rootCircuitName;
+    const rootIdx = doc.circuitIdxByName(rootName);
     const comp = sim.haltHighlight();
     if (comp === null) {
-      switchSheet(rootCircuit);
+      if (rootIdx >= 0) switchSheet(rootIdx);
       return;
     }
-    locateLoadError({ kind: "other", message: "", circuit: rootCircuitName, comp_id: comp });
-  }, [locateLoadError, rootCircuit, rootCircuitName, sim, switchSheet]);
+    locateLoadError({ kind: "other", message: "", circuit: rootName, comp_id: comp });
+  }, [doc, locateLoadError, rootCircuitName, sim, switchSheet]);
 
   /** Click a short banner: at least land on a wire carrying the contended net. */
   const locateRuntimeShort = useCallback(() => {
+    const rootName = sim.currentRoot() ?? rootCircuitName;
     for (const net of sim.store.contendedNets) {
       const wire = sim.store.netToWires?.get(net)?.[0];
       if (wire !== undefined) {
-        locateLoadError({ kind: "other", message: "", circuit: rootCircuitName, wire_idx: wire });
+        locateLoadError({ kind: "other", message: "", circuit: rootName, wire_idx: wire });
         return;
       }
     }
-    switchSheet(rootCircuit);
-  }, [locateLoadError, rootCircuit, rootCircuitName, sim, switchSheet]);
+    const rootIdx = doc.circuitIdxByName(rootName);
+    if (rootIdx >= 0) switchSheet(rootIdx);
+  }, [doc, locateLoadError, rootCircuitName, sim, switchSheet]);
 
   /**
    * Check Circuit: validate the live document without loading it into the
@@ -2270,17 +2316,27 @@ export default function App() {
   const checkCircuit = useCallback(async () => {
     setProblemsOpen(true);
     setProblemsChecking(true);
+    const seq = ++checkSequence.current;
+    const targetDoc = doc;
+    const revision = doc.revision;
     try {
       const engineErrors = await sim.validate(doc);
+      // An edit or a file swap during validation makes this result a snapshot
+      // of a document that no longer exists; discard it rather than publishing
+      // stale errors against the wrong component indices.
+      if (docRef.current !== targetDoc || targetDoc.revision !== revision) return;
       // Tunnel rows replace the core's first-pin bitsize error; unrelated core
       // errors still remain. Tunnel-group structure is an editor concern, so it
       // belongs in the same panel.
+      problemsRevision.current = revision;
       setProblems(mergeTunnelLoadErrors(engineErrors, doc));
     } catch (err) {
+      if (docRef.current !== targetDoc || targetDoc.revision !== revision) return;
+      problemsRevision.current = null;
       toast(`Check failed: ${err instanceof Error ? err.message : String(err)}`);
       setProblems([]);
     } finally {
-      setProblemsChecking(false);
+      if (checkSequence.current === seq) setProblemsChecking(false);
     }
   }, [doc, sim, toast]);
 
@@ -3129,7 +3185,7 @@ export default function App() {
               />
               <div className="editor-wrap">
                 <EditorCanvas
-                  pulseMs={Math.round((PULSE_MS * 100) / pulseSpeed)}
+                  pulseMs={Math.round((PULSE_MS * 100) / Math.max(1, pulseSpeed))}
                   ref={editorRef}
                   doc={doc}
                   themeName={`${theme}|${accent}`}
@@ -3409,23 +3465,23 @@ export default function App() {
           <span>wiring — click a pin to finish, click to plant a bend, Esc cancel</span>
         )}
         {status !== null && status.selection > 0 && <span>{status.selection} selected</span>}
-        {status !== null && status.warnings.length > 0 && (
+        {warningCount > 0 && (
           <button
             type="button"
             className="statusbar-warnings"
-            aria-label={`Review ${status.warnings.length} warning${
-              status.warnings.length === 1 ? "" : "s"
-            }`}
+            aria-label={`Review ${warningCount} warning${warningCount === 1 ? "" : "s"}`}
             title={
-              status.warnings
+              [
+                ...(status?.warnings.map((w) => w.message) ?? []),
+                ...loadWarnings.map((w) => w.message),
+              ]
                 .slice(0, 6)
-                .map((w) => `• ${w.message}`)
-                .join("\n") +
-              (status.warnings.length > 6 ? `\n… and ${status.warnings.length - 6} more` : "")
+                .map((m) => `• ${m}`)
+                .join("\n") + (warningCount > 6 ? `\n… and ${warningCount - 6} more` : "")
             }
             onClick={() => void checkCircuit()}
           >
-            ⚠ {status.warnings.length} warning{status.warnings.length === 1 ? "" : "s"}
+            ⚠ {warningCount} warning{warningCount === 1 ? "" : "s"}
           </button>
         )}
         {allErrors.length > 0 && (
@@ -3454,7 +3510,7 @@ export default function App() {
           press <kbd>?</kbd> for shortcuts
         </span>
       </footer>
-      <div className="toast-stack">
+      <div className="toast-stack" role="status" aria-live="polite" aria-label="Notifications">
         {toasts.map((t) => (
           <button
             type="button"
@@ -3511,7 +3567,7 @@ export default function App() {
           onUpdateCheck={setUpdateCheckOn}
           historyUsage={historyUsage}
           onClearHistory={() => void clearHistory()}
-          onReset={resetAppearance}
+          onReset={resetSettings}
           onClose={() => setSettingsOpen(false)}
 
           pulseSpeed={pulseSpeed}
@@ -3560,6 +3616,7 @@ export default function App() {
         doc={doc}
         errors={allErrors}
         warnings={status?.warnings ?? []}
+        loadWarnings={loadWarnings}
         sheetName={sheetName}
         checking={problemsChecking}
         onClose={() => setProblemsOpen(false)}

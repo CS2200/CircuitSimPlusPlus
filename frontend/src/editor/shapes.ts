@@ -141,8 +141,10 @@ export function rotatePath(
 export type GateFamily = "and" | "or" | "xor" | "tri";
 
 export interface GateShape {
-  /** The closed body outline (fill + stroke). */
+  /** The body outline: filled + stroked by default. */
   body: PathCmd[];
+  /** False for a schematic stroke-only body (the resistor zigzag). */
+  filled?: boolean;
   /** Extra open strokes (e.g. the XOR back arc). */
   extra: PathCmd[][];
   /** Output bubble center, if the output is negated (NAND/NOR/XNOR/NOT). */
@@ -496,6 +498,7 @@ export function gateShape(
           { t: "L", x: x + w * 0.76, y: y + h / 2 },
           { t: "L", x: x + w, y: y + h / 2 },
         ],
+        filled: false,
         extra: [],
         outBubble: null,
       };

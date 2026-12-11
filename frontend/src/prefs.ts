@@ -1,8 +1,8 @@
 /**
- * Boolean interface preferences (per-user, per-machine localStorage) that
- * are not theme data: signal-pulse animation on the canvas and the startup
- * update check (DESIGN.md §9). Missing/corrupt/unreadable storage falls
- * back to the default; writes are best-effort (private mode, quota).
+ * Interface preferences (per-user, per-machine localStorage) that are not
+ * theme data: booleans, numeric seeds/speeds, and the startup update check
+ * (DESIGN.md §9). Missing/corrupt/unreadable storage falls back to the default;
+ * writes are best-effort (private mode, quota).
  */
 
 export const PREF_PULSES = "csx.pulses";
@@ -78,6 +78,19 @@ export function loadNumPref(key: string, fallback: number): number {
   } catch {
     return fallback;
   }
+}
+
+/** Integer preference clamped to an inclusive range; corrupt/out-of-range →
+ *  the closest bound. Numeric prefs feed layout and animation, so an arbitrary
+ *  stored value must not create zeros, infinities, or absurd part widths. */
+export function loadBoundedNumPref(
+  key: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const n = loadNumPref(key, fallback);
+  return Math.min(max, Math.max(min, n));
 }
 
 export function saveNumPref(key: string, value: number): void {

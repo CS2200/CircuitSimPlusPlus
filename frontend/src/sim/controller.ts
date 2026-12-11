@@ -22,7 +22,8 @@ import type {
 } from "../ipc/types";
 import { IpcEvents } from "../ipc/types";
 import type { Unlisten } from "../ipc/events";
-import { CircuitDocument } from "../model/document";
+import { CircuitDocument, simulationRoot } from "../model/document";
+import { canonicalJson } from "../model/historyFile";
 import { pathSegmentIds } from "../model/timing";
 import { isJoinEndpoint, isPinEndpoint, type CsxCircuit, type CsxEndpoint } from "../model/csx";
 import { DiffPump } from "./diffPump";
@@ -65,7 +66,7 @@ function netlistSignature(doc: CircuitDocument): string {
   for (const c of doc.data.circuits) {
     parts.push(`circuit ${c.name}`);
     for (const comp of c.components) {
-      parts.push(` ${comp.id} ${comp.type} ${comp.name ?? ""} ${JSON.stringify(comp.attrs ?? {})}`);
+      parts.push(` ${comp.id} ${comp.type} ${comp.name ?? ""} ${canonicalJson(comp.attrs ?? {})}`);
     }
     for (const w of c.wires) {
       parts.push(` ${endpointKey(w.a)} ${endpointKey(w.b)}`);
@@ -229,6 +230,10 @@ export class SimController {
     path: string | null,
   ): Promise<boolean> {
     const sameDocument = this.doc === doc;
+    // Capture the signature BEFORE the await: the engine is loading this exact
+    // snapshot. Computing it afterwards from the live document hid any edit
+    // made while the load was in flight, so the edit never re-synced.
+    const loadSig = netlistSignature(doc);
     // A same-document load is a root switch (main ↔ a subcircuit sheet), so its
     // last DTA report stays useful. But a same-document load after a NETLIST
     // edit describes the old design: keep the report would lend its component
@@ -253,12 +258,12 @@ export class SimController {
       result = await invokeLoad();
     } catch (err) {
       this.store.onLoadFailed([{ kind: "other", message: String(err), circuit: doc.name }]);
-      this.failedSig = netlistSignature(doc);
+      this.failedSig = loadSig;
       return false;
     }
     if (!result.ok) {
       this.store.onLoadFailed(result.errors);
-      this.failedSig = netlistSignature(doc);
+      this.failedSig = loadSig;
       return false;
     }
     this.failedSig = null;
@@ -283,8 +288,13 @@ export class SimController {
       }
       m.set(`${entry.comp_id}:${entry.pin}`, entry.net);
     }
-    this.store.onLoaded(wireToNetByInstance, result.named, pinToNetByInstance);
-    this.loadedSig = netlistSignature(doc);
+    this.store.onLoaded(
+      wireToNetByInstance,
+      result.named,
+      pinToNetByInstance,
+      result.warnings ?? [],
+    );
+    this.loadedSig = loadSig;
     return true;
   }
 
@@ -484,8 +494,10 @@ export class SimController {
   private rootCircuit(): CsxCircuit {
     const doc = this.doc;
     if (doc === null) throw new Error("no document");
-    const index = doc.circuitIdxByName(this.root ?? doc.circuit(0).name);
-    return doc.circuit(index < 0 ? 0 : index);
+    // Undefined `root` follows the engine rule: `main`, else the first circuit.
+    const name = this.root ?? doc.circuit(simulationRoot(doc.circuits)).name;
+    const index = doc.circuitIdxByName(name);
+    return doc.circuit(index < 0 ? simulationRoot(doc.circuits) : index);
   }
 
   /**
@@ -572,7 +584,14 @@ function encode(text: string): Uint8Array {
  * Format a 4-state value for the watch panel. X anywhere dominates (per-bit
  * rendering is a U6 refinement); all-Z shows as Z.
  */
-export function formatValue(val: WireValue | undefined, mode: ValueMode): string {
+/**
+ * Format a 4-state value for a readout. X anywhere dominates (per-bit
+ * rendering is a U6 refinement); all-Z shows as Z. `bits` is the pin's
+ * declared width when the caller knows it: signed conversion must use that, not
+ * the hex digit count, because a 1-, 5-, or 12-bit value pads to whole nibbles
+ * and would otherwise read as the wrong sign/magnitude.
+ */
+export function formatValue(val: WireValue | undefined, mode: ValueMode, bits?: number): string {
   if (val === undefined) return "—";
   if (val.x !== "" && BigInt(`0x${val.x}`) !== 0n) return "X";
   if (val.z !== "" && BigInt(`0x${val.z}`) !== 0n) {
@@ -580,7 +599,7 @@ export function formatValue(val: WireValue | undefined, mode: ValueMode): string
     if (v === 0n) return "Z";
   }
   const v = val.v === "" ? 0n : BigInt(`0x${val.v}`);
-  const bits = BigInt(Math.max(1, val.v.length * 4));
+  const width = BigInt(Math.min(32, Math.max(1, bits ?? val.v.length * 4)));
   switch (mode) {
     case "hex":
       return `0x${val.v === "" ? "0" : val.v}`;
@@ -589,8 +608,8 @@ export function formatValue(val: WireValue | undefined, mode: ValueMode): string
     case "unsigned":
       return v.toString(10);
     case "signed": {
-      const top = 1n << (bits - 1n);
-      const signed = (v & top) !== 0n ? v - (1n << bits) : v;
+      const top = 1n << (width - 1n);
+      const signed = (v & top) !== 0n ? v - (1n << width) : v;
       return signed.toString(10);
     }
   }

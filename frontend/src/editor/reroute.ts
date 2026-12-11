@@ -104,6 +104,8 @@ export function rerouteWire(
   const start = forward ? A : B;
   const finish = forward ? B : A;
   const mids = (wire.midpoints ?? []).map((m) => ({ x: m[0], y: m[1] }));
+  // Midpoints are stored a→b. Routing b→a must visit them in reverse order.
+  if (!forward) mids.reverse();
 
   const stations: { pos: Vec2; end: LegEnd; targets: LegEnd[] }[] = [
     { pos: start.pos, end: start.ends[0], targets: start.ends },

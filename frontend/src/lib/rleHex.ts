@@ -22,6 +22,13 @@ export function maskFor(bitsize: number): number {
 }
 
 /** Parse an rle-hex image into words (index 0 = address 0). */
+/** A 1–16 hex digit token as a 32-bit word. Tokens wider than 8 digits lose
+ *  their low bits if converted straight to a JS number (2^64 rounds exactly),
+ *  so mask in BigInt first; the engine's words are 32-bit. */
+function hexWord(text: string): number {
+  return Number(BigInt(`0x${text}`) & 0xffffffffn);
+}
+
 export function parseRleHex(text: string, maxWords = MAX_MEMORY_WORDS): number[] {
   const out: number[] = [];
   const trimmed = text.trim();
@@ -36,7 +43,7 @@ export function parseRleHex(text: string, maxWords = MAX_MEMORY_WORDS): number[]
       if (out.length + count > maxWords) {
         throw new Error(`rle-hex: image exceeds ${maxWords} words`);
       }
-      const value = Number(BigInt(`0x${run[2]}`));
+      const value = hexWord(run[2]);
       for (let i = 0; i < count; i++) out.push(value);
       continue;
     }
@@ -44,7 +51,7 @@ export function parseRleHex(text: string, maxWords = MAX_MEMORY_WORDS): number[]
       throw new Error(`rle-hex: bad token "${token}"`);
     }
     if (out.length + 1 > maxWords) throw new Error(`rle-hex: image exceeds ${maxWords} words`);
-    out.push(Number(BigInt(`0x${token}`)));
+    out.push(hexWord(token));
   }
   return out;
 }

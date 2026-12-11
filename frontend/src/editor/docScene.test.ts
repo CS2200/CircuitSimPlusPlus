@@ -281,6 +281,19 @@ describe("coincident pin marker colours", () => {
     expect(marks.map((m) => m.color)).toEqual([FALLBACK_THEME.wire.high, FALLBACK_THEME.wire.high]);
   });
 
+  it("lets a floating Z marker inherit a definite state at the same point", () => {
+    // Real engine values arrive for every pin: the unconnected side is Z, not
+    // `null`. It must not cover the driven marker with blue.
+    const marks = resolvePinMarks(
+      [
+        { at: { x: 0, y: 1 }, kind: "in", state: FALLBACK_THEME.wire.high },
+        { at: { x: 0, y: 1 }, kind: "out", state: FALLBACK_THEME.wire.z, floating: true },
+      ],
+      fallback,
+    );
+    expect(marks.map((m) => m.color)).toEqual([FALLBACK_THEME.wire.high, FALLBACK_THEME.wire.high]);
+  });
+
   it("keeps each live pin's own state and does not colour isolated defaults", () => {
     const marks = resolvePinMarks(
       [
@@ -584,6 +597,14 @@ describe("valueTextAtWidth", () => {
     expect(valueTextAtWidth(hex("1"), "unsigned", 1)).toBe("1");
     expect(valueTextAtWidth({ v: "", x: "1", z: "" }, "hex", 8)).toBe("X");
     expect(valueTextAtWidth({ v: "", x: "", z: "1" }, "hex", 8)).toBe("Z");
+  });
+
+  it("signs by the declared width, not the padded hex digit count", () => {
+    // 0x1f is -1 in 5 bits (and 31 in 8); 0x1 is -1 in 1 bit.
+    expect(valueTextAtWidth(hex("1f"), "signed", 5)).toBe("-1");
+    expect(valueTextAtWidth(hex("1f"), "signed", 8)).toBe("31");
+    expect(valueTextAtWidth(hex("1"), "signed", 1)).toBe("-1");
+    expect(valueTextAtWidth(hex("800"), "signed", 12)).toBe("-2048");
   });
 });
 

@@ -31,9 +31,9 @@ function maskNonzero(hex: string): boolean {
  * Collapse a 4-state value to a render state (X dominates, then Z).
  *
  * Lives here rather than in the scene because the *renderer* and the
- * **waveform viewer** must colour a value identically: the canvas picks
- * `theme.wire[state]` for a wire, and a trace lane does the same, so a signal
- * is the same colour in both (UI_OVERHAUL §35/§89).
+ * **waveform viewer** must colour a value identically: both use
+ * `wireStateColor` so a signal is the same colour in both (UI_OVERHAUL
+ * §35/§89).
  */
 export function wireValueState(val: WireValue): WireState {
   if (maskNonzero(val.x)) return "x";

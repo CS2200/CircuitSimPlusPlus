@@ -136,7 +136,11 @@ export default function CompIcon({
         {/* body */}
         {shape !== null ? (
           <>
-            <path d={d(shape.body)} fill="currentColor" fillOpacity={0.08} />
+            <path
+              d={d(shape.body)}
+              fill={shape.filled === false ? "none" : "currentColor"}
+              fillOpacity={shape.filled === false ? 0 : 0.08}
+            />
             {shape.extra.map((cmds, i) => (
               <path key={i} d={d(cmds)} />
             ))}
